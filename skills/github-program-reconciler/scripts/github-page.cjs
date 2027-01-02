@@ -316,7 +316,7 @@ class BlockReader {
     }
     if (!opened) this.#close(container);
     if (this.blank) { if (!opened) this.leaf = null; return; }
-    if (leaf?.type === 'table') { this.leaf = leaf; leaf.rows.push({ index, kind: 'text', text: this.#rest }); return; }
+    if (leaf?.type === 'table' && this.#rest.trim() !== '|') { this.leaf = leaf; leaf.rows.push({ index, kind: 'text', text: this.#rest }); return; }
     this.#mark(start('paragraph'), 'text', this.#rest);
   }
 
@@ -594,7 +594,7 @@ class HtmlStream {
     if (entry && (this.cell && !own || PASSING.test(word) && (!own && this.cut !== this.part || entry.container !== this.container || this.tags.blocks > entry.blocks))) return;
     // An end tag inside a quote or item that nothing in it opened may end the quote or item itself.
     if (this.container.parent && entry?.container !== this.container && CONTAINER.test(word)) this.doubt(index, `a \`</${word}>\` there may end a quote or a list`);
-    if (entry) this.tags.close(entry, other => LASTING.test(other.word));
+    if (entry) this.tags.close(entry, other => LASTING.test(other.word) || BLOCK_TAG.test(other.word) && !BLOCK_TAG.test(word)); // a block stays open behind what was opened before it
   }
 }
 
@@ -620,6 +620,8 @@ const ADDRESS = /^[^[]*(?:(?<![a-z])https?:\/\/[a-z0-9]|(?<![^\s*_~(])www\.)[a-z
 const INSTRUCTION = /<\?|<!\[CDATA\[|<![A-Za-z]/y;
 // What makes a link or a picture of the words before it, when no address does: the name of a definition.
 const NAME = /\]\[((?:\\[^]|[^[\]\\])*)\]/y;
+// A tag that draws nothing in the words of a paragraph, so a formula holds it: an end tag that no block has, or a new line's.
+const EMPTY_TAG = new RegExp(`<(?:/(?!(?:${BLOCK_TAGS})\\b)[a-z]|br\\b)[^<>]*>`, 'giy');
 const MAX_NAME = 999; // the longest name GitHub's Markdown takes
 const PUNCTUATION = /[!-/:-@[-`{-~]/;
 const SIGN = /[\p{P}$+<=>^`|~]/u;
@@ -680,7 +682,7 @@ class AsideMarks {
     for (const [from, to] of this.spans) { change[rowAt(from) + 1] += 1; change[rowAt(to - 1) + 1] -= 1; }
     // GitHub draws a formula only in a paragraph that starts and ends with its sign and holds no code, tag, link or address. In a list with no blank
     // line between its items it draws none: such a line counts for nothing here all the same, as this reader does not tell the two lists apart.
-    const drawn = this.only && /^[*_\s\\]*\$\$[^]*\$\$[*_\s]*$/.test(asDrawn(this.text)) && !ADDRESS.test(this.text) ? rows.map(([, words]) => asDrawn(words).split('$$').length - 1) : [];
+    const drawn = this.only && /^[*_\s\\]*\$\$[^]*\$\$[*_\s]*$/.test(asDrawn(this.text.replace(new RegExp(EMPTY_TAG, 'gi'), ''))) && !ADDRESS.test(this.text) ? rows.map(([, words]) => asDrawn(words).split('$$').length - 1) : [];
     rows.reduce(({ deep, formula }, [index], row) => { deep += change[row]; if (deep > 0 || formula) mark(index); return { deep, formula: formula !== (drawn[row] % 2 === 1) }; }, { deep: 0, formula: false });
   }
 }
@@ -757,7 +759,7 @@ function inline(rows, stream, doubt, formulas = false) {
       }
     }
     if (end < 0) { at += 1; continue; }
-    if (aside) aside.only = false;
+    if (aside && past(EMPTY_TAG, text, at) === at) aside.only = false;
     // A `<` inside a link's own brackets is part of the link: only a link that clearly ended is read past.
     for (; nextLink >= 0 && nextLink < at; nextLink = text.indexOf('](', nextLink + 1)) { ended = targetEnd(text, nextLink); reach = Math.max(reach, ended); }
     if (ended < 0 || reach > at) { show(from, at); doubt(rows[rowAt(at)][0], 'HTML there may be part of a link'); leave(); return; }

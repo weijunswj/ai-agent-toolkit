@@ -251,6 +251,12 @@ const PLACES = {
     ['[a]: b "c\\"\nRefs #7\nd"', ''], ['Refs #8\n\n[a]: b "c\nRefs #7\nd\\" e"', '8'], ['[a]: b "c\\\\"\nRefs #7', ''], ['Refs #7\n\n[a]: b "c\\"\nRefs #8\n\n<svg>\n\nRefs #9', '7']],
   'the most brackets that an address opens': [
     [`[a](b${'('.repeat(32)}c "d\nRefs #7\ne")`, ''], [`[a](b${'('.repeat(33)}c "d\nRefs #7\ne")\nRefs #8`, '7 8'], [`[a](b${'('.repeat(32)}c${')'.repeat(32)} "d\nRefs #7\ne")\n[f](g${'('.repeat(33)}h${')'.repeat(33)} "i\nRefs #8\nj")`, '8'], [`[a](b${'('.repeat(33)}c "d\nRefs #7\ne")\n\n<video>\n\nRefs #8`, '7']],
+  'a table\'s line that is only its sign': [
+    ['| a |\n|---|\n| b |\n|\n~~c\nRefs #7\nd~~', ''], ['| a |\n|---|\n|\n`c\nRefs #7\nd`\n\nRefs #8', '8'], ['| a |\n|---|\n| b |\n | \nc <strike>\n\nRefs #7\n\nd</strike>\n\nRefs #8', '8'], ['| a |\n|---|\n||\n~~c\nRefs #7\nd~~\n\nRefs #8\n\n<video>\n\nRefs #9', '7 8']],
+  'a block left open in a tag that ends': [
+    ['<tt><pre>a\n\n</tt>\n\nRefs #7', ''], ['<b><pre>a\n\n</b>\n\nRefs #7\n\n</pre>\n\nRefs #8', '8'], ['a <s><blockquote>b\n\n</s>\n\nRefs #7\n\n</blockquote>\n\n<u><pre>c\n\n</u>\n\nRefs #8', ''], ['<s><div>a\n\n</s>\n\nRefs #7\n\n</div>\n\n<svg>\n\nRefs #8', '7']],
+  'a formula with a tag that draws nothing': [
+    ['$$\n</b>\nRefs #7\n$$', ''], ['$$ </b>\nRefs #7\n$$ </s>\n\nRefs #8', '8'], ['</strike>$$\nRefs #7\n$$\n\n$$\n<br>\nRefs #8\n$$', ''], ['$$\n</div>\nRefs #7\n$$\n\n$$\n<b>\nRefs #8\n$$\n\n<video>\n\nRefs #9', '7 8']],
 };
 for (const [place, inputs] of Object.entries(PLACES)) test(`what hides or shows a line, four times each: ${place}`, () => {
   assert.deepEqual(inputs.map(([body]) => [body, finder.memberLines(body).links.map(line => line.slice('Refs #'.length)).join(' ')]), inputs);
