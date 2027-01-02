@@ -26,6 +26,8 @@ const merges = number => w => w.merged(number);
 // What a page says with its reading of `number`, or the heads it knows of it, left out.
 const without = (issue, number, part = 'open_prs') => w => w.change(issue, doc => ({ ...doc, private: { ...doc.private, [part]: doc.private[part].filter(({ pr }) => pr !== number) } }));
 const rides = (issue, trains, checks) => w => aboard(w, issue, trains, checks);
+// The task tracks none any more, and its page lists what it did.
+const untracked = issue => w => w.change(issue, doc => ({ ...doc, pr: { ...doc.pr, number: null, state: null, head: null, checks: { state: 'UNKNOWN', required_total: 0, required_passed: 0, at_head: null } } }));
 const opened = (number, names = [A, B], run = true) => w => opens(w, number, names, run);
 const built = (issue, number, more = {}) => w => w.built(issue, number, { names: [A, B], ...more });
 const fixes = (issue, number, more = {}) => w => go(w, issue, 'G1', `g1-fix-${number}`, { fix: number, ...more });
@@ -103,11 +105,11 @@ const PLACES = {
     'it was opened before that builder began': [2, all(opened(140), works(B), shut(140), readsShut(B, 140), again(140), reads(A, 140))],
     'the other task\'s builder returned on it': [2, all(works(B), built(A, 140), stops(A), shut(140), readsShut(B, 140), again(140), runs(140), reads(A, 140))],
     'the other task\'s review returned on it, and no record says who built it': [2, all(works(A), opened(140), reads(A, 140), reads(B, 140), w => go(w, B, 'G2', 'g2-140'), w => w.back(B, 'g2-140', head(140)), stops(B))],
-    'the builder before it returned on it, and GitHub gave no time that it was opened': [2, all(built(B, 140), w => w.passed(B, 140), w => w.reopened(B, 'G1', 'g1-next'), w => w.launched(B, 'g1-next'), runs(140), reads(B, 140))],
+    'the builder before it returned on it, and GitHub gave no time that it was opened': [2, all(built(B, 140), w => w.passed(B, 140), w => w.reopened(B, 'G1', 'g1-next'), w => w.launched(B, 'g1-next'), runs(140), w => { w.github.prs.get(140).createdAt = null; }, reads(B, 140))],
     'its page does not have it at all': [2, all(works(B), opened(140), reads(A, 140))],
   },
   'a landing that the record says is under way counts, though no record names that pull request': {
-    'the head its review accepted is dropped from its page': [1, all(opened(141, [B], false), built(B, 140), w => w.passed(B, 140), reads(A, 140), S.pushed(B, 141, { checks: 'GREEN' }), reads(B, 141), without(B, 140, 'pr_heads'))],
+    'the head its review accepted is dropped from its page': [1, all(opened(141, [B], false), built(B, 140), w => w.passed(B, 140), reads(A, 140), S.pushed(B, 141, { checks: 'GREEN' }), reads(B, 141), without(B, 140, 'pr_heads'), untracked(B)), '0/0/starts', '0/0/starts'],
   },
 };
 for (const [place, inputs] of Object.entries(PLACES)) for (const [what, [right, make, main = null, branch = null]] of Object.entries(inputs)) test(`${place}: ${what}: ${right.live ?? right}${right.end ? `, and ${right.end} at the turn end` : ''}`, t => {

@@ -154,6 +154,7 @@ const NAMES = {
   'a fix round on one that only another page lists': [[`#${A} slice a G1`, `#${B} PR #140`], all(listed(), fix()), '#250 slice a PR #149, #260 G1', '#250 slice a G1, #260 G1'],
   'a return that names only a head': [[`#${A} slice a G1`, `#${B} PR #140`], all(theirs({ older: true }), back(140)), '#250 slice a PR #140, #260 build at 1401aaa', '#250 slice a PR #140, #260 build at 1401aaa'],
   'the running one of a stopped fix round': [[`#${A} slice a G1`, `#${B} PR #140`], all(listed(), fix(), w => { later(w); stop(w, null, B); }), '#250 slice a PR #149', '#250 slice a G1'],
+  'two builds back on one that a third task\'s page says has landed: a hand-over each, and its number once': [[`#${A} PR #140`, `#${B} returned gate`], w => { w.built(A, 140, { names: [A, B, C] }); later(w); build(w, null, B); w.back(B, `g1-${B}`, head(140)); w.pass(B, 140); w.merged(140); w.pass(C, 140); }, '#250 PR #140', null],
   'one that its page dropped, which another tracks': [[`#${B} PR #140`], dropped({ older: false }), '#250 PR #140, #260 build at 1401aaa', '#250 PR #140, #260 build at 1401aaa'],
 };
 for (const [what, [right, before, main, branch]] of Object.entries(NAMES)) test(`a lane is shown with its pull request: ${what}`, () => {
