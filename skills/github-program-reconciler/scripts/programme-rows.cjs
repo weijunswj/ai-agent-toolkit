@@ -49,7 +49,7 @@ function parseRowsLine(line, { record = false } = {}) {
 // The top-level lines of a text that start `Rows` (each to be read as a claim), less one that the page does not show as a line of its own (github-page.cjs shownLines).
 function rowsLines(text) {
   const body = layout.withoutBlocks(String(text ?? '').replace(/\r\n?/g, '\n'));
-  const found = layout.markdownLines(body).lines.flatMap(({ top, text: line }, at) => (top && /^Rows\b/.test(line) ? [[line.replace(/[ \t]+$/, ''), at]] : []));
+  const found = layout.markdownLines(body).lines.flatMap(({ top, text: line }, at) => (top && /^Rows\b/.test(line) ? [[line.replace(/(?<![ \t])[ \t]+$/, ''), at]] : []));
   const shown = found.length ? require('./github-page.cjs').shownLines(body) : [];
   return found.filter(([, at]) => shown[at].seen).map(([line]) => line);
 }
