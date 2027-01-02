@@ -1,0 +1,41 @@
+{
+  "commit": "a7b813bb5a",
+  "made_by": "repo/tests/support/landing-answers.cjs",
+  "questions": {
+    "a harmless landing": {
+      "count": 152,
+      "texts": "befcd764d3a3",
+      "answers": "+/////////5//48AAA=="
+    },
+    "an ask joined to one": {
+      "count": 15200,
+      "texts": "b58a9752db81",
+      "answers": "5ZMxTsNAEEWPkBvEFwFc5hi+RkAkW1BQ+ga4yAFyAcgKpaC0UrmLhSgcycVGsq0ltnc/nvWaRCGkIyLwm7XejGf2j8cASUDREaPSscQMUnGLSC8Dc/j++DZ/mziOel9ZdH4K2UinmRegrKOEX6HYTC2i6B7ayTIv26zDcrusg6Ja30ebjj/gVSFRTOAaMbBEpgOJRyTKtaiv1rgfuDUEev54mM8nTl+tVxYxoKIsDQlOtU6DOArq7gIbL8SNjjL+gKKeJuyJUGwQghZdIm2zkDW12BKSPCqI1mNYMWtbSbHogQ3zOXU0Hi/K10Vr++Qet6jyQnr+aiiqCCmD9idBw/nXej4WdMtfeOO7Y0GWn/0X4Si67W5+0VJHks9ofQVTW2SyGjRC2iLIP7uin5NANwkwfAA="
+    },
+    "an ask in a sentence of its own beside one": {
+      "count": 2432,
+      "texts": "90c81a7d3676",
+      "answers": "+/8fL/gLJOr/Ewl+g4h/2OX2g8x6DzKLOFX/qeEuklxPHAAA"
+    },
+    "a way back": {
+      "count": 1330,
+      "texts": "f3450e219b84",
+      "answers": "Y2BgYFBgYGBg4AARTAwCIIoFRDAyMDA4gIQYGBoYEKocQBSyKg6IKgGQKhaQKnKE8AGQjQA="
+    },
+    "an ask beside a way back": {
+      "count": 33250,
+      "texts": "5790e3bafbec",
+      "answers": "5ZfPSxxnGMcfNalCpHrTQjCa/AGTkoM9JKxFIX/GlB6aYyq5ZJnV2TZgAkKTnJYSyKb5BzzkYsCZ8SIIW9n0JAWZEYk/IMXX7sa+0XHm7T7fd8Z9t5dIPIXOaXnh/eTN83m/7/OYnshdr9C3PEn0QqVKqkCmHi+ppCiEUkrJqKrSJbnruSIpirrrhnEP3SSig92KJZJvabibBhOpAqU8+ZdXEMnRds1xeWug0pPGtlcQtxxRd9zZo2Z45cLmGNHTQlAqigFaJqK9QKlECe8O8JYdxjHvTSTwRfGn44Zxs1aVKdEAEZ0AP0hzRFO8Ubmn+EYY8VYRAF936mHcDKt2uiR7u+730cRb4HvoOhEdC+Uq5eT4ikzT1l5X6dOHzj9hVaYnjV2vQMs9ROSmcX76P1obYxU5CngujuR/NtbFaYaB5HoFBS7OSDcNHgE/Sv1d9CiNVaTUKX7bC3hr5OL0VfkctQ9OimKg+2CQyqvA4/T0PlJsyMAnvDeNm1GVlwRqz5Wgci8R6dr30STRy0xthi+11do+q81q31L7gG5eoNEGat9Fw0R0drW02UVU1mq7lwepfHa1ozTQRY+0WqIviCbOrpbuE9Emaq9Pn6uNgOfi5GqZFcYStT+991eBv3KhbKjN8H5bLZ++Gb5C7Sv/UUvUT1Q+u1o6IKJl4Hu7vuujiVxthrfaahm/lNe+3rr35YdEU7r2RD3t1H5c7eed2gd03VD78dRqtfblo61wiPh7c9efbapnzsBGvBUO3fYX5SEXPRbz12xe6pH+otx9WuB7z9+HrdUh6Y8StVI72zx8pqINZzMckv43jRVvQSmpIlfj5ciiXPEKj5Fa4tQCfxGY988WohO1o/ErT639mYSLnsbAL8plz9pPim85tfiAt/poguhlVEp21LjGW7+UpsU7LrqMgF/xevdnpkX9Gu49cWqB16dPdt6Nq+A18DPTb+cdWymhAqXx+7d+FPOOO4LU8lcG/hJOvzduB0dqTeNRnGMueqJPPy1+cuyNuLmK1HJxSsAPUploKjg6XlN3NR7FWec8iQD4eV376m2oJVY7b9kb8c9a7dr63dS9J35l/FZtSPppK0+umvl7e7615OyEQ51qS1x7ndpMbR1qbUOtBbU3oNZILfD6Qc7VMt7/YKgFXj5/zWqNBxn4izq1mVrgVyqG2hrU/s5qjdQCb+kHOVMLvOUbam2ovQO1xoMMfJbaTC3jdXEytR+02nus1kgt8Jf0g5ypBR7FydVWoBa173iQxenps9QmSC03wzy1PCnUjWZ4/tSe+0H+xF57ngf5tJ28PPMYZfbaT3yQGa9Pnz/IbXz+IPOkUDSaoVZbws3RD3KeWr45uPd5an2kFrEyH+TPL7XGxTz7GHX+1G631Oaple8ytZaYYbW2VuuzWovV1jpTy80wS21gZ712pihqfO+PtVrgudfaHWNUCfi81x5nvbbm2Hzv13Vqga9xrBodaoHP1Ir1LLV2GDdqFVbLqdWn51hVOtUyPlPrBmmW2kZY4Vgd6tQC3whfSb8ztcDnqT3MUluRKM6CTi3wFU7tdoda4LMHOVrIUusv6eJkaoFfQu07HuRhVosG+CLqN3rtnKF20ui1Yxij+DtYedLutT/stXvt10avHTZ67ZdGr2X8JfzeG580eu2Y8SA/affae6sYo/grAY+fE8FXRq/tN1I7Z/TaSUzI/G0C343fx2tvkFrgv19tpxZ4Peekl/HHDz7g8zFqzhijJo3Ujhlj1JP2GAW8/o/P3njfHqOGjdT2G2PUQ0zIhAlZ4vR9PEZFv0EtlnY9I7XGUlG0x6j/lVr8WfOALiO1CVKLJRQn67VFYwn1wtar51BL/wI="
+    },
+    "the same without the harmless one": {
+      "count": 2432,
+      "texts": "83da117fe062",
+      "answers": "s6g//tOagYHhwYbP/+f+f/+n/vl/6//3f/4/97/8Hz+DAwMDE4MAQ4MFUap+1B//bx0UM+HRpv////5//7/+///f/+/////v//f/w0UVAA=="
+    },
+    "the general reader by itself": {
+      "count": 25025,
+      "texts": "e25e0651f968",
+      "answers": "7ZRBisIwGIV/cdFlbxAvYscjuPAyYgQd5h6zHbyDhXoH16XrbtKNVFAmmsxYfDT+MSCC2Lf4KfL4/hdfUzFVvSqT8TLKJQ2rvF981oLidU3TIo3oWm5L1lcJiX8K+N0WpIAEm8VSQHwWSwF5shgKyJPFUMDvyWIo4G+f6A51BTy4APFmNyD0hXv9AlRa5/LmKNMf+/Q9U6u/30ILYPFqZcjXizxjopKdfdrKsdcslYGWuIgfY0OGRfxo/pdmET+S3ZnsXtQ6kbW0C+DHhdIsUqEFhH6CAgs4xL+a5pWOii89osFR9/aFjrNIL+hjr/EGuC3VRg+WFwreGKcFKHhj+CyGggfms1gKiM9iKSA+i6WAPFkMBQtrnegOvXoB1KnTc3UC"
+    }
+  }
+}

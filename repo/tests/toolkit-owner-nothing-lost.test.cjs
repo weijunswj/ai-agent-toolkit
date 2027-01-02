@@ -16,8 +16,6 @@ const ROOT = process.env.OWNER_STEPS_ROOT || path.join(__dirname, '..', '..');
 const HERE = !process.env.OWNER_STEPS_ROOT;
 const { needsYouLists } = require(path.join(ROOT, 'repo/scripts/toolkit-needs-you-list.cjs'));
 const { OwnerSteps, lineOf } = require(path.join(ROOT, 'repo/scripts/toolkit-owner-steps.cjs'));
-const { WHOLE_ONLY = [] } = require(path.join(ROOT, 'repo/scripts/toolkit-landing-notice.cjs'));
-const { isOwnWords } = require(path.join(ROOT, 'repo/scripts/toolkit-own-words.cjs'));
 const merges = require(path.join(ROOT, 'repo/scripts/toolkit-needs-you-merge.cjs'));
 const { heldAs } = require(path.join(ROOT, 'repo/scripts/toolkit-owner-held-steps.cjs'));
 const { NOW, SESSION, iso } = require(path.join(ROOT, 'repo/tests/support/owed-check-fixture.cjs'));
@@ -268,29 +266,6 @@ test('red-first (row 331): the turn end names an ask joined to a harmless senten
   ]);
   const acts = ['Live is unchanged; revert it and merge PR 10.', "Live hasn't changed: revert it, merge PR 10. To undo it, revert that merge."];
   assert.deepEqual([...told, ...scripts, ...acts].filter(text => end(text) !== 'STEP_UNCLEAR'), []);
-});
-
-// The rule, asked of every shape that is harmless only as a whole sentence (WHOLE_ONLY): alone it is silent, and with an ask in
-// front of it, behind it or in brackets the shape counts for nothing, at each joint the reader knows and at others, in any script:
-// it is named, but where the general reader lets the whole sentence pass as it stands (row 518). A shape added there with no
-// sample here fails, so the next one is asked the same.
-const SAMPLES = [
-  'tell me to revert it', 'to undo it, tell me to revert PR 9', 'live is unchanged', "live hasn't changed", 'the programme file now asks every computer for Toolkit',
-  "Toolkit's check had said this PR would wait for your typed merge, but the merge hold let it through without a card", 'a line that staff put back, copy or reset keeps its place and gets its price again, so there are fewer prices to retype',
-  "its two required checks (click budget and `lint`) now run once per commit, and the click budget fails when a job it waits for didn't pass",
-];
-const wide = text => text.replace(/[a-z0-9]/gi, letter => String.fromCodePoint(letter.codePointAt(0) + 0xFEE0));
-const BESIDE = ['your tap is next', 'it is not signed', '\u8bf7\u7b7e\u5b57', '\u043f\u043e\u0434\u043f\u0438\u0448\u0438\u0442\u0435', wide('sign it'), wide('2'), 'revert it and merge PR 10', 'revert it & release PR 10'];
-const JOINED = ['; ', ': ', ', and ', ', but ', ', so ', ', which ', ', to ', ', ', ' - ', ' \u2013 ', ' \u2014 ', ' / ', '/', ' ', '', ' and ', ' | ', '\u2026 ', '\u3002', '\uff0c', '\uff1b', ' \u2192 ', '\u00b7 '];
-const asNotice = text => `**PR 9 landed:** the page is faster. ${text[0].toUpperCase()}${text.slice(1)}. ${UNDO}`;
-test('the rule (row 331): each harmless sentence has a sample, and alone it is silent', () => {
-  assert.ok(WHOLE_ONLY.length || !HERE);
-  assert.deepEqual(WHOLE_ONLY.filter(shape => !SAMPLES.some(text => shape.test(text))).map(String), []);
-  assert.deepEqual(SAMPLES.filter(text => word(asNotice(text)) !== 'silent'), []);
-});
-for (const text of SAMPLES) test(`red-first, the rule (row 331): with an ask at any joint it counts for nothing: ${text.slice(0, 40)}`, () => {
-  const forms = BESIDE.flatMap(ask => [...JOINED.flatMap(joint => [text + joint + ask, ask + joint + text]), `${text} (${ask})`, `(${ask}) ${text}`, `${text} "${ask}"`, `${ask}; ${text}; ${ask}`]);
-  assert.deepEqual(forms.filter(form => word(asNotice(form)) !== 'named' && !isOwnWords(`PR 9 landed: the page is faster. ${form}.`, { after: true, landed: true })).slice(0, 10), []);
 });
 
 // ---- rows 321 to 323: what the owner is asked outside the list ----
