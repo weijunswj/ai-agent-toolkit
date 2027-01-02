@@ -55,7 +55,9 @@ const ITS = {
   'its review at work, dropped': { page: 'dropped', its: true, jobs: [job('checked', -3)] }, 'stopped after a return on it, dropped': { page: 'dropped', its: true, jobs: [job('left', -3)] },
   'landed it': { page: 'over', its: true, jobs: [job('accepted', -3)] },
 };
-const theSecond = world => SECOND[world.second] ?? ITS[world.second];
+// `turned`, what a later write made of its page. `off`, the first one's page has lost that one since.
+const theSecond = world => ({ ...(SECOND[world.second] ?? ITS[world.second]), ...world.turned });
+const onFirst = (world, number) => !(world.off && number === world.on);
 const secondOf = world => (theSecond(world).lower ? LOWER : B);
 // What a task waits for (`world.wait`: { first, on }, `first` whether it is the first task that waits): the other of the two, a third one, open or finished, or a pull request: the one both have to do with, or one nobody has.
 const WAITS = { other: 'the other task', open: 'a third task', over: 'a third task that is finished', shared: 'the pull request on the first one\'s page', strange: 'a pull request no task has' };
@@ -190,18 +192,18 @@ const blockerOf = world => ({ other: `task #${world.wait.first ? secondOf(world)
 function buildsOf(world) {
   const second = theSecond(world), pull = number => world.pulls[number - 140];
   const fact = (id, kind, more) => ({ id, kind, between: kind === 'returned' && !(typeof id === 'string' && second.page === 'never'), works: Boolean(KINDS[kind].works), loose: Boolean(KINDS[kind].loose), lands: Boolean(KINDS[kind].lands), own: null, runs: false, ...more, reading: KINDS[kind].reads ? more.reading : null });
-  return [...world.kinds.map((kind, at) => fact(at, kind, { own: KINDS[kind].own === 'OPEN' ? ownOf(at) : null, runs: KINDS[kind].runs, began: number => at < pull(number).slot, lists: () => true, reading: world.tracks >= 140 ? world.tracks : null })),
-    ...second.jobs.map(({ kind, since }, at) => fact(`b${at}`, kind, { own: second.its ? world.on : null, began: number => since < openedAt(pull(number).slot, number - 140), lists: number => world.on === number, reading: world.on }))];
+  return [...world.kinds.map((kind, at) => fact(at, kind, { own: KINDS[kind].own === 'OPEN' ? ownOf(at) : null, runs: KINDS[kind].runs, began: number => at < pull(number).slot, lists: number => onFirst(world, number), reading: world.tracks >= 140 ? world.tracks : null })),
+    ...second.jobs.map(({ kind, since }, at) => fact(`b${at}`, kind, { own: second.its ? world.on : null, began: number => since < openedAt(pull(number).slot, number - 140), lists: number => world.on === number && !second.page, reading: world.on }))];
 }
 
 // Whether the turn end's file may say a number after a write, by the facts alone: not while a task that waits, whatever for and met or not, has a job between two chats or a landing under way, as what holds it is another task's to say; nor while the one that lands is the second task's too, as whose it is decides whether it lands.
-function sayable(world, builds) { return !builds.some(({ id, own, between, lands }) => (world.wait && (typeof id === 'number') === world.wait.first && (between || lands)) || (lands && own === world.on)); }
+function sayable(world, builds) { return !builds.some(({ id, own, works, between, lands }) => (world.wait && (typeof id === 'number') === world.wait.first && ((works && between) || lands)) || (lands && own === world.on)); }
 // Whether a wait holds the first task (`first`), or the second: on a task until that one ends, and on a pull request unless it is that task's own, so one that its own page lists, and that the other has no job on or a gate of its own returned on.
 function holds(world, first, builds, over = []) {
   const { wait } = world;
   if (!wait || wait.first !== first) return false;
-  const others = first && theSecond(world).its && !over.includes(secondOf(world)) && !builds.some(({ id, own }) => typeof id === 'number' && own === world.on);
-  return { other: !over.includes(first ? secondOf(world) : A), open: !over.includes(THIRD), over: false, shared: first ? others : !theSecond(world).its, strange: true }[wait.on];
+  const others = first && Boolean(theSecond(world).its) && !over.includes(secondOf(world)) && !builds.some(({ id, own }) => typeof id === 'number' && own === world.on);
+  return { other: !over.includes(first ? secondOf(world) : A), open: !over.includes(THIRD), over: false, shared: first ? others || Boolean(world.off) : !theSecond(world).its, strange: true }[wait.on];
 }
 
 // What is so, from the facts of `world` alone. `could(job, number)`: whether that job can have made that one, or reads it. `fewest`: the pieces that move in the way of making them that
@@ -220,7 +222,9 @@ function truth(world, { builds: all = buildsOf(world), steps = [], over = [] } =
   const tracked = number => world.tracks === number || (Boolean(second.tracks) && world.on === number);
   // One that has landed moves no more, whatever a page that was read earlier says of it, for as long as the record of the task that landed it is one of those at hand.
   const landed = number => second.page === 'over' && number === world.on;
-  const moving = [...numbers.filter(number => pull(number).moves && !landed(number) && (tracked(number) || builds.some(build => made(build, number) || reads(build, number)))), ...builds.filter(({ runs, lands, own }) => !landed(own) && (runs || (lands && !held.includes(true)))).map(({ id }) => ownOf(id)), ...steps];
+  // And one that no page lists any more is no piece that anybody can see: what a page says of it is all that is known.
+  const seen = number => onFirst(world, number) || !second.page;
+  const moving = [...numbers.filter(number => pull(number).moves && !landed(number) && seen(number) && (tracked(number) || builds.some(build => made(build, number) || reads(build, number)))), ...builds.filter(({ runs, lands, own }) => !landed(own) && (runs || (lands && !held.includes(true)))).map(({ id }) => ownOf(id)), ...steps];
   const left = [...new Set(moving)].filter(number => !builds.some(build => build.works && reads(build, number)));
   const HAND = { id: 'by hand' }, ways = left.reduce((all, number) => all.flatMap(way => [...(named(number).length ? [] : [HAND]), ...builds.filter(build => made(build, number))].map(maker => [...way, maker])), [[]]);
   const beside = way => way.filter((maker, at) => !maker.works || way.indexOf(maker) !== at).length;
@@ -281,4 +285,4 @@ function asked(environment = process.env) {
   return { worlds: [...sets.values()].map((set, at) => set[(at * 7919) % set.length]), whole: true };
 }
 
-module.exports = { A, B, ELSEWHERE, ITS, KINDS, NOW, REPOSITORY, SECOND, THIRD, WAITS, answer, asked, buildsOf, drawn, headOf, iso, nameOf, ordersFor, record, sayable, theSecond, truth, waiting, worlds, wrongs };
+module.exports = { A, B, ELSEWHERE, ITS, KINDS, NOW, REPOSITORY, SECOND, THIRD, WAITS, answer, asked, buildsOf, drawn, headOf, iso, nameOf, onFirst, ordersFor, record, sayable, theSecond, truth, waiting, worlds, wrongs };

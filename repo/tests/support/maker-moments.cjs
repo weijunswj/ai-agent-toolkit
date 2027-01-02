@@ -14,9 +14,9 @@ const { LaneLimit } = require('../../../skills/github-program-reconciler/scripts
 const { LandingMarks } = require('../../../skills/github-program-reconciler/scripts/programme-landing-marks.cjs');
 const { LaneCount } = require('../../../skills/github-program-reconciler/scripts/programme-lane-cycles.cjs');
 const { lanesNow } = require('../../scripts/toolkit-owed-landing-items.cjs');
-const { boardFactsOf } = require('./board-facts.cjs');
+const { boardFactsOf, openPr } = require('./board-facts.cjs');
 const { laneSettingsHome } = require('./lane-settings.cjs');
-const { A, NOW, REPOSITORY, THIRD, buildsOf, headOf, iso, nameOf, ordersFor, record, sayable, theSecond, truth } = require('./maker-worlds.cjs');
+const { A, NOW, REPOSITORY, THIRD, buildsOf, headOf, iso, nameOf, onFirst, ordersFor, record, sayable, theSecond, truth } = require('./maker-worlds.cjs');
 
 const LATE = iso(59), NOBODYS = [199, 198, 197], UNSEEN = headOf(195);
 const BUILDERS = ['work', 'again', 'next'], REVIEWS = ['reads', 'checked'], AT_WORK = [...BUILDERS, ...REVIEWS, 'fix', 'plan'];
@@ -54,7 +54,7 @@ function writesOf(world, rec, turn) {
   // One more job starts on each task: a build, a review and a plan, each in turn. It began after every one that is open was opened.
   for (const [at, issue] of [A, rec.beside].entries()) {
     const role = ['G1', 'G2', 'G0'][(turn + at) % 3], first = issue === A;
-    const job = { id: first ? world.kinds.length : 'b9', kind: 'late', works: true, loose: role === 'G1', own: null, runs: false, began: () => false, lists: number => first || (world.on === number && !theSecond(world).page), between: false,
+    const job = { id: first ? world.kinds.length : 'b9', kind: 'late', works: true, loose: role === 'G1', own: null, runs: false, began: () => false, lists: number => (first && onFirst(world, number)) || (!first && world.on === number && !theSecond(world).page), between: false,
       reading: role !== 'G2' ? null : first ? (world.tracks >= 140 ? world.tracks : null) : theSecond(world).tracks ? world.on : null };
     put(`a ${role} starts on #${issue}`, issue, doc => state.assignGate(doc, { slice: 'late', assignment: `${role.toLowerCase()}-late`, role, now: LATE }), [...builds, job]);
   }
@@ -63,6 +63,19 @@ function writesOf(world, rec, turn) {
   for (const issue of [A, rec.beside]) put(`a next step is noted on #${issue}`, issue, doc => ({ ...doc, next_action: 'Controller: another step' }), builds);
   if (world.wait) put('the wait is lifted', world.wait.first ? A : rec.beside, doc => ({ ...doc, blockers: [] }), builds, { wait: null });
   for (const issue of [rec.beside, ...(world.wait?.on === 'open' ? [THIRD] : [])]) put(`#${issue} ends`, issue, doc => ({ ...doc, lifecycle: 'RETIRED' }), builds, { over: [issue] });
+  return out;
+}
+
+// The writes that put the one both tasks have to do with on a page or take it off: [{ name, issue, change, then }], `then` the world after it. A page keeps the heads of one it lost. One that its task tracks or has a job of its own on stays on the first one's page, and one that
+// the second task tracks on that one's; nor is one taken off where that task waits for it, as whose it is must be plain (`waiting`).
+function pagesOf(world, rec) {
+  if (!world.on) return []; // The two have none to do with each other.
+  const second = theSecond(world), out = [], listed = [A, rec.beside].map(issue => rec.docs.get(issue)).flatMap(doc => doc.private.open_prs || []).find(({ pr }) => pr === world.on);
+  const off = doc => ({ ...doc, prs: doc.prs.filter(({ number }) => number !== world.on), private: { ...doc.private, open_prs: doc.private.open_prs.filter(({ pr }) => pr !== world.on) } });
+  const on = doc => ({ ...doc, prs: [...doc.prs, { number: world.on, state: 'OPEN', merge_sha: null }], private: { ...doc.private, open_prs: [...(doc.private.open_prs || []), listed], pr_heads: [...(doc.private.pr_heads || []).filter(({ pr }) => pr !== world.on), ...rec.docs.get(A).private.pr_heads.filter(({ pr }) => pr === world.on)] } });
+  const put = (issue, lists, then) => out.push({ name: `a pass ${lists ? 'puts it on' : 'takes it off'} the page of #${issue}`, issue, change: lists ? on : off, then: { ...world, ...then } });
+  if (world.off || (world.tracks !== world.on && !buildsOf(world).some(({ id, own }) => typeof id === 'number' && own === world.on))) put(A, Boolean(world.off), { off: !world.off });
+  if (second.page ? second.page !== 'over' : !second.tracks && !(world.wait?.on === 'shared' && !world.wait.first)) put(rec.beside, Boolean(second.page), { turned: { page: second.page ? undefined : 'dropped' } });
   return out;
 }
 
@@ -121,10 +134,10 @@ class Readers {
     if (!cache.writeCache(REPOSITORY, { complete: true, net: [], lanes, lanesAsOf: NOW }, this.#deps)) throw new Error('the file was not written');
     this.#file = fs.readFileSync(cache.cacheFile(REPOSITORY, this.#deps));
   }
-  // That file after the accepted write that left task `issue` the document `doc`, as the command patches it.
-  wrote({ parent }, issue, doc) {
+  // That file after the accepted writes, one after the other, that left each task `issue` the document `doc`, as their commands patch it.
+  wrote({ parent }, ...writes) {
     fs.writeFileSync(cache.cacheFile(REPOSITORY, this.#deps), this.#file);
-    if (!cache.patchLanes(REPOSITORY, issue, { finished: state.TERMINAL_LIFECYCLES.includes(doc.lifecycle), started: state.jobsOf(doc).live().length > 0, wants: this.#limit.wants(parent, issue, doc, this.#deps) }, this.#deps)) throw new Error('the file was not patched');
+    for (const [issue, doc] of writes) if (!cache.patchLanes(REPOSITORY, issue, { finished: state.TERMINAL_LIFECYCLES.includes(doc.lifecycle), started: state.jobsOf(doc).live().length > 0, wants: this.#limit.wants(parent, issue, doc, this.#deps) }, this.#deps)) throw new Error('the file was not patched');
   }
   // The turn end's count by the file as it stands.
   turnEnd() {
@@ -146,9 +159,26 @@ function moments(world, turn, readers) {
     const doc = change(rec.docs.get(issue)), docs = new Map(rec.docs).set(issue, doc), prs = steps[at % 3];
     const then = { ...world, ...more }, known = sayable(world, buildsOf(world)) && sayable(then, builds);
     state.assertValid('child', doc);
-    readers.wrote(rec, issue, doc);
+    readers.wrote(rec, [issue, doc]);
     readers.steps([]); say('write', name, docs, truth(then, { builds, over }).fewest, known);
     readers.steps(prs); say('both', `${name}, with the landing of ${prs.join(' and ')} under way`, docs, truth(then, { builds, over, steps: prs }).fewest, known);
+  }
+  // Two writes one after the other, each on what the one before it left: [[{ name, issue, change, at }]], `at` the world with its jobs as that write leaves them.
+  const asIs = { world, builds: buildsOf(world) }, pages = (from, docs) => pagesOf(from, { ...rec, docs }).map(({ then, ...write }) => ({ ...write, at: { world: then, builds: buildsOf(then) } }));
+  const jobs = from => writesOf(from, rec, turn).map(({ builds, more: { over, ...more }, ...write }) => ({ ...write, at: { world: { ...from, ...more }, builds, over } }));
+  const put = (docs, { issue, change }) => new Map(docs).set(issue, change(docs.get(issue)));
+  const ask = (...writes) => {
+    const said = [], known = [asIs, ...writes.map(({ at }) => at)].every(({ world: one, builds, over = [] }) => sayable(one, builds.filter(({ id }) => typeof id === 'number' || !over.includes(rec.beside)))); // One that ended waits no more.
+    const docs = writes.reduce((all, write) => { const next = put(all, write); state.assertValid('child', next.get(write.issue)); said.push([write.issue, next.get(write.issue)]); return next; }, rec.docs), { at } = writes.at(-1);
+    readers.wrote(rec, ...said);
+    readers.steps([]); say(writes.length > 1 ? 'two' : 'page', writes.map(({ name }) => name).join(', then '), docs, truth(at.world, at).fewest, known);
+  };
+  for (const [nth, page] of pages(world, rec.docs).entries()) {
+    ask(page);
+    for (const other of pages(page.at.world, put(rec.docs, page))) ask(page, other);
+    // A job's write beside it, in both orders: what is so in the end is the same.
+    const after = jobs(page.at.world), before = jobs(world), pairs = after.flatMap(write => before.filter(({ name }) => name === write.name).map(first => [write, first]));
+    for (const [write, first] of pairs.filter((_, at) => at % 4 === (turn + nth) % 4)) { ask(page, write); ask(first, { ...page, at: write.at }); }
   }
   return out;
 }
@@ -161,7 +191,7 @@ function wrongIn(worlds) {
   try {
     for (const [at, world] of worlds) for (const { kind, moment, right, known, start, count: counted, end } of moments(world, at, readers)) {
       count.set(kind, (count.get(kind) ?? 0) + 1);
-      if (kind === 'write') writes.add(moment.replace(/\d+/g, 'n'));
+      if (['write', 'page', 'two'].includes(kind)) writes.add(moment.replace(/\d+/g, 'n'));
       if (!known) silent += 1;
       for (const [who, said, is] of [['the start and the queue', start, right], ['the count beside those drawn', counted, right], ['the turn end', end, known ? right : 'not known']]) if (said !== is) {
         const what = `${kind}: ${who}`;
@@ -170,7 +200,7 @@ function wrongIn(worlds) {
       }
     }
   } finally { readers.end(); }
-  const text = `${worlds.length} worlds at ${[...count].map(([kind, all]) => `${all} moments (${kind})`).join(', ')}; the turn end rightly silent at ${silent}; worlds with a wrong one: ${['whole', 'write', 'steps', 'both', 'any'].map(kind => `${kind} ${bad.get(kind)?.size ?? 0}`).join(', ')}, with a wrong number ${bad.get('number')?.size ?? 0}`;
+  const text = `${worlds.length} worlds at ${[...count].map(([kind, all]) => `${all} moments (${kind})`).join(', ')}; the turn end rightly silent at ${silent}; worlds with a wrong one: ${['whole', 'write', 'steps', 'both', 'page', 'two', 'any'].map(kind => `${kind} ${bad.get(kind)?.size ?? 0}`).join(', ')}, with a wrong number ${bad.get('number')?.size ?? 0}`;
   return { found: [...found].map(([what, all]) => `${what}: ${all.length}, such as ${all[0]}`), writes, text, silent };
 }
 
