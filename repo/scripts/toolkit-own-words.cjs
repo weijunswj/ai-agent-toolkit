@@ -108,6 +108,8 @@ function answersUs(sentence, asked) {
   }
   return false;
 }
+// The questions a line asks, each without its marks: none in a line of choices, in the sum-up or in a quoted line.
+const questionsOf = line => (/^\s*>/.test(line) || SUM_UP.test(line) || CHOICE.test(line) ? [] : unmarked(line.replace(BULLET, '')).split(/(?<=[.!?]["'\u201d)\]]{0,2})\s+/).filter(sentence => isQuestion(sentence)).map(sentence => sentence.trim()));
 const CHOICE = /^\s*(?:[-*+][ \t]+)?(?:\*\*)?[(]?[A-H][.):][ \t*]/;
 const SUM_UP = /^\W*eli5\W{0,4}[:\u2013\u2014-]/i;
 // The one-line notice of a pull request that landed, never one that did not ("PR 9 is not merged: ...").
@@ -267,4 +269,4 @@ const minds = text => DUTY.test(text);
 // Whether a sentence is a plain statement, with nothing in it for the owner to do, answer or know by heart.
 const tellsOnly = sentence => !sentence.includes('?') && isStatement(sentence.replace(/[.!]\W*$/, ''));
 
-module.exports = Object.freeze({ headingKind, instructs, isAfterList, isBlank, isForOwner, isOwnWords, mayAsk, minds, opens, orders, tellsOnly, unmarked });
+module.exports = Object.freeze({ headingKind, instructs, isAfterList, isBlank, isForOwner, isOwnWords, mayAsk, minds, opens, orders, questionsOf, tellsOnly, unmarked });

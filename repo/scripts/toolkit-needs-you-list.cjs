@@ -19,7 +19,7 @@
 // ("The review moved to the second floor.") or as what a landing changed ("PR 9 merged. The new door opens inwards.").
 
 const { quietLines, startsAsLanded, startsAsWayBack } = require('./toolkit-landing-notice.cjs');
-const { headingKind, instructs, isAfterList, isForOwner, isOwnWords, mayAsk, unmarked } = require('./toolkit-own-words.cjs');
+const { headingKind, instructs, isAfterList, isForOwner, isOwnWords, mayAsk, questionsOf, unmarked } = require('./toolkit-own-words.cjs');
 
 // The number of a list item, before its bold, inside it or bold on its own ("1. **Title:** what they
 // do", "**1. Title:** ...", "**1.** ...").
@@ -408,4 +408,12 @@ function needsYouLists(message) {
   return lists;
 }
 
-module.exports = Object.freeze({ ATX_HEADING, fenceStep, needsYouLists, needsYouRest, needsYouSection, numberedItem, otherLists, partsOf, replyLines, unreadHeadings });
+// The questions behind the first item of a reply's Needs you lists that stand in no item, and that `aside` does not name.
+function closingQuestions(message, lists = needsYouLists(message)) {
+  const from = lists.find(list => list.items.length)?.items[0][0].at;
+  if (from === undefined) return [];
+  const said = new Set(lists.flatMap(list => [...list.items.flat().map(part => part.text), ...list.aside]));
+  return linesOf(replyLines(message)).filter(({ line, at, code }) => at > from && !code && !said.has(line.trim()) && !said.has(numberedItem(line)?.trim())).flatMap(({ line }) => questionsOf(line));
+}
+
+module.exports = Object.freeze({ ATX_HEADING, closingQuestions, fenceStep, needsYouLists, needsYouRest, needsYouSection, numberedItem, otherLists, partsOf, replyLines, unreadHeadings });

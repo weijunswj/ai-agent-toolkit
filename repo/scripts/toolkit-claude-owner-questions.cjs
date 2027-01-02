@@ -82,7 +82,7 @@ function turnEnd({ input, repository, sessionId, needsYou, deps }) {
       ...found.failed.map(({ question, why }) => `this question to the owner could not be kept in ${questions.folder} (${why}): "${question.slice(0, NAME_MAX)}"`),
       ...(end ? [] : ['the end of this chat could not be read, so a question in the app\'s end-of-turn box may not be on the list']),
     ];
-    return { ...found, unkept, told: () => questions.toldLong(found.cutShort), notes: notes.map(text => ({ kind: 'questions', text })) };
+    return { ...found, unkept, box, told: () => questions.toldLong(found.cutShort), notes: notes.map(text => ({ kind: 'questions', text })) };
   } catch (error) {
     return { open: [], missing: [], notes: [{ kind: 'questions', text: `the list of questions the owner has not answered could not be read (${faultOf(error)})` }] };
   }
@@ -90,12 +90,12 @@ function turnEnd({ input, repository, sessionId, needsYou, deps }) {
 
 // The owner's steps at a turn end, as OwnerSteps.atTurnEnd gives them, with `items` for the owed check's list and
 // `notes` for the controller: the steps this reply names join the list before anything is printed. `held` is the
-// owner steps programme state holds, which keep their own record, and `told` is run once a stop has said what they show.
+// owner steps programme state holds, which keep their own record, `box` the question of the app's box as turnEnd read it, and `told` is run once a stop has said what they show.
 const NO_STEPS = Object.freeze({ open: [], waiting: [], missing: [], items: [], notes: [], told: () => {} });
-function stepsEnd({ input, repository, needsYou, held, deps }) {
+function stepsEnd({ input, repository, needsYou, held, box, deps }) {
   try {
     const steps = ownerSteps.OwnerSteps.of(repository, deps);
-    const found = steps.atTurnEnd({ reply: input.last_assistant_message, held, needsYou });
+    const found = steps.atTurnEnd({ reply: input.last_assistant_message, held, needsYou, box });
     const notes = [
       ...(found.unread.length ? [`${found.unread.join(', ')} of the owner's steps that are not done could not be read in ${steps.folder}`] : []),
       ...found.failed.map(({ step, why }) => `this step of the owner's could not be kept in ${steps.folder} (${why}): "${step.slice(0, NAME_MAX)}"`),

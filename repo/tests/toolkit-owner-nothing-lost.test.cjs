@@ -191,6 +191,15 @@ test('red-first (row 323): a list for the owner under another heading is named, 
   }
 });
 
+test('red-first (row 321): a plain question behind the steps about something else is named, and one about a step is not', t => {
+  const fx = own(SIGN)(t);
+  const ask = (words, asked) => stopOf(fx, `${needs(SIGN.replace('**Sign', '**N1: Sign'))}\n\n${words}`, asked).includes('no list holds what you ask behind the last step');
+  for (const words of ['Shall I restart the shop server now?', 'Do you want the old logs deleted?', 'Should the weekly report go out on Mondays?', 'The build is done. May I archive the old chats?', '**Open questions:**\n- Which colour should the header have?']) assert.equal(ask(words), true, words);
+  for (const words of ['Did you sign in to the store?', 'Does the sign-in work now?', 'Is that ok?', 'Done?', 'Shall I go on?', 'Want me to go ahead?', 'Does that look right to you?', 'The build is done.', `1. ${COLOUR}`, '**ELI5:** is the door open?', '> Shall I restart the shop server now?']) assert.equal(ask(words), false, words);
+  assert.equal(ask('Shall I restart the shop server now?', box('Restart the shop server?', 'Yes', 'No')), false, 'the box holds it');
+  assert.equal(ask('Shall I restart the shop server now?', box('Which colour?', 'Red', 'Blue')), true, 'the box holds another');
+});
+
 // A word is read once from its first letter, whatever its letters are: an accented one is no mark in front of it.
 test('red-first (row 355): one word of 60,000 letters is read in time', () => {
   for (const letters of ['a', 'ab', 'ass', 'ing', '\u00e9']) for (const shape of [text => text, landed, text => under(HEAD, text)]) {
@@ -326,6 +335,20 @@ const BREAKS = {
     ['a question with no choices', t => heard(t, '**Waiting on you:**\n- Shall I order the lamp?'), READ, ''],
     ['right: nothing at all', t => heard(t, '**Waiting on you:**\n- Nothing right now.'), ''],
     ['right: a question that is kept', t => heard(t, `**Waiting on you:**\n1. ${COLOUR}`), ''],
+  ],
+  'a closing question is about a step, or points back (topicsOf)': [
+    ['plain: a word like one of the step, and another one', t => heard(t, behind('Shall I order the storm lamp?')), ASKS, ''],
+    ['a second question behind one about the step', t => heard(t, behind('Did the sign-in work? Shall I order a lamp?')), ASKS, ''],
+    ['a second one open, in a line of its own', t => heard(t, behind('Is that ok?\n\nShall I order a lamp?')), ASKS, ''],
+    ['it points back and names another thing', t => heard(t, behind('Before you do that, shall I order a lamp?')), ASKS, ''],
+    ['right: the same word in another form', t => heard(t, behind('Are you signed in?')), ''],
+  ],
+  'a closing question is held already (closingQuestions, the box, the question list)': [
+    ['plain: another question is on the list', t => heard(t, `${needs(SIGN, COLOUR)}\n\nShall I order a lamp?`), ASKS, ''],
+    ['a second one behind a report', t => heard(t, behind('The build of PR 9 is done. Shall I order a lamp?')), ASKS, ''],
+    ['a second one open: behind a landing notice', t => heard(t, behind('PR 8 landed: the page is faster. To undo it, revert that merge. Shall I order a lamp?')), ASKS, ''],
+    ['the box could not be read as a question', t => heard(t, behind('Shall I order a lamp?'), box('')), ASKS, ''],
+    ['right: under the step, it is part of it', t => heard(t, `${needs(SIGN)}\n   Shall I order a lamp?`), ''],
   ],
   'the lines of a notice are passed over (noticeAt)': [
     ['plain: an order in the line under it', () => word(`${landed('It is faster.')}\nRing Alice about it.`), 'named'],
