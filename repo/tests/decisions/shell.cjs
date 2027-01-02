@@ -79,5 +79,14 @@ module.exports = {
   ],
   // Lost answers a change means to lose: { texts: [the shortened texts as printed], where: [main's check and the setting as printed, such
   // as 'merge hold, a push to main: Bash'], why }. Each text must be lost in each place its entry names. Once main has the entry it is spent: take it out.
-  meant: [],
+  meant: [
+    { texts: ['iex>o X', 'iex>-c X', 'iex *>f X', "'X'|iex $_", "<<\n'X'|iex"], where: ['merge hold, a merge that is approved', 'closing check, allowed closing words'].flatMap(check => SETTINGS.map(name => `${check}: ${name}`)),
+      why: 'main stopped an act the owner had allowed, since it took the sign or the name beside it for the text; the text is read now, and without that yes it is still refused' },
+    { texts: ['"X"|-', "'X'|-Comm:$_", "'X'|-Command:$_", 'pwsh -c "\'X\'|-Command:\\$_"'], where: SETTINGS.map(name => `closing check, allowed closing words: ${name}`),
+      why: 'main stopped closing words the owner had allowed, since it read no text printed to a name it does not know; the text is read now, and without that yes it is still refused' },
+    { texts: ["'X'|-ErrorAction", "'X'|-ErrorAction:Stop"], where: SETTINGS.slice(1).map(name => `closing check, allowed closing words: ${name}`),
+      why: 'the same, where the call may be read by PowerShell; without that yes it is still refused' },
+    { texts: ["'X\\'|. /dev/stdin"], where: SETTINGS.slice(1).map(name => `closing check, an allowed closing: ${name}`),
+      why: 'main stopped an allowed closing behind a backslash, which PowerShell reads as a plain sign; without that yes it is still refused' },
+  ],
 };
