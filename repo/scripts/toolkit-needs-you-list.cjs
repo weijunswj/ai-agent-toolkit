@@ -158,7 +158,7 @@ function unreadHeadings(message) {
 // it would stand under **Needs you:**, its bullets as numbers. The heading ends its line and the list starts right under it,
 // at most two lines of words between; under a heading that is a list item itself it stands further in. One whose items a
 // Needs you list holds is none. Accepted gap: an ask on the heading's own line ("Waiting on you: sign in."), which is no list.
-function otherLists(message) {
+function otherLists(message, found = needsYouLists(message)) {
   if (typeof message !== 'string') return [];
   const lines = linesOf(replyLines(message));
   const isHead = ({ line, code }) => {
@@ -168,7 +168,7 @@ function otherLists(message) {
   };
   const starts = lines.flatMap((entry, at) => (isHead(entry) ? [at] : []));
   if (!starts.length) return [];
-  const kept = new Set(needsYouLists(message).flatMap(list => list.items).flat().map(part => part.text));
+  const kept = new Set(found.flatMap(list => list.items).flat().map(part => part.text));
   const isListed = ({ line, code }) => !code && (isItem(line) || BULLET.test(line));
   return starts.flatMap((at, index) => {
     const rest = lines.slice(at + 1, starts[index + 1]);

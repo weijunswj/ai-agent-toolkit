@@ -165,8 +165,8 @@ const pointsAtBox = ({ title, bare }) => POINTS_AT_BOX.test(bare.slice(title.len
 const POINTS_BACK = new Set(`${'a an the to of for in on at by with from up out as if so and or but not no yes now then here there is are was were be been it its this that these those them they i me my we us our you your do does did done can could may might shall should will would want need have has had get got go going goes'}
   ${'what which how when where who why else any anything something everything all both each one first last next again already still yet just also ok okay fine good right ready sure clear work works thing step steps item list way time start try help know like think question please ahead look looks seem seems'}`.split(/\s+/));
 const topicsOf = text => inWords(text.replace(/https?:\/\/\S+/g, ' ')).filter(word => !POINTS_BACK.has(word)).map(word => word.replace(/(?:ing|ed|es|s)$/, '').slice(0, 5));
-function unheard(reply, box) {
-  const lists = needsYouLists(reply), items = lists.flatMap(list => list.items);
+function unheard(reply, box, lists) {
+  const items = lists.flatMap(list => list.items);
   const closing = closingQuestions(reply, lists), asked = questionsIn(reply).filter(ask => ask.whole || ask.lettered);
   const known = new Set(topicsOf([...items.flat().map(part => part.text), box?.question ?? ''].join(' ')));
   const held = asked.map(ask => ` ${inWords(ask.question).join(' ')} `).join('|');
@@ -319,7 +319,7 @@ class OwnerSteps {
         named.add(entry.number);
       } catch (error) { failed.push({ step: item.step, why: error.code === 'TOO_LONG' ? `over ${TEXT_MAX} characters` : error.code || 'error' }); }
     }
-    const list = now(), all = this.read();
+    const list = now(), all = this.read(), lists = needsYouLists(reply);
     const taken = all.elsewhere.filter(isUnnamed), aged = list.open.filter(entry => !entry.held && isUnnamed(entry));
     const reworded = [...all.open, ...all.waiting, ...all.elsewhere].filter(entry => entry.lost);
     const missing = list.open.filter(entry => !named.has(entry.number));
@@ -329,9 +329,9 @@ class OwnerSteps {
       blanks: items.map(({ title, step }) => ({ title, blanks: merges.blanksIn(step) })).filter(item => item.blanks.length),
       dropped: needsYou ? missing.filter(entry => known.has(entry.number)) : [],
       summed: all.elsewhere.filter(merges.isMerge),
-      ...unheard(reply, box),
-      aside: needsYouLists(reply).flatMap(found => found.aside),
-      headings: [...new Set([...unreadHeadings(reply), ...otherLists(reply).filter(({ list }) => itemsIn(list, null, this.#repository).some(item => !NO_STEP.test(item.bare))).map(({ heading }) => heading)])],
+      ...unheard(reply, box, lists),
+      aside: lists.flatMap(found => found.aside),
+      headings: [...new Set([...unreadHeadings(reply), ...otherLists(reply, lists).filter(({ list }) => itemsIn(list, null, this.#repository).some(item => !NO_STEP.test(item.bare))).map(({ heading }) => heading)])],
     };
   }
 
