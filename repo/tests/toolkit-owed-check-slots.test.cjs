@@ -11,6 +11,7 @@ const path = require('node:path');
 const test = require('node:test');
 
 const { NOW, HOUR, SESSION, iso, fixture, GREEN_RUN, sectionOf } = require('./support/owed-check-fixture.cjs');
+const { laneFacts } = require('./support/lane-work.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const cache = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-attention-cache.cjs'));
@@ -49,7 +50,7 @@ function passed(fx, number, { risky = false, body = '' } = {}) {
   fx.github.addComment(number, { body: `Toolkit-G2: PASS ${head} tier=${risky ? 'RISKY' : 'NORMAL'}\n${ROUTE}\nLows: 0\nMediums: 0`, association: 'OWNER' });
   return head;
 }
-const holds = (fx, pr, head) => cache.writeCache(fx.repository, { complete: true, ownerSteps: [], agentUats: [], builders: [], waits: [], lanes: fx.lanes, heldLandings: [{ pr, head }], net: [] }, { home: fx.home, now: () => iso(NOW) });
+const holds = (fx, pr, head) => cache.writeCache(fx.repository, { complete: true, ownerSteps: [], agentUats: [], builders: [], waits: [], lanes: laneFacts(fx.lanes), heldLandings: [{ pr, head }], net: [] }, { home: fx.home, now: () => iso(NOW) });
 
 // 11 Dec 2026 (owner: "Not 8?", "Huh why wait till i ask to do it"): with 3 lanes free the check named one task. Red on
 // the parent: no section.
@@ -173,7 +174,7 @@ test('S-6 the cache keeps a pick per lane of the highest cap and the builds, and
   const fx = fixture(t);
   const deps = { home: fx.home, now: () => iso(NOW) };
   const write = lanes => { cache.writeCache(fx.repository, { complete: true, net: [], lanes }, deps); const read = cache.readCache(fx.repository, deps); return [read.lanes, read.lanes_unknown]; };
-  const base = { in_use: 1, picks: [], chores: { items: [], count: 0 } };
+  const base = { picks: [], chores: { items: [], count: 0 } };
   assert.deepEqual(write({ ...base, builds: [{ issue: 30, pr: null }, { issue: 40, pr: 25 }] })[0].builds, [{ issue: 30, pr: null }, { issue: 40, pr: 25 }]);
   // Two slices of one task at build are two builds (programme-jobs.cjs).
   assert.equal(write({ ...base, builds: [{ issue: 30, pr: null }, { issue: 30, pr: 5 }] })[0].builds.length, 2);
@@ -195,7 +196,7 @@ test('S-10 the cached list of blocked tasks stays true through each controller w
   const fx = slotsCase(t, { prs: [], builds: [] });
   const deps = { home: fx.home, now: () => iso(NOW) };
   const write = lanes => { cache.writeCache(fx.repository, { complete: true, net: [], lanes }, deps); return cache.readCache(fx.repository, deps).lanes; };
-  const base = { in_use: 0, picks: [], chores: { items: [], count: 0 }, builds: [] };
+  const base = { work: [], picks: [], chores: { items: [], count: 0 }, builds: [] };
   assert.deepEqual(write({ ...base, blocked: [{ issue: 12, pr: null, on: [8] }] }).blocked, [{ issue: 12, pr: null, on: [8] }]);
   assert.equal(write({ ...base, blocked: [{ issue: 12, pr: null, on: [] }] }), null, 'a malformed list refuses the lanes whole');
   // A controller write on one task keeps the list true: its own entry goes or comes, and a finished task blocks no other.

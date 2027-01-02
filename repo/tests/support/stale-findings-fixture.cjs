@@ -29,10 +29,10 @@ const temps = [];
 const tmp = () => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stale-findings-')); temps.push(dir); return dir; };
 test.after(() => { for (const dir of temps) fs.rmSync(dir, { recursive: true, force: true }); });
 
-function fixture({ minToolkit = READY, page = PAGE } = {}) {
+function fixture({ minToolkit = READY, page = PAGE, tasks = [TASK, 31] } = {}) {
   const github = new FakeGitHub({ repository: REPOSITORY, store: 'acme/state-store' });
   github.clock = Date.parse('2026-12-20T00:00:00Z');
-  const outcomes = [TASK, 31].map((issue, i) => ({ issue, class: 'COMMITTED', parent: 421, order: i + 1 }));
+  const outcomes = tasks.map((issue, i) => ({ issue, class: 'COMMITTED', parent: 421, order: i + 1 }));
   const binding = state.validateBinding({ schema: state.SCHEMA.bindingV2, repository: REPOSITORY, governance: 'enabled', parents: [{ issue: 421, record_prefix: 'INT-TK421-' }],
     store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${REPOSITORY}/` }, required_checks: ['validate'], min_toolkit: minToolkit });
   github.addIssue(421, { body: '## CURRENT\n' });

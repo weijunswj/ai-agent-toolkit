@@ -171,7 +171,7 @@ function landingRead({ root, repository, env, deps, gate = new LiveGate() }) {
     const red = due.main_red && !due.main_red.unread && typeof due.main_red.head === 'string' ? due.main_red.head.slice(0, 7) : null;
     // One left unchecked is listed as failed, which stands over this (TurnEnd #readsAfter).
     for (const name of ['landing', ...open.map(pr => stillStands(pr.number))]) gate.worked(name);
-    return { read: true, notes: [], open, account, verdicts: Array.isArray(due.verdicts) ? due.verdicts : [], posted: due.posted || [], ejected: due.ejected || [], saves: due.saves || [], carried: due.carried || [], ownerWait: Array.isArray(due.owner_wait) ? due.owner_wait.filter(entry => !entry.stuck).map(entry => entry.number) : [],
+    return { read: true, notes: [], open, pulls: due.pulls, account, verdicts: Array.isArray(due.verdicts) ? due.verdicts : [], posted: due.posted || [], ejected: due.ejected || [], saves: due.saves || [], carried: due.carried || [], ownerWait: Array.isArray(due.owner_wait) ? due.owner_wait.filter(entry => !entry.stuck).map(entry => entry.number) : [],
       moved: (Array.isArray(due.moved) ? due.moved : []).map(entry => (unchecked.has(entry.head) ? { ...entry, unread: unchecked.get(entry.head) } : entry)), items: due.ready.map(entry => ({ key: `landing:${entry.code}:${entry.number}:${entry.head}`, section: 'landing', live: true, fact: `${entry.code}:${entry.number}`,
         restates: `${entry.code}:${entry.number}`, pr: entry.number, head: entry.head, ...(red ? { red } : {}), ...(entry.apart ? { apart: true } : {}), text: `${entry.code} on PR #${entry.number}: ${oneLine(entry.detail, 200)}` })) };
   } catch (error) {

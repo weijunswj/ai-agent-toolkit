@@ -13,6 +13,7 @@ const state = require('../../../skills/github-program-reconciler/scripts/program
 const cli = require('../../../skills/github-program-reconciler/scripts/programme.cjs');
 const { cycleText } = require('../../../skills/github-program-reconciler/scripts/programme-lane-cycles.cjs');
 const cache = require('../../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
+const { inUse } = require('./lane-work.cjs');
 const { PARALLEL_JOBS_READERS_SINCE } = require('../../../skills/github-program-reconciler/scripts/programme-readers.cjs');
 const { FakeGitHub } = require('../toolkit-programme-fake-github.cjs');
 const { openPr } = require('./board-facts.cjs');
@@ -129,7 +130,7 @@ class LaneWorld {
       doc.pr = { ...doc.pr, number, state: first.on.merged ? 'MERGED' : 'OPEN', head: first.on.head, checks: { state: 'GREEN', at_head: first.on.head, required_total: 1, required_passed: 1 } };
       doc.prs = listed.map(({ n, on }) => ({ number: n, state: on.merged ? 'MERGED' : 'OPEN', merge_sha: null }));
       const kept = (doc.private.pr_heads || []).filter(entry => !listed.some(({ on }) => on.head === entry.head));
-      doc.private = { ...doc.private, open_prs: listed.filter(({ on }) => !on.merged).map(({ n, on }) => openPr(n, on.head, { pushed: this.pushes.get(n), ...seen.get(n) })), pr_heads: [...kept, ...listed.map(({ n, on }) => ({ pr: n, head: on.head }))] };
+      doc.private = { ...doc.private, open_prs: listed.filter(({ on }) => !on.merged).map(({ n, on }) => openPr(n, on.head, { pushed: this.pushes.get(n), opened: on.createdAt, ...seen.get(n) })), pr_heads: [...kept, ...listed.map(({ n, on }) => ({ pr: n, head: on.head }))] };
       return doc;
     });
   }
@@ -184,7 +185,7 @@ class LaneWorld {
   }
   // The turn-end check's file: as it stands (kept), and its lanes after a whole read (cached).
   kept() { return cache.readCache(REPOSITORY, { attentionDir: this.attentionDir }); }
-  cached() { const { error } = this.run('attention'); assert.equal(error, null, error?.message); return this.kept().lanes; }
+  cached() { const { error } = this.run('attention'); assert.equal(error, null, error?.message); const { lanes } = this.kept(); return { ...lanes, in_use: inUse(lanes) }; }
   // The lanes in use as each place that shows them counts them.
   told() { return { board: this.tasks.reduce((sum, issue) => sum + this.row(issue)[0], 0), queue: this.ok('show --queue').lanes.cycles.length, cached: this.cached().in_use }; }
 }

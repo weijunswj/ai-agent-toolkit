@@ -21,9 +21,10 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const state = require('./programme-state.cjs');
+const { LandingMarks } = require('./programme-landing-marks.cjs');
 const attentionCache = require('./programme-attention-cache.cjs');
 const { GATE_COMPUTER_READERS_SINCE, readersReady } = require('./programme-readers.cjs');
-const { MAIN, builtByOthers } = require('./programme-jobs.cjs');
+const { MAIN, PullMakers } = require('./programme-jobs.cjs');
 const { QueueNumberReader } = require('./programme-number.cjs');
 const { NEW_WORK, dueText, problemText, startPicks } = require('./programme-queue-numbers.cjs');
 
@@ -225,7 +226,7 @@ class LeftWork {
   constructor({ docs, repository, pulls, held, saved, times, unread, epoch }) {
     // `naming`: every open pull request that names a task, whoever opened it.
     this.#at = { docs, repository, pulls, held, saved, times, unread, epoch, open: new Map((pulls?.open || []).map(pr => [pr.number, pr])), naming: state.referencedIssues(pulls?.open || [], { repository }),
-      madeByOthers: builtByOthers(new Map([...docs].filter(([, doc]) => doc).map(([issue, doc]) => [issue, state.jobsOf(doc)]))) };
+      makers: new PullMakers(new Map([...docs].filter(([, doc]) => doc).map(([issue, doc]) => [issue, state.jobsOf(doc)])), { sure: true }) };
     this.#claims = this.#claimed();
     Object.freeze(this);
   }
@@ -243,7 +244,7 @@ class LeftWork {
   // What the records say of job `name`'s build and its pull requests (landing-route.cjs buildOf).
   #buildOf(issue, name) {
     const jobs = state.jobsOf(this.#at.docs.get(issue));
-    return require('./landing-route.cjs').buildOf(issue, jobs.view(name), this.#at.madeByOthers(issue, name), jobs.worked(name).build);
+    return require('./landing-route.cjs').buildOf(issue, jobs.view(name), this.#at.makers.others(issue, name), jobs.worked(name).build);
   }
 
   // The open pull requests on the branch a builder's saved state names. A saved head counts only where no branch was saved:
@@ -426,8 +427,9 @@ class TakeoverWork {
   // `here` is hereOf's answer; `records` this computer's own gate session records (readGateSessions), which
   // say what was launched from here when a document names no computer. `lanes` is the live-lane setting. `chats` says
   // whether this session's app can open a chat kept here (programme-chat-signs.cjs reach), null where nothing can.
-  constructor({ store, transport, repository, binding, now, here = { id: null }, records = [], chats = null }) {
-    Object.assign(this, { store, transport, repository, binding, now, here, records: records || [], chats });
+  // `marks` are the landing steps under way here (LandingMarks), or null where no settings are kept.
+  constructor({ store, transport, repository, binding, now, here = { id: null }, records = [], chats = null, marks = null }) {
+    Object.assign(this, { store, transport, repository, binding, now, here, records: records || [], chats, marks });
   }
 
   // { gates, slots, unreadable } as the records stand now; `unread` holds the reason for each of the two
@@ -461,7 +463,10 @@ class TakeoverWork {
     catch (error) { if (!error.code) throw error; work.unread.slots = error.code; }
     Object.assign(work, this.left(this.openGates(parent, docs, reader.times), { docs, pulls, reader, epoch, unread: work.unread }));
     work.merges = state.laneChores(parent, docs, board, { limit: Infinity }).items.filter(chore => chore.kind === 'merge').map(({ issue }) => ({ issue, pr: docs.get(issue)?.pr?.number ?? null }));
-    if (pulls) work.slots = this.slots(parent, docs, board, lanes, work.unreadable, pulls);
+    // A landing note on this computer that does not read may hold a lane, so how many are free is not known.
+    const marks = pulls && this.marks?.read(pulls.open);
+    if (marks?.unread) work.unread.slots = 'LANDING_NOTES_UNREAD';
+    else if (pulls) work.slots = this.slots(parent, docs, board, lanes, work.unreadable, pulls, marks ? LandingMarks.landings(marks.steps) : []);
     return work;
   }
 
@@ -545,9 +550,10 @@ class TakeoverWork {
   // What to start in the free lanes. A task whose own open pull request is not a draft is named to land, never to
   // start. A task whose document could not be read may be at work, so it counts as a lane in use. `lanes` is this
   // computer's lane cap, or null where it is not known: then every next task is named and no lane is counted free.
-  slots(parent, docs, board, lanes, unreadable, { open, account }) {
+  // `steps` are the landing steps under way here, which hold a lane too.
+  slots(parent, docs, board, lanes, unreadable, { open, account }, steps) {
     const { recordedOn } = require('./own-account.cjs');
-    const free = Number.isInteger(lanes) ? Math.max(0, lanes - state.lanesInUse(parent, docs, board) - unreadable.length) : null;
+    const free = Number.isInteger(lanes) ? Math.max(0, lanes - state.lanesInUse(parent, docs, board, steps) - unreadable.length) : null;
     // A task's own pull request: the one its record tracks, or one that claims the task and no pass has
     // recorded yet. Another account's pull request claims none (own-account.cjs).
     const ready = new Set(open.filter(pr => !pr.draft).map(pr => pr.number));

@@ -19,10 +19,11 @@ const HOUR = 3600000;
 const waits = (w, issue, ...blockers) => w.change(issue, doc => { doc.blockers = blockers; return doc; });
 const on = (w, number, facts) => Object.assign(w.github.prs.get(number), facts);
 const status = (w, issue) => { const docs = w.docs(); return state.statusCell(w.parent().outcomes.find(entry => entry.issue === issue), docs.get(issue), w.board(docs)).replace('WORKING · ', ''); };
-// The lanes in use, the same on the page, in `show --queue` and in the turn-end check.
-function lanes(w) {
+// The lanes in use, the same on the page, in `show --queue` and in the turn-end check. `live` is the queue's count where GitHub, which it
+// reads as a start does, already says more than the last pass.
+function lanes(w, live = null) {
   const { board, queue, cached } = w.told();
-  assert.deepEqual([queue, cached], [board, board], 'the page, the queue and the turn-end check count the same lanes');
+  assert.deepEqual([queue, cached], [live ?? board, board], 'the page, the queue and the turn-end check count the same lanes');
   return board;
 }
 const next = w => w.ok('show --queue').queue.next;
@@ -167,7 +168,7 @@ const STATES = [
   ['a plan returned', w => { w.gate(A, 'G0', 'g0'); w.back(A, 'g0', head(1)); }, 0, 'NEXT UP', 'G0 returned, controller\'s step'],
   ['a build returned an hour ago', steps(w => w.built(A, 140), later(1)), 1, 'IN PROGRESS', 'PR #140 - G1 returned'],
   ['a build returned seven hours ago', steps(w => w.built(A, 140), later(7)), 0, 'UNBLOCKED', 'PR #140 - G1 returned; quiet since 08:02'],
-  ['a build returned at a head no pass read, a day ago', steps(w => w.built(A, 140, { seen: false }), later(24)), 1, 'IN PROGRESS', /^new build - G1 returned; quiet since/],
+  ['a build returned at a head no pass read, a day ago', steps(w => w.built(A, 140, { seen: false }), later(24)), 1, 'IN PROGRESS', /^new build - G1 returned; quiet since/, 0],
   ['a build returned on a pull request merged since', steps(w => w.built(A, 140), w => { w.merged(140); w.pass(A, 140); }), 0, 'IN PROGRESS', /^Sign-off due/],
   ['a build returned on a task blocked since', steps(w => w.built(A, 140), blocked), 0, 'BLOCKED', /^Blocked: task #270/],
   ['a review at work', steps(w => w.built(A, 140), w => w.gate(A, 'G2', 'g2', { over: true })), 1, 'IN PROGRESS', 'PR #140 - G2'],
@@ -221,10 +222,10 @@ const STATES = [
   ['put on hold with a finished one', steps(passed, w => w.change(A, doc => { doc.lifecycle = 'HOLD'; return doc; })), 0, 'ON HOLD', 'Merge due: PR #140'],
   ['two pull requests, one at work and one finished', steps(passed, w => w.reopened(A, 'G1', 'g1-next')), 1, 'IN PROGRESS', 'new build - G1 / PR #140 - merge due (no lane)'],
 ];
-for (const [what, run, count, reads, says] of STATES) test(`state: ${what}: ${count} ${count === 1 ? 'lane' : 'lanes'}, ${reads}`, () => {
+for (const [what, run, count, reads, says, live] of STATES) test(`state: ${what}: ${count} ${count === 1 ? 'lane' : 'lanes'}, ${reads}`, () => {
   const w = new LaneWorld({ tasks: [A, B, C] });
   run(w);
-  assert.equal(lanes(w), count);
+  assert.equal(lanes(w, live), count);
   assert.equal(status(w, A), reads);
   const row = w.row(A)[1].replace(/^Progress: \d+\/\d+, /, '');
   if (says instanceof RegExp) assert.match(row, says); else assert.equal(row, says);

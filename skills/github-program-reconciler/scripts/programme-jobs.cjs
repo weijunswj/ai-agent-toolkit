@@ -140,6 +140,10 @@ class TaskJobs {
   get named() { return this.#jobs.length > 0; }
   get names() { return [MAIN, ...this.#jobs.map(job => job.name)]; }
   has(name) { return this.names.includes(name); }
+  get trackedOpen() { return this.open.has(this.#doc?.pr?.number) ? this.#doc.pr.number : null; }
+  // When open pull request `number` was opened, by what GitHub says, NaN where that was not read; and whether it is open and that was not before `since`.
+  openedAt(number) { return time(listOf(this.#doc?.private?.open_prs).find(entry => entry?.pr === number)?.opened); }
+  openSince(number, since) { return this.open.has(number) && !(this.openedAt(number) < since); }
 
   #gateOf(name) { return name === MAIN ? this.#doc?.gate : this.#jobs.find(job => job.name === name)?.gate; }
 
@@ -177,11 +181,11 @@ class TaskJobs {
   }
 
   // What job `name`'s gates worked on, by the roles its records still name (programme-lane-cycles.cjs): { built, reviewed,
-  // unsure, build }. `built` holds the pull requests its builders returned on and its fix round's, `reviewed` those its
-  // reviewers returned on (never a planner's), `unsure` those of a return whose role no record says. `build` is its newest
-  // build, or null: { pr, head, seeking }, with `pr` the open pull request it works on or null, `head` the newest head it
-  // returned at while no pass has said whose that is, else null, and `seeking` true while its pull request is not known; `line`
-  // is that builder and those whose work it goes on with, newest first. A builder goes on with the pull request the ones
+  // unsure, unread, build }. `built` holds the pull requests its builders returned on and its fix round's, `reviewed` those its
+  // reviewers returned on (never a planner's), `unsure` those of a return whose role no record says, and `unread` its returns at a head that no pass has read for this task, [{ role, head }]. `build` is its newest
+  // build, or null: { named, pr, head, seeking }, with `named` the pull request its record names for it or null, `pr` the same while it is open, `head` the newest head it
+  // returned at while no pass has said whose that is, else null, `seeking` true while its pull request is not known, `loose` too where
+  // its work was not accepted either (`over`), so an open one may be its, given out at `since`, `working` while it is at work, and `live` while its job's gate is no plan and has not ended; `line` is that builder and those whose work it goes on with, newest first. A builder goes on with the pull request the ones
   // before it in its job returned on until a review of that is accepted or a plan comes between: a failed, replaced or interrupted review,
   // and a builder that was replaced or interrupted, end no pull request. The failure it prevents: a fix round started with no
   // --for-pr counted as a second lane beside its own pull request, and was refused at a full cap.
@@ -195,14 +199,17 @@ class TaskJobs {
     const current = gate?.assignment?.role === 'G1';
     const id = current ? gate.assignment.id : ends.findLast(entry => entry.role === 'G1')?.assignment
       ?? listOf(this.#doc?.private?.gate_sessions).findLast(entry => jobName(entry) === name && entry.role === 'G1')?.assignment ?? null;
-    const line = [id];
-    for (let at = (current ? ends.length : ends.findLastIndex(entry => entry.assignment === id)) - 1; ['SUPERSEDED', 'INTERRUPTED'].includes(ends[at]?.ended) && ends[at].role !== 'G0'; at -= 1) if (ends[at].role === 'G1') line.push(ends[at].assignment);
+    const line = [id], ended = ends.findLastIndex(entry => entry.assignment === id);
+    for (let at = (current ? ends.length : ended) - 1; ['SUPERSEDED', 'INTERRUPTED'].includes(ends[at]?.ended) && ends[at].role !== 'G0'; at -= 1) if (ends[at].role === 'G1') line.push(ends[at].assignment);
     const own = returns.filter(entry => line.includes(entry.assignment) && isSha(entry.head));
     const named = fix?.assignment === id ? fix.pr : own.findLast(entry => entry.pr !== null)?.pr ?? null;
     const pr = this.open.has(named) ? named : null;
     const head = own.length && own.at(-1).pr === null ? own.at(-1).head : null;
-    return { built: new Set([fix?.pr, ...on('G1')].filter(isNumber)), reviewed: new Set(on('G2')), unsure: new Set(on(null)),
-      build: id === null ? null : { line, pr, head, seeking: pr === null && (named === null || head !== null || (current && AT_WORK.includes(gate.state))) } };
+    const working = current && AT_WORK.includes(gate.state), seeking = pr === null && (named === null || head !== null || working);
+    const over = (gate?.state === 'RETIRED' && gate.role !== 'G0') || (!current && (ended < 0 || ends.slice(ended).some(entry => entry.role !== 'G0' && entry.ended === 'ACCEPTED')));
+    const since = time(listOf(this.#doc?.private?.gate_sessions).find(entry => entry.assignment === line.at(-1))?.at);
+    return { built: new Set([fix?.pr, ...on('G1')].filter(isNumber)), reviewed: new Set(on('G2')), unsure: new Set(on(null)), unread: returns.filter(entry => entry.role !== 'G0' && entry.pr === null && isSha(entry.head)),
+      build: id === null ? null : { line, named, pr, head, seeking, working, over, loose: seeking && !over, live: gate?.role !== 'G0' && !ENDED.includes(gate?.state), since } };
   }
 
   // Whether the build at work in job `name` fixes pull request `number`: a fix round on it, or one a review there did not pass.
@@ -265,7 +272,7 @@ class TaskJobs {
     const waiting = new Map([...working].filter(([name, { id }]) => this.#fixOf(name)?.assignment !== id
       && !listOf(this.#gateOf(name)?.returns).some(entry => entry.assignment === id && headPr.has(entry.at_head))).map(([name, { since }]) => [name, since]));
     const out = new Set();
-    for (const { number, at, builder } of [...opened].sort((a, b) => time(a.at) - time(b.at))) {
+    for (const { number, at, builder } of [...opened].sort((a, b) => time(a.at) - time(b.at) || a.number - b.number)) {
       const said = this.#claimant(number);
       const name = said ?? (builder ? [...waiting].find(([, since]) => since <= time(at))?.[0] : undefined);
       if (!working.has(name)) continue;
@@ -431,16 +438,46 @@ class TaskJobs {
   }
 }
 
-// The open pull requests another builder made, for one job of one task: (issue, name) => [number], ascending, over every
-// task's jobs (Map: issue -> TaskJobs). The failure it prevents: a pull request that names two tasks stood in for the
-// build of the one that did not make it, so a takeover gave that build another's pull request.
-function builtByOthers(jobsByTask) {
-  const made = [...jobsByTask].flatMap(([issue, jobs]) => jobs.names.map(name => ({ issue, name, built: [...jobs.worked(name).built].filter(number => jobs.open.has(number)) })));
-  return (issue, name) => {
-    const mine = entry => entry.issue === issue && entry.name === name;
-    const own = made.find(mine)?.built ?? [];
-    return [...new Set(made.filter(entry => !mine(entry)).flatMap(entry => entry.built))].filter(number => !own.includes(number)).sort((a, b) => a - b);
-  };
+// Whose an open pull request is, over the jobs of the tasks given (Map: issue -> TaskJobs). The failures it prevents: a pull request that names
+// two tasks stood in for the build of the one that did not make it, so a takeover gave that build another's; and until its first return
+// one was told, and handed out, as the work of the other task it names (#1808 row 490). `sure`: by their returns alone, for a reader with better proof or only some tasks.
+class PullMakers {
+  #works; #sought;
+  constructor(jobsByTask, { sure = false } = {}) {
+    this.#works = [...jobsByTask].flatMap(([issue, jobs]) => jobs.names.map(name => ({ issue, name, jobs, ...jobs.worked(name) })));
+    this.#sought = sure ? [] : [...jobsByTask].flatMap(([issue, jobs]) => this.#soughtBy(issue, jobs));
+  }
+  // The jobs that made it, [{ issue, name }]: those whose builders returned on it; else the one whose builder's pull request is not known yet
+  // and can be this one, and none where two tasks can, as no record says which.
+  of(number) {
+    const made = this.#on(number, 'built');
+    if (made.length) return made;
+    const may = this.#sought.filter(entry => entry.number === number);
+    return may.length === 1 && this.#on(number, 'unsure').every(({ issue }) => issue === may[0].issue) ? may : [];
+  }
+  // The other task that made it, or null: none where task `issue` did too, or a gate of that one worked on it.
+  elsewhere(issue, number) {
+    const made = this.of(number);
+    return [...made, ...this.#on(number, 'reviewed'), ...this.#on(number, 'unsure')].some(entry => entry.issue === issue) ? null : made[0]?.issue ?? null;
+  }
+  // The open ones that jobs other than job `name` of task `issue` made and it did not: [number], ascending. One no job of that task is named for may be its.
+  others(issue, name) {
+    const made = [...new Set(this.#works.flatMap(({ jobs }) => [...jobs.open]))].map(number => [number, this.of(number)]);
+    return made.filter(([, by]) => by.length && !by.some(entry => entry.issue === issue && [name, null].includes(entry.name))).map(([number]) => number).sort((a, b) => a - b);
+  }
+  #on(number, part) { return this.#works.filter(work => work[part].has(number)); }
+  // The open pull requests that can be those of task `issue`'s builders with none known (`loose`), each with its job: of the ones no builder returned
+  // on, all where it lists no more than it has such builders, else the one it tracks; never one that was opened before they all began.
+  // Its job is the only one that could have made it, else the only one of those still at work, and null where that is none, more than one, or
+  // one that could have made another of them as well: then it is the task's alone.
+  #soughtBy(issue, jobs) {
+    const loose = this.#works.filter(work => work.issue === issue && work.build?.loose), tracked = jobs.trackedOpen;
+    const could = number => loose.filter(({ build }) => jobs.openSince(number, build.since)), live = number => could(number).filter(({ build }) => build.live);
+    const only = number => [could(number), live(number)].find(list => list.length === 1)?.[0].name ?? null;
+    const free = [...jobs.open].filter(number => !this.#on(number, 'built').length && could(number).length);
+    const sure = number => free.every(other => other === number || only(other) !== only(number)) || (number === tracked && could(number).length === 1);
+    return (free.length <= loose.length ? free : free.filter(number => number === tracked)).map(number => ({ number, issue, name: sure(number) ? only(number) : null }));
+  }
 }
 
 // Two jobs' chat entries as one list, oldest first, each job's own order kept.
@@ -503,4 +540,4 @@ function uatOwer(child) {
   return AGENT_UAT_HANDED.includes(agentUatAt(child, child.uat.at_head)) ? 'owner' : 'agent';
 }
 
-module.exports = Object.freeze({ AGENT_UAT_HANDED, HAND_OVER_MS, MAIN, JOBS_LIMIT, OWED_UAT_STATES, TaskJobs, agentUatAt, builtByOthers, isOpen, isSha, jobsProblems, knownPr, owedUat, sliceText, standing, taskPrHeads, uatOwer, uatPr, withHeads, withRead });
+module.exports = Object.freeze({ AGENT_UAT_HANDED, HAND_OVER_MS, MAIN, JOBS_LIMIT, OWED_UAT_STATES, TaskJobs, agentUatAt, isOpen, isSha, PullMakers, jobsProblems, knownPr, owedUat, sliceText, standing, taskPrHeads, uatOwer, uatPr, withHeads, withRead });

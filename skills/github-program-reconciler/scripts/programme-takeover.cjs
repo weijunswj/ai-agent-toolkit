@@ -41,6 +41,7 @@ const { INDEX_COMMENT_MARKER } = require('./decision-trace-audit.cjs');
 const { FACTS } = require('./closing-comments.cjs');
 const { ACCOUNT_UNREAD, LANES_UNSAID, OWNER_CODES, takeoverAsks, takeoverCommands, formatAsks } = require('./programme-takeover-asks.cjs');
 const takeoverWork = require('./programme-takeover-work.cjs');
+const { LandingMarks } = require('./programme-landing-marks.cjs');
 const takeoverSteps = require('./programme-takeover-steps.cjs');
 const { readersReady } = require('./programme-readers.cjs');
 const { WriterStanding, firstCounted, lastCounted, writes } = require('./writer-standing.cjs');
@@ -1063,7 +1064,8 @@ class TakeoverRun {
   // this controller holds or is about to.
   inherited(doc, facts) {
     const epoch = state.isHolder(doc, this.writer) ? doc.fence.epoch : doc.fence.epoch + 1;
-    return new takeoverWork.TakeoverWork({ store: this.store, transport: this.transport, repository: this.repository, binding: this.binding, now: this.now(), here: this.here, records: this.gateRecords, chats: this.chats })
+    return new takeoverWork.TakeoverWork({ store: this.store, transport: this.transport, repository: this.repository, binding: this.binding, now: this.now(), here: this.here, records: this.gateRecords, chats: this.chats,
+      marks: this.settingsHome ? new LandingMarks(this.settingsHome.registryOptions, this.repository, () => Date.parse(this.now())) : null })
       .read(doc, { lanes: this.input.lanes?.count ?? facts.settings?.lanes ?? null, epoch });
   }
 

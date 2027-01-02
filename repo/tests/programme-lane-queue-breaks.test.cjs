@@ -9,6 +9,7 @@ const test = require('node:test');
 const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { ownPrs, readyReport } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
 const { LaneWorld, REPOSITORY, head } = require('./support/lane-world.cjs');
+const { laneFacts } = require('./support/lane-work.cjs');
 
 const world = () => new LaneWorld({ tasks: [250, 260, 270, 300] });
 // #260 built #690, which names other tasks too, and those track it.
@@ -88,7 +89,7 @@ const BREAKS = [
   // programme-lane-cycles.cjs #held: the tracked pull request stands for a build whose own is not known.
   ['stands for a build', 'the task\'s own one waits to land and a slice is at work', () => lanes(w => { waiting(w); w.gate(250, 'G1', 'g1-b', { slice: 'b' }); }), '#250 slice main PR #140, #250 slice b G1'],
   ['stands for a build', 'a second slice behind the first, neither with a pull request', () => lanes(w => { waiting(w); w.gate(250, 'G1', 'g1-b', { slice: 'b' }); w.gate(250, 'G1', 'g1-c', { slice: 'c' }); }), '#250 slice main PR #140, #250 slice b G1, #250 slice c G1'],
-  ['stands for a build', 'two tasks track one that neither returned on, both building', () => lanes(w => { w.gate(250, 'G1', 'g1-a'); w.gate(260, 'G1', 'g1-b'); w.pr(690, [250, 260]); w.pass(250, 690); w.pass(260, 690); }), '#250 PR #690, #260 G1'],
+  ['stands for a build', 'two tasks track one that neither returned on, both building, so it is shown on neither', () => lanes(w => { w.gate(250, 'G1', 'g1-a'); w.gate(260, 'G1', 'g1-b'); w.pr(690, [250, 260]); w.pass(250, 690); w.pass(260, 690); }), '#250 G1, #260 G1'],
   ['stands for a build', 'a returned head GitHub knows no pull request of, its review at work', () => lanes(w => { w.gate(250, 'G1', 'g1-a'); w.back(250, 'g1-a', head(999)); w.gate(250, 'G2', 'g2-a', { over: true }); }), '#250 G2'],
   // programme-jobs.cjs open: a pull request an entry says is merged or closed holds no lane.
   ['closed ones left out', 'an older one merged, the newer still open', () => lanes(w => { waiting(w); w.merged(140); w.reopened(250, 'G1', 'g1-141'); w.built(250, 141, { fresh: false, others: [140] }); }), '#250 PR #141'],
@@ -173,7 +174,7 @@ function shared2(w) { w.pr(690, [250, 260]); w.back(260, 'g1-690', head(690)); w
 function named(picks, { working = [], governed = [] } = {}) {
   const cache = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
   const { freeSlots } = require('../scripts/toolkit-owed-landing-items.cjs');
-  const lanesPart = cache.lanesOf({ in_use: 1, picks: picks.map(entry => ({ pr: null, ...entry })), chores: { items: [], count: 0 }, held: [], builds: [], working: working.map(issue => ({ issue, session: 'a'.repeat(32), queue: 9 })), blocked: [] });
+  const lanesPart = cache.lanesOf(laneFacts({ in_use: 1, picks: picks.map(entry => ({ pr: null, ...entry })), chores: { items: [], count: 0 }, held: [], builds: [], working: working.map(issue => ({ issue, session: 'a'.repeat(32), queue: 9 })), blocked: [] }));
   const { items } = freeSlots({ cache: { lanes: lanesPart, net: [] }, landing: { read: true, open: [], ownerWait: [] }, governed, liveLanes: () => 9, report: () => readyReport({}) });
   return /free \(.*?\): (.*) \(a task that waits/.exec(items[0].text)[1];
 }

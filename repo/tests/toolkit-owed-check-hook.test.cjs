@@ -19,6 +19,7 @@ const cache = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'sc
 const state = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-state.cjs'));
 const support = require('./toolkit-governed-fixture-support.cjs');
 const hostile = require('./support/hostile-inputs.cjs');
+const { inUse, laneFacts } = require('./support/lane-work.cjs');
 const { LAUNCHER_MARKERS } = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-governed-repo.cjs'));
 
 const { WAITED, SESSION, PARENT, SELF, CHILD, NOW, HOUR, iso, finding, fixture, finished, SIDE_CLI, SIDE_ENDED, turnRows, writeSide, PUSH, SAVE, GREEN_RUN,
@@ -2056,8 +2057,8 @@ test('O-48 a free lane while a merge waits for the owner names the next task onc
   const fx = fixture(t).controller().writeTranscript().desktop();
   fx.deps.repositoryId = 'repo-id-owed';
   const registryOptions = { userHome: fx.home, testOnly: true };
-  const lanesCache = (inUse, net = [], picks = [{ issue: 6, pr: 60 }, { issue: 9, pr: null }, { issue: 11, pr: null }]) => cache.writeCache(fx.repository, { complete: true, ownerSteps: [], agentUats: [], builders: [],
-    lanes: { in_use: inUse, picks, chores: { items: [{ issue: 3, kind: 'returned' }, { issue: 4, kind: 'quiet' }], count: 11 } },
+  const lanesCache = (taken, net = [], picks = [{ issue: 6, pr: 60 }, { issue: 9, pr: null }, { issue: 11, pr: null }]) => cache.writeCache(fx.repository, { complete: true, ownerSteps: [], agentUats: [], builders: [],
+    lanes: laneFacts({ in_use: taken, picks, chores: { items: [{ issue: 3, kind: 'returned' }, { issue: 4, kind: 'quiet' }], count: 11 } }),
     net: net.map((entry, index) => ({ id: `00000000000${index}`.slice(-12), kind: null, due: null, ...entry })) }, { home: fx.home, now: () => iso(NOW) });
   // A RISKY ready pull request: it waits only for the owner's merge card.
   const { model } = require('../scripts/toolkit-gate-route.cjs').loadRegistry().profiles['owner-claude'].routes.BUILDER;
@@ -2097,7 +2098,7 @@ test('O-48 a free lane while a merge waits for the owner names the next task onc
   // A cache an older Toolkit wrote holds no lanes: said so.
   const file = cache.cacheFile(fx.repository, { home: fx.home });
   const { lanes, lanes_unknown: unknown, lanes_as_of: asOf, ...older } = JSON.parse(fs.readFileSync(file, 'utf8'));
-  assert.deepEqual([lanes.in_use, unknown, asOf], [3, null, iso(NOW)], 'the lanes are written with the owner steps');
+  assert.deepEqual([inUse(lanes), unknown, asOf], [3, null, iso(NOW)], 'the lanes are written with the owner steps');
   fs.writeFileSync(file, `${JSON.stringify(older)}\n`);
   assert.match(reads(fx.run()), /does not hold the lanes in use \(an older Toolkit wrote it, or it was never read here\)/);
   // A list the writer could not read says why.
@@ -2113,9 +2114,8 @@ test('O-48b the cache lanes part holds numbers only and is refused whole when ma
   assert.deepEqual([...cache.CHORE_KINDS], Object.keys(state.CONTROLLER_CHORES), 'the cache knows every chore kind the reconciler names');
   const fx = fixture(t);
   const deps = { home: fx.home, now: () => iso(NOW) };
-  const write = lanes => { cache.writeCache(fx.repository, { complete: true, net: [], lanes }, deps); const read = cache.readCache(fx.repository, deps); return [read.lanes, read.lanes_unknown]; };
-  const none = { items: [], count: 0 };
-  const good = { in_use: 2, picks: [{ issue: 9, pr: null }, { issue: 6, pr: 60 }], chores: { items: [{ issue: 3, kind: 'merge' }], count: 4 } };
+  const write = lanes => { cache.writeCache(fx.repository, { complete: true, net: [], lanes }, deps); const read = cache.readCache(fx.repository, deps), { prs, patched, ...rest } = read.lanes ?? {}; if (read.lanes) assert.deepEqual([prs, patched], [null, []], 'the open pull requests are unknown in a part written without them'); return [read.lanes && rest, read.lanes_unknown]; };
+  const none = { items: [], count: 0 }, good = laneFacts({ in_use: 2, picks: [{ issue: 9, pr: null }, { issue: 6, pr: 60 }], chores: { items: [{ issue: 3, kind: 'merge' }], count: 4 } });
   // A lanes part with no held list, builds or working chats (an older writer) reads them as unknown, never as none.
   assert.deepEqual(write(good), [{ ...good, held: null, builds: null, blocked: null, working: null }, null]);
   const held = { ...good, held: [3, 9] };
@@ -2138,11 +2138,11 @@ test('O-48b the cache lanes part holds numbers only and is refused whole when ma
   for (const bad of [[9, 3], [3, 3], ['3'], [0], 3, Array.from({ length: cache.LANES_HELD_LIMIT + 1 }, (_, i) => i + 1)]) {
     assert.deepEqual(write({ ...good, held: bad }), [null, 'MALFORMED'], JSON.stringify(bad));
   }
-  for (const bad of [{ in_use: -1, picks: [], chores: none }, { in_use: 1, picks: [9], chores: none }, { in_use: 1, picks: [{ issue: 9, pr: null }, { issue: 9, pr: null }], chores: none }, { in_use: 1, picks: [{ issue: 9, pr: null, title: 'free text' }].map(({ title, ...entry }) => ({ ...entry, issue: 'x' })), chores: none },
-    { in_use: 1, picks: Array.from({ length: cache.LANE_PICKS + 1 }, (_, i) => ({ issue: i + 1, pr: null })), chores: none },
+  for (const bad of [{ work: good.work[0], picks: [], chores: none }, { picks: [9], chores: none }, { picks: [{ issue: 9, pr: null }, { issue: 9, pr: null }], chores: none }, { picks: [{ issue: 9, pr: null, title: 'free text' }].map(({ title, ...entry }) => ({ ...entry, issue: 'x' })), chores: none },
+    { picks: Array.from({ length: cache.LANE_PICKS + 1 }, (_, i) => ({ issue: i + 1, pr: null })), chores: none },
     // The chores hold a known kind per task, never step text, and a count no smaller than the list.
-    { in_use: 1, picks: [] }, { in_use: 1, picks: [], chores: { items: [{ issue: 3, kind: 'merge due' }], count: 1 } }, { in_use: 1, picks: [], chores: { items: [{ issue: 3, kind: 'merge' }], count: 0 } },
-    { in_use: 1, picks: [], chores: { items: Array.from({ length: cache.CHORES_LIMIT + 1 }, (_, i) => ({ issue: i + 1, kind: 'close' })), count: 20 } }]) {
+    { picks: [] }, { picks: [], chores: { items: [{ issue: 3, kind: 'merge due' }], count: 1 } }, { picks: [], chores: { items: [{ issue: 3, kind: 'merge' }], count: 0 } },
+    { picks: [], chores: { items: Array.from({ length: cache.CHORES_LIMIT + 1 }, (_, i) => ({ issue: i + 1, kind: 'close' })), count: 20 } }]) {
     assert.deepEqual(write(bad), [null, 'MALFORMED'], JSON.stringify(bad));
   }
 });

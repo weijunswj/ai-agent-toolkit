@@ -4,6 +4,7 @@
 // (programme-landing-marks.cjs), for the tests that put the one beside the other.
 
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const cli = require('../../../skills/github-program-reconciler/scripts/programme.cjs');
 const state = require('../../../skills/github-program-reconciler/scripts/programme-state.cjs');
@@ -57,9 +58,29 @@ const markOf = (w, ...prs) => marks(w).find(file => { try { return JSON.parse(fs
 
 // Runs `act` once, when the first request `at` matches goes out, and keeps what it says.
 const during = (w, at, act) => { const seen = {}; let done = false; w.github.intercept(call => { if (!done && at(call)) { done = true; seen.said = act(); } return undefined; }); return seen; };
+// A pass that has read the tasks when `acts` happen, and saves its picture after them: it lists the pull requests only once that is saved.
+const midPass = (...acts) => w => {
+  let done = false;
+  w.github.clock += MINUTE;
+  w.github.intercept(call => {
+    if (done || !/stateSnapshot/.test(JSON.stringify(call.body ?? ''))) return undefined;
+    done = true;
+    const answer = w.github.request(call.method, call.path, call.body);
+    for (const act of acts) act(w);
+    return answer;
+  });
+  w.cached();
+  if (!done) throw new Error('the pass read no tasks');
+};
+// The controller saves `value` on a task.
+const patched = (issue, value) => w => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'lane-patch-')), 'patch.json');
+  fs.writeFileSync(file, JSON.stringify(value));
+  try { w.ok(`update --issue ${issue} --patch`, file); } finally { fs.rmSync(path.dirname(file), { recursive: true, force: true }); }
+};
 const isWrite = call => ['PUT', 'POST', 'PATCH', 'DELETE'].includes(call.method) && call.path !== 'graphql';
 const ofParent = call => /parent-421/.test(call.path);
 // A landing step stopped while it was judged.
 const cutOff = (...prs) => w => { during(w, ofParent, () => { throw new TypeError('stopped'); }); try { asks(w, ...prs); } catch (error) { if (error.message !== 'stopped') throw error; } };
 
-module.exports = { TASKS, MINUTE, HOUR, LaneWorld, head, since, world, finished, update, reviewed, pushed, train, closed, later, setAside, asks, word, step, started, plan, inTurn, folder, marks, markOf, rewrite, refused, during, isWrite, ofParent, cutOff };
+module.exports = { TASKS, MINUTE, HOUR, LaneWorld, head, since, world, finished, update, reviewed, pushed, train, closed, later, setAside, asks, word, step, started, plan, inTurn, folder, marks, markOf, rewrite, refused, during, midPass, patched, isWrite, ofParent, cutOff };

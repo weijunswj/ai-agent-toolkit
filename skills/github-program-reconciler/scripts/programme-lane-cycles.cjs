@@ -4,28 +4,88 @@ const { MAIN, isSha, sliceText, taskPrHeads } = require('./programme-jobs.cjs');
 const { QUIET_HOURS } = require('./programme-quiet.cjs');
 const { checksMove, openPrFact } = require('./programme-open-prs.cjs');
 
-// How a job of a task is tied to an open pull request, the surest first: its builders returned on it or its fix round
-// works on it; its reviewers returned on it; something no record names a role for returned on it; its builder's pull request
-// is not known yet and the task tracks this one; its review is at work on it; the task merely tracks it.
-const TIES = Object.freeze([
-  (job, number) => job.built.has(number),
-  (job, number) => job.reviewed.has(number),
-  (job, number) => job.unsure.has(number),
-  (job, number) => job.tracked === number && Boolean(job.build?.seeking),
-  (job, number) => job.on === number,
-  (job, number) => job.tracked === number,
-]);
-const SEEKING = 3;
+// What the record makes a task's work of an open pull request by, the surest first: a builder of the job returned on it or its fix round works on it; its reviewers returned on it; something no record names a role for did; for the names alone, it can only be this
+// job's or this task's (PullMakers); the task tracks it; the job's builder can have made it; and last, its landing is under way for the task.
+const TIES = Object.freeze([(job, number) => job.built.has(number), (job, number) => job.reviewed.has(number), (job, number) => job.unsure.has(number), (job, number) => Boolean(job.sole(number)), (job, number) => job.tracks === number, (job, number) => job.can(number), (job, number) => job.underWay.has(number)]);
 const grouped = (list, key) => list.reduce((map, item) => map.set(key(item), [...(map.get(key(item)) || []), item]), new Map());
-const tie = (job, number) => (job.open.has(number) ? TIES.findIndex(test => test(job, number)) : -1);
+const tie = (job, number) => TIES.findIndex(test => test(job, number));
+// `list` by the first of `keys` that tells two apart, never by their places.
+const sorted = (list, ...keys) => [...list].sort((a, b) => keys.reduce((said, key) => said || (key(a) > key(b)) - (key(a) < key(b)), 0));
 
-// The pull request cycles of the open tasks, and which of them hold a lane: [{ issue, slice, role, assignment, pr, head, quiet, moves,
-// train, landing }], lowest issue first. A cycle is a G0 plan until it returns, or a build from its G1's assign until its pull request merges
-// or closes: a job (a task's own, or a named slice) has one for each open pull request its gates worked on, and one more for a build
-// whose pull request is not known and is none of those, at work or returned at a head no pass has recorded (returnedCycle). A pull request two tasks track is one cycle, on the task with a gate at work on it, else the one with the surest tie
-// to it (TIES); of equal ties an unblocked task goes first, then the one that lists no open pull request of its own beside it, then the
-// lower number. One a page only lists, that no gate of the task worked on, adds none.
-// A lane is held only by a cycle that moves (owner, INT-TK1808-31; #1808 row 395), as `moves` says, else null:
+// THE COUNT, asked of facts alone, one entry an unfinished task (LaneCycles work): { issue, tracks, heads, landed, closed, jobs, pulls, held }, what its own page and record say and nothing worked out from them, as another task's can say otherwise. `tracks` is the pull request
+// it tracks or null, `heads` those it knows, oldest first, each [head, number], `landed` and `closed` the numbers that its page says are over, and `pulls` the open ones it lists, each { pr, opened, known, moves, train, landing }: when it was opened, and what it does by itself as the task
+// read it. `jobs` are its jobs, each { assignment, moves, plan, built, seen, own, reads, build }: the gate at work or null, whether it moves, whether its gate is a plan, the pull requests its builders and its other gates returned on, the one its builder goes on with, those its review can read,
+// the surest first, and { since, working } for a builder whose work was not accepted, null for none. Each is named by its number, or by the head of a return that no pass has read for this task. `held`, left out for none, is what of its entry only the whole record can say (`sure`):
+// true, whether it moves at all, or the pull requests whose landing is under way.
+// What several pages say of one pull request is joined first, here, and only then is anything asked of it, so no question has one page's answer, and none is kept that another task's write makes old. The failures it prevents: one that a page called closed, and that was opened again, counted as
+// nothing, so a start went past the limit; and a builder whose own one only another page lists was taken to have made a second, which took a lane (#1808 rows 476, 479 and 490).
+class LaneCount {
+  #work; #whose; #landed; #open; #named;
+  constructor(work) {
+    this.#work = work; this.#whose = new Map(work.flatMap(({ heads }) => heads));
+    this.#landed = new Set(work.flatMap(task => task.landed));
+    const says = work.flatMap(({ pulls, closed, heads }) => [...pulls, ...closed.map(pr => ({ pr, closed: true }))].map(one => ({ ...one, heads: heads.filter(([, pr]) => pr === one.pr).map(([head]) => head) })));
+    this.#open = new Map([...grouped(says, ({ pr }) => pr)].filter(([number]) => !this.#landed.has(number)).map(([number, said]) => [number, LaneCount.#joined(said)]).filter(([, is]) => is).sort(([a], [b]) => a - b));
+    this.#named = grouped(work.flatMap(({ issue, jobs }) => jobs.flatMap(job => ['built', 'seen'].flatMap(part => job[part].map(said => ({ number: this.number(said), issue, job, built: part === 'built' }))))), ({ number }) => number); Object.freeze(this);
+  }
+  // What one that no page calls landed is by all that list it, `said`, or null where it is closed. No page says when it was read, but one that knows a newer head than the newest of another was read later, and then that other says nothing of it any more. Else it is open where
+  // any says so, and moves, by the checks of its train where it is aboard one, where any shows it moving: in doubt a lane too many till the next pass, never a start past the limit. A landing under way is what a record says, so it counts whichever page is older.
+  static #joined(said) {
+    const open = said.filter(one => !one.closed && !said.some(({ heads }) => heads.includes(one.heads.at(-1)) && !one.heads.includes(heads.at(-1)))), known = open.filter(one => one.known);
+    if (!open.length) return null;
+    const { moves, train } = sorted(known.length ? known : open, ({ moves, train }) => !(train ?? { moves }).moves, one => !one.train)[0], landing = Boolean(train?.moves) || said.some(one => one.landing);
+    return { moves: train ? null : moves ?? (landing ? 'landing' : null), aboard: train, landing, opened: said.find(one => one.opened)?.opened ?? Infinity };
+  }
+
+  // The number of a pull request that a record names, by its head too where any task's page knows that.
+  number(said) { return this.#whose.get(said) ?? said; }
+  // The first of `list` that is open, or null.
+  #first(list) { return list.map(said => this.number(said)).find(number => this.#open.has(number)) ?? null; }
+  // Whether the builder of `job` has no pull request that is known, so an open one may be its: none of its own is open, and it is at work on the next, or returned on none or at a head that no page knows.
+  #seeks({ own, build }) { return build !== null && this.#first(own) === null && (build.working || !own.length || own.some(said => isSha(this.number(said)))); }
+  // The one that `job` works on, or null: its builder's own, else for a review, unless that builder returned where nobody knows, the surest it can read. A job and that one are one piece whichever page it is on, and also while no pass has put it on the page of the job's own task, or one took it off.
+  on(job) { return this.#first(job.own) ?? (this.#seeks(job) && job.own.some(said => isSha(this.number(said))) ? null : this.#first(job.reads)); }
+  // Whether `job` of task `issue` can have made open pull request `number`: it has none of its own, its task's page has that one, opened since it began, no builder returned on it and no other job has a return or a review on it.
+  made(issue, job, number) { return this.#open.has(number) && this.#seeks(job) && this.#work.some(task => task.issue === issue && (task.closed.includes(number) || task.pulls.some(({ pr }) => pr === number))) && !(this.#open.get(number).opened < job.build.since) && !(this.#named.get(number) ?? []).some(by => by.job !== job || by.built); }
+  // The open pull requests that are the work of task `issue`, whichever page lists them: its record names it, it tracks it, its record says that its landing is under way, or one of its jobs can have made it.
+  workOf(issue) { return [...this.#open.keys()].filter(number => (this.#named.get(number) ?? []).some(by => by.issue === issue) || this.#work.some(task => task.issue === issue && (task.tracks === number || task.pulls.some(({ pr, landing }) => pr === number && landing) || task.jobs.some(job => this.made(issue, job, number))))); }
+  // Whether `job`, one that moves, stands for it: the one it is on, or where there is none each that its builder can have made.
+  #standsFor({ issue, job, on }, number) { return !job.plan && (on === null ? this.made(issue, job, number) : on === number); }
+
+  // Whether these facts still say how many lanes are in use after a write on one task, in the facts before it and after it. Not where a task that waits for a task or a pull request, met or not, has a job between two chats or a landing under way: that wait ends both, and
+  // what it waits for is at is in another task's record. Nor where a landing is under way on a pull request that a second task names or lists: whose it is decides whether it lands. Everywhere else what moves is in the facts (programme-maker-waits.test.cjs asks every small world).
+  // The failure it prevents: a number guessed from the facts alone offered a lane at the turn end that the start then refused.
+  get sure() { return !this.#work.some(({ issue, held }) => held === true || (held || []).some(number => (this.#named.get(number) ?? []).some(by => by.issue !== issue) || this.#work.some(task => task.issue !== issue && task.pulls.some(({ pr }) => pr === number)))); }
+
+  // { lanes, pulls, trains, over } with the landing steps `steps` ([{ prs }]), let through and not pushed yet, under way: how many lanes, each open pull request that is a task's work with what it does by itself ({ moves, aboard, landing }, `aboard` what is known of its merge train, whose checks
+  // are then its own), the trains with what moves each, and the moving pieces that no job stands for.
+  // A step is one piece more, a merge train's too, where none of its pull requests moves already, and no train they are in, and they have not all landed. How many pieces are left `over` is the same whichever are asked first; which ones is for the names, so `inOrder` puts
+  // those a job's lane is shown with first, and the steps come last.
+  of(steps = [], inOrder = pieces => pieces) {
+    const movers = this.#work.flatMap(({ issue, jobs }) => jobs.filter(job => job.moves).map(job => ({ issue, job, on: job.plan ? null : this.on(job) }))), ofTasks = new Set(this.#work.flatMap(({ issue }) => this.workOf(issue))), pulls = new Map([...this.#open].filter(([number]) => ofTasks.has(number)));
+    const trains = new Map([...grouped([...pulls].filter(([, { aboard }]) => aboard), ([, { aboard }]) => aboard.pr)].map(([train, members]) => [train, { train, numbers: members.map(([number]) => number), moves: members.map(([, pull]) => pull.aboard.moves ?? (pull.landing ? 'landing' : null)).find(Boolean) ?? null }]));
+    const worked = train => movers.some(({ on }) => on === train), moves = number => pulls.get(number)?.moves || trains.get(number)?.moves;
+    const pieces = [...[...pulls].map(([number, pull]) => ({ train: null, numbers: [number], moves: pull.moves })), ...[...trains.values()].filter(({ train }) => !pulls.get(train)?.moves && !worked(train))].filter(piece => piece.moves);
+    const landed = steps.filter(({ prs }) => !prs.length || prs.some(number => !this.#landed.has(number))).reduce((list, step) => {
+      const own = step.prs.flatMap(number => [number, pulls.get(number)?.aboard?.pr ?? number]), numbers = [...new Set(own.flatMap(number => [number, ...(trains.get(number)?.numbers ?? [])]))];
+      return numbers.some(number => moves(number) || list.some(piece => piece.numbers.includes(number))) ? list : [...list, { numbers, step }];
+    }, []);
+    const given = new Map(), give = (piece, asked) => movers.some(job => !asked.has(job) && piece.numbers.some(number => this.#standsFor(job, number)) && asked.add(job) && (!given.has(job) || give(given.get(job), asked)) && given.set(job, piece));
+    const over = [...inOrder(pieces), ...landed].filter(piece => !give(piece, new Set()));
+    return { lanes: movers.length + over.length, pulls, trains, over };
+  }
+}
+
+// The pieces of work on the open tasks, and which of them hold a lane: [{ issue, slice, role, assignment, pr, head, quiet, moves, train, landing }], lowest issue first. How many lanes there are and whose each
+// is are two questions, asked one after the other, and the second never changes the first (#1808 rows 479 and 490).
+// THE COUNT (LaneCount). Each job that moves is one piece (a task's own, or a named slice: `moves` gate, unread or handover below), whatever is known of its pull request, and also where another gate works on the
+// same one. Each open pull request that moves by itself and is a task's work is one more: the record names it, a task tracks it, or one of the jobs, at work or not, can have made it; one a page only
+// lists adds none. Less those that a job that moves stands for, one each and as many as can be: the one the record names for it, else one that its builder can have made. So where the record cannot tell who made
+// what, the lanes are the fewest pieces that can be moving. A landing step let through here and not pushed yet is a pull request that moves too. A job whose chat is closed, or that waits for the owner, moves none and stands for none.
+// THE NAMES (#cycles). A job's lane is shown with a pull request only where the record names it or it can be no other's, and once: of two on one, that of the gate at work, and the other has no number. A pull request no job stands for is shown with
+// no gate, under the job named for it, else the task that tracks it, else the task whose job can have made it; of equal ones an unblocked task goes first, then the one that lists no open pull request of its own beside it, then the lower
+// number, then the assignment. Those that do not move are shown the same way and hold no lane. One that is counted in the lane of a job that may have made it, or whose checks are done while such a job moves (`within`), is on no row.
+// What moves a piece (owner, INT-TK1808-31; #1808 row 395), as `moves` says, else null:
 //   gate       a gate is at work in it: assigned or active, its chat not recorded closed, whatever its task waits on (INT-TK421-1837).
 //              One gone quiet or stopped counts until the controller closes or interrupts it, as nothing says its work ended.
 //   handover   it is between two chats of one cycle (programme-idle-status.cjs handOver), so its next step never needs a new lane.
@@ -44,141 +104,136 @@ const tie = (job, number) => (job.open.has(number) ? TIES.findIndex(test => test
 // room; running builds on blocked tasks were counted nowhere, so a start went past the cap; and a pull request two tasks track went to
 // the lower task whoever built it.
 // `rules` are the programme's own readers of a task (programme-state.cjs): { isFinished, reopened, heldByTask, jobsOf, gateSessionOpen,
-// reviewEnded, handOver, jobWork, assignmentRole }. `board` holds the board's facts (boardFacts).
+// reviewEnded, handOver, jobWork, assignmentRole, waits }. `board` holds the board's facts (boardFacts).
 class LaneCycles {
   #rules;
   constructor(rules) { this.#rules = rules; Object.freeze(this); }
 
-  // The cycles that hold a lane now, which every count, cap and row reads.
-  live(parent, docs, board) { return this.#cycles(parent, docs, board).filter(cycle => cycle.moves); }
+  // The cycles that hold a lane now, which every count, cap and row reads, with those of the landing `steps` under way on this computer ([{ prs, at, until }]) that no other lane holds.
+  live(parent, docs, board, steps = []) { return this.#cycles(parent, docs, board, { steps }).filter(cycle => cycle.moves); }
 
   // The open pull requests' cycles that hold none: each stopped and waits.
   waiting(parent, docs, board) { return this.#cycles(parent, docs, board).filter(cycle => !cycle.moves); }
 
-  // Whether the landing of the pull requests `prs` holds a lane already: one of them does, or their train.
-  holds(parent, docs, board, prs) { return this.#cycles(parent, docs, board, { signs: false }).some(cycle => prs.includes(cycle.pr) && (cycle.moves || cycle.shares)); }
+  // Whether the landing of the pull requests `prs` holds a lane already, with the `steps` under way: one more step would add none.
+  holds(parent, docs, board, prs, steps = []) {
+    const count = new LaneCount(this.work(parent, docs, board));
+    return count.of([...steps, { prs }]).lanes === count.of(steps).lanes;
+  }
+
+  // What THE COUNT asks of each task (LaneCount). With `holds` each entry says what of it hangs on other tasks (`held`), asked as if nothing held its task and its pull requests were nobody else's, so that what a wait has ended already is seen too.
+  work(parent, docs, board, { holds = false } = {}) {
+    const work = LaneCycles.#work(this.#jobs(parent, docs, board), board.now);
+    if (!holds) return work;
+    const free = this.#jobs(parent, docs, { ...board, unblocked: new Set(parent.outcomes.map(({ issue }) => issue)), tracked: new Map(), makers: () => ({ of: () => [], elsewhere: () => null }) });
+    return work.map(entry => {
+      const of = free.filter(({ outcome }) => outcome.issue === entry.issue), [{ doc, underWay }] = of, held = this.#rules.waits(doc) && (underWay.size > 0 || of.some(({ moves }) => moves === 'handover')) ? true : underWay.size ? [...underWay] : null;
+      return held ? { ...entry, held } : entry;
+    });
+  }
 
   // Every cycle of each task: Map<issue, cycles>, so the board and a refused start never disagree. A task not in it has none.
-  byTask(parent, docs, board) { return grouped(this.#cycles(parent, docs, board, { signs: false }), cycle => cycle.issue); }
+  byTask(parent, docs, board) { return grouped(this.#cycles(parent, docs, board, { signs: false }).filter(cycle => !cycle.within), cycle => cycle.issue); }
 
   // Whether a lane is free once `stopped`, task `issue`'s document with one gate interrupted, stands in for its own.
   frees(parent, docs, board, issue, stopped) {
-    const count = map => this.#cycles(parent, map, board, { signs: false }).filter(cycle => cycle.moves).length;
+    const count = map => new LaneCount(this.work(parent, map, board)).of().lanes;
     return count(new Map(docs).set(issue, stopped)) < count(docs);
   }
 
-  // `signs`: whether a cycle says it is quiet.
-  #cycles(parent, docs, board, { signs = true } = {}) {
-    const jobs = this.#jobs(parent, docs, board);
-    const owners = new Map([...new Set(jobs.flatMap(job => [...job.open]))].map(number => [number, LaneCycles.#owner(jobs, number)]));
-    const outcomes = new Map(parent.outcomes.map(outcome => [outcome.issue, outcome]));
-    return LaneCycles.#withTrains((a, b) => this.#rules.byNumber(outcomes.get(a.issue), outcomes.get(b.issue)) || a.pr - b.pr, jobs.flatMap(job => this.#held(job, [...owners].filter(([, owner]) => owner === job).map(([number]) => number).sort((a, b) => a - b), { board, signs })));
+  static #work(jobs, now) {
+    return [...grouped(jobs, job => job.outcome.issue)].map(([issue, of]) => {
+      const [{ doc, jobs: own, open, underWay, tracks }] = of, { prs, headPr } = taskPrHeads(doc), over = is => [...prs.values()].filter(({ number, state }) => !open.has(number) && (state === 'MERGED') === is).map(({ number }) => number);
+      return { issue, tracks, heads: [...headPr], landed: over(true), closed: over(false), jobs: of.map(({ fact }) => fact), pulls: [...open].map(number => {
+        const { known, train, stale, ...fact } = openPrFact(doc, number, now);
+        return { pr: number, opened: own.openedAt(number) || null, known, moves: checksMove({ ...fact, stale }, now), train: train && { pr: train.pr, moves: checksMove({ ...train, stale }, now) }, landing: underWay.has(number) };
+      }) };
+    });
   }
 
-  // The cycles with each merge train's lane on the first of its members by queue number (`order`), the row it is offered on, while
-  // the train is under way and no other cycle holds a lane for it; each other member is marked `shares`. `aboard` is what a member's pull request knows of its train.
-  static #withTrains(order, cycles) {
-    const trains = grouped(cycles.filter(cycle => cycle.aboard), cycle => cycle.aboard.pr);
-    const held = new Set([...trains].filter(([pr, members]) => [...members, ...cycles.filter(cycle => cycle.pr === pr)].some(cycle => cycle.moves)).map(([pr]) => pr));
-    const stands = new Map([...trains].filter(([pr]) => !held.has(pr))
-      .map(([, members]) => [...members].sort(order)[0]).map(first => [first, first.aboard.moves ?? (first.landing ? 'landing' : null)]));
-    for (const [first, moves] of stands) if (moves) held.add(first.aboard.pr);
-    return cycles.map(cycle => { const { aboard, ...rest } = cycle; return stands.get(cycle) ? { ...rest, moves: stands.get(cycle), train: aboard.pr } : held.has(aboard?.pr) && !rest.moves ? { ...rest, shares: true } : rest; });
+  // THE NAMES: a cycle for each lane of the count, and for each pull request that holds none. `signs`: whether a cycle says it is quiet.
+  #cycles(parent, docs, board, { signs = true, steps = [] } = {}) {
+    const jobs = this.#jobs(parent, docs, board), movers = jobs.filter(job => job.moves), count = new LaneCount(LaneCycles.#work(jobs, board.now));
+    for (const job of jobs) {
+      for (const part of ['built', 'reviewed', 'unsure']) job[part] = new Set([...job[part]].map(said => count.number(said)));
+      const can = number => count.made(job.outcome.issue, job.fact, number), on = job.fact.plan ? null : count.on(job.fact);
+      // `sole`: what says that one it can have made can only be this job's or this task's, or null.
+      Object.assign(job, { on, can, standsFor: number => !job.fact.plan && (on === null ? can(number) : on === number), sole: number => (can(number) && board.makers?.().of(number).find(made => made.issue === job.outcome.issue && [job.name, null].includes(made.name))) || null });
+    }
+    const last = ({ numbers }) => [job => job.on, job => numbers.find(number => job.sole(number)?.name), job => job.tracks].map(of => !movers.some(job => numbers.includes(of(job)))).join(), theirs = ({ numbers }) => jobs.some(job => numbers.includes(job.tracks));
+    const { pulls, trains, over: all } = count.of(steps, pieces => sorted(pieces, last, theirs, ({ numbers }) => numbers[0])), over = all.filter(({ step }) => !step), left = new Set(over.flatMap(({ numbers }) => numbers));
+    const claim = job => job.on ?? [...pulls.keys()].find(number => !left.has(number) && job.sole(number)?.name) ?? null;
+    const shown = new Map([...grouped(movers.filter(job => job.gate.role !== 'G0'), claim)].filter(([number]) => pulls.has(number)).map(([number, of]) => [number, sorted(of, job => job.role === null, job => job.blocked, job => tie(job, number), job => job.id)[0]]));
+    const another = job => [...job.open].some(number => !jobs.some(({ outcome, open }) => outcome !== job.outcome && open.has(number)));
+    const owners = new Map([...pulls.keys()].map(number => [number, shown.get(number) ?? sorted(jobs.filter(job => tie(job, number) >= 0), job => tie(job, number), job => job.blocked, another, job => job.outcome.issue, job => job.id)[0]]));
+    // A train's lane is on the first of its members by queue number, the row it is offered on; each other member shares it.
+    const queued = new Map(parent.outcomes.map(outcome => [outcome.issue, outcome])), first = numbers => [...numbers].sort((a, b) => this.#rules.byNumber(...[a, b].map(number => queued.get(owners.get(number).outcome.issue))) || a - b)[0];
+    const lanes = new Map(over.map(({ numbers, ...lane }) => [first(numbers), lane])), runs = ({ train, numbers, moves }) => Boolean(moves || pulls.get(train)?.moves || [train, ...numbers].some(number => shown.has(number)));
+    const cycle = (job, pr, more) => ({ issue: job.outcome.issue, slice: job.slice, role: null, assignment: null, pr, head: null, quiet: false, moves: null, train: null, landing: false, ...more });
+    const ofJob = (job, pr) => cycle(job, pr, { role: job.role, assignment: job.role && job.id, head: pr === null ? job.unread ?? job.build?.head ?? null : null, moves: job.handed && pr !== null ? 'handover' : job.moves,
+      quiet: signs && job.role !== null && pr === null && this.#rules.jobWork(job.outcome, job.view, board)?.kind === 'quiet' });
+    const ofPull = (job, number) => {
+      const { moves, aboard, landing } = pulls.get(number), named = tie(job, number) < 3 || job.sole(number)?.name;
+      return cycle(job, number, { ...(named ? {} : { slice: null }), landing, ...(lanes.get(number) ?? (aboard ? runs(trains.get(aboard.pr)) && { shares: true } : (moves || !named && movers.some(job => job.standsFor(number))) && { shares: true, within: true })) });
+    };
+    const landed = all.flatMap(({ step }) => (step ? [{ issue: null, slice: null, role: null, assignment: null, pr: step.prs[0], prs: step.prs, head: null, quiet: false, moves: 'step', at: step.at, until: step.until }] : []));
+    // A hand-over is shown with the one it is about also where another page says that it is over, till a pass has read the page of its own task.
+    const about = job => [...job.open].find(number => !pulls.has(number) && movers.find(({ handed, built }) => handed && built.has(number)) === job) ?? null;
+    return [...jobs.flatMap(job => {
+      const own = [...owners].filter(([, owner]) => owner === job).map(([number]) => (shown.get(number) === job ? ofJob : ofPull)(job, number)), bare = job.moves && ![...shown.values()].includes(job) ? [ofJob(job, about(job))] : [];
+      return job.role === 'G0' ? [...bare, ...own] : [...own, ...bare];
+    }), ...landed];
   }
 
-  // Every job of every unfinished task, and of one given a gate again after it was completed, lowest issue first, with what ties it to a pull request. `on` is the open pull
-  // request its gate at work is surely on: a builder's known one; for a review that of the build it reads, else the one its
-  // task tracks, else the newest its gates worked on. A review of a build returned at a head nobody has read has none yet.
+  // Every job of every unfinished task, and of one given a gate again after it was completed, lowest issue first, each with its `fact` for THE COUNT. `moves` is why it moves, by its gate: one at work (`role`), back at the head `unread` that no pass has read, or between two chats
+  // (`handed`); else null. What its review can read is the one its task tracks for it, else the newest its gates worked on, else the one the task tracks where no other job claims it, and last one that its gates know by a head alone.
   #jobs(parent, docs, board) {
     // What holds a task is asked without the lanes, which are only now being counted.
     const rules = this.#rules, facts = { ...board, cyclesOn: undefined };
     return [...parent.outcomes].sort((a, b) => a.issue - b.issue).flatMap(outcome => {
       const doc = docs.get(outcome.issue);
       if (!doc || (rules.isFinished(outcome, doc) && !rules.reopened(doc))) return [];
-      const jobs = rules.jobsOf(doc);
-      const { open } = jobs;
+      const jobs = rules.jobsOf(doc), { open } = jobs, tracks = doc.pr?.number ?? null;
       const blocked = rules.heldByTask(outcome, doc, facts).length > 0, underWay = rules.underWay(doc, facts);
       return jobs.views().map(({ name, doc: view }) => {
         const gate = view.gate || {};
         const role = ['ASSIGNED', 'ACTIVE'].includes(gate.state) && gate.assignment?.id && rules.gateSessionOpen(view) && !rules.reviewEnded(view) ? gate.role : null;
-        const handed = role === null && rules.handOver(view, doc, facts) !== null;
-        const last = role ?? (handed ? gate.role : null);
-        const worked = jobs.worked(name);
-        const { build, built, reviewed, unsure } = worked;
-        const tracked = open.has(view.pr?.number) ? view.pr.number : null;
-        const newest = Math.max(...[...built, ...reviewed, ...unsure].filter(number => open.has(number)));
-        const read = build?.pr ?? (build?.seeking && build.head ? null : tracked ?? (Number.isFinite(newest) ? newest : null));
-        return { ...worked, outcome, view, slice: jobs.named ? name : null, doc, role, handed, blocked, underWay, open, tracked, on: last === 'G1' ? build?.pr ?? null : last === 'G2' ? read : null };
+        const handed = role === null && rules.handOver(view, doc, facts) !== null, unread = role === null ? unreadHead(view, rules.assignmentRole) : null;
+        const worked = jobs.worked(name), { build } = worked;
+        const [built, reviewed, unsure] = [['built', 'G1'], ['reviewed', 'G2'], ['unsure', null]].map(([part, by]) => new Set([...worked[part], ...worked.unread.filter(entry => entry.role === by).map(({ head }) => head)]));
+        const all = [...unsure, ...built, ...reviewed], newest = all.filter(said => !isSha(said)).sort((a, b) => b - a), moves = role ? 'gate' : unread ? 'unread' : handed ? 'handover' : null;
+        const fact = { assignment: role && gate.assignment.id, moves: moves !== null, plan: gate.role === 'G0', built: [...built], seen: [...reviewed, ...unsure], own: [build?.head, build?.named].filter(Boolean),
+          reads: gate.role === 'G1' ? [] : [view.pr?.number, ...newest, jobs.holderOf(tracks, name) === null && tracks, ...all.filter(isSha).reverse()].filter(Boolean), build: build && !build.over ? { since: build.since || null, working: build.working } : null };
+        return { ...worked, built, reviewed, unsure, fact, name, tracks, jobs, outcome, view, gate, id: gate.assignment?.id ?? '', slice: jobs.named ? name : null, doc, role, handed, unread, moves, blocked, underWay, open };
       });
     });
   }
-
-  // The job whose cycle open pull request `number` is, or undefined: that of a gate at work on it, one on a task nothing blocks
-  // first, else the surest tie.
-  static #owner(jobs, number) {
-    const another = job => [...job.open].some(other => other !== number && !jobs.some(({ outcome, open }) => outcome !== job.outcome && open.has(other)));
-    const tied = jobs.map(job => ({ job, rank: tie(job, number) })).filter(({ rank }) => rank >= 0)
-      .sort((a, b) => a.rank - b.rank || a.job.blocked - b.job.blocked || another(a.job) - another(b.job)).map(({ job }) => job);
-    const working = tied.filter(job => job.role !== null && job.on === number);
-    return working.find(job => !job.blocked) ?? working[0] ?? tied[0];
-  }
-
-  // The cycles of one job, which owns the pull requests `mine`.
-  #held(job, mine, { board, signs }) {
-    const { outcome, view, build, role, handed, tracked } = job;
-    const cycle = (gate, pr, { head = null, moves = gate && 'gate', aboard = null, landing = false } = {}) => ({ issue: outcome.issue, slice: job.slice, role: gate, assignment: gate ? view.gate.assignment.id : null, pr, head,
-      quiet: signs && gate !== null && pr === null && this.#rules.jobWork(outcome, view, board)?.kind === 'quiet', moves, train: null, landing, aboard });
-    // The tracked pull request stands for a build whose own is not known, unless another gate of the job made it.
-    const stands = mine.includes(tracked) && tie(job, tracked) === SEEKING ? tracked : null;
-    const atWork = role === 'G0' ? null : role;
-    const on = (atWork || handed) && (job.on ?? stands);
-    const ofPr = number => {
-      const fact = openPrFact(job.doc, number, board.now), aboard = fact.train && { ...fact.train, moves: checksMove({ ...fact.train, stale: fact.stale }, board.now) };
-      if (on === number) return cycle(atWork, number, { moves: atWork ? 'gate' : 'handover', aboard });
-      const landing = job.underWay.has(number) || Boolean(aboard?.moves);
-      return cycle(null, number, aboard ? { aboard, landing } : { moves: checksMove(fact, board.now) ?? (landing ? 'landing' : null), landing });
-    };
-    const cycles = [...(role === 'G0' ? [cycle('G0', null)] : []), ...mine.map(ofPr)];
-    if (atWork && on === null) cycles.push(cycle(atWork, null, { head: build?.head ?? null }));
-    const loose = stands === null && (build ? build.pr === null : tracked === null && !mine.length);
-    const returned = !atWork && loose ? returnedCycle(view, this.#rules.assignmentRole) : null;
-    if (returned && returned.pr === null) cycles.push(cycle(null, null, { head: returned.head, moves: 'unread' }));
-    else if (handed && on === null) cycles.push(cycle(null, null, { head: build?.head ?? null, moves: 'handover' }));
-    return cycles;
-  }
 }
 
-// The build cycle a job still holds by the newest head one of its builds or reviews returned at, when no build or review
-// of the job is at work and it tracks no open pull request (#1808 rows 180 and 225, PR 2269 G2 M1, PR 2294 G2 M1): { pr,
-// head } or null. A head on a pull request the task knows open (`pr`) holds its lane whatever came after: an accepted
-// review waits for the merge, a new plan is a cycle beside it. One on a pull request merged or closed holds none. One no
-// pass has recorded yet (`pr` null) holds it only within the gate that returned it or the ones that took that gate over
-// (superseded, so a lost review leaves its build the lane): past an accepted or interrupted gate it may have landed long
-// ago. A plan's head is only where it was written and never counts. The failure it prevents: on 22 Dec 2026 two builds
-// returned on open pull requests no pass had recorded yet and counted no lane for over an hour, so a new plan could take
-// their lanes and their own reviews were refused at the cap.
-function returnedCycle(view, assignmentRole) {
+// The head a job is back at that no pass has recorded yet, or null: the newest one a build or review of it returned at, when none is at work (#1808 rows 180 and 225, PR 2269 G2 M1, PR 2294 G2 M1). It holds
+// a lane only within the gate that returned it or the ones that took that gate over (superseded, so a lost review leaves its build the lane): past an accepted or interrupted gate it may have landed long ago.
+// A plan's head is only where it was written and never counts. The failure it prevents: on 22 Dec 2026 two builds returned on open pull requests no pass had recorded yet and counted no lane for over an hour,
+// so a new plan could take their lanes and their own reviews were refused at the cap.
+function unreadHead(view, assignmentRole) {
   const { state, assignment, returns } = view.gate || {};
   const builds = role => ['G1', 'G2'].includes(role);
   const last = (returns || []).findLast(entry => isSha(entry?.at_head) && builds(assignmentRole(view, entry.assignment)));
   if (!last) return null;
-  const { prs, headPr } = taskPrHeads(view);
-  const number = headPr.get(last.at_head);
-  if (prs.has(number)) return ['OPEN', 'DRAFT'].includes(prs.get(number).state) ? { pr: number, head: last.at_head } : null;
+  if (taskPrHeads(view).headPr.has(last.at_head)) return null;
   const trail = view.private?.gate_history || [];
   const takenOver = trail.slice(trail.findLastIndex(entry => entry.ended !== 'SUPERSEDED' || !builds(entry.role)) + 1).map(entry => entry.assignment);
   const own = !['RETIRED', 'INTERRUPTED'].includes(state) && builds(assignment?.role) && [assignment.id, ...takenOver].includes(last.assignment);
-  return own ? { pr: null, head: last.at_head } : null;
+  return own ? last.at_head : null;
 }
 
 const clockText = ms => `${new Date(ms).toISOString().slice(11, 16)} UTC`;
 // A live cycle as the lane count names it: `#424 G0`, `#425 PR #140`, `#430 slice b G1`, `#431 build at abc1234`
 // (returned on a pull request no pass has recorded yet, no gate at work on it), with why it counts where no gate moves it; or the
 // landing step `prs` that asked for its lane at `at` (programme-landing-marks.cjs), which no task's cycle shows yet.
-function cycleText({ issue, slice, role, pr, head = null, quiet, moves = null, train = null, prs, at, until }) {
+function cycleText({ issue, slice, role, pr, head = null, quiet, moves = null, train = null, within = false, prs, at, until }) {
   if (moves === 'step') return `${prs.map(number => `PR #${number}`).join(' and ')} (a landing step from ${clockText(at)}, counted until its push, or until ${clockText(until)} if none comes)`;
   const what = pr !== null ? `PR #${pr}` : role ?? (head === null ? 'returned gate' : `build at ${String(head).slice(0, 7)}`);
-  const why = pr === null ? '' : { checks: train ? ` (the checks of its train PR #${train} run)` : ' (checks running)', unread: ` (${train ? `the checks of its train PR #${train}` : 'its checks'} were not read, so counted)`, landing: ` (${train ? `its train PR #${train}` : 'it'} is being landed)` }[moves] ?? '';
+  const why = pr === null ? '' : within ? ' (in the lane of a job that may have made it)' : { checks: train ? ` (the checks of its train PR #${train} run)` : ' (checks running)', unread: ` (${train ? `the checks of its train PR #${train}` : 'its checks'} were not read, so counted)`, landing: ` (${train ? `its train PR #${train}` : 'it'} is being landed)` }[moves] ?? '';
   return `#${issue}${slice === null ? '' : ` ${sliceText(slice)}`} ${what}${quiet ? ` (quiet for over ${QUIET_HOURS} hours, so counted until you confirm or close it)` : why}`;
 }
 
@@ -266,4 +321,4 @@ function lanesDrawn(status, words) {
   return said.length === count && said.every(Boolean) ? said.filter(([, number]) => number).map(([, number]) => Number(number)) : null;
 }
 
-module.exports = Object.freeze({ clockText, cycleText, LaneCycles, laneParked, lanesDrawn, laneWords, nameLanes, setBack });
+module.exports = Object.freeze({ clockText, cycleText, LaneCount, LaneCycles, laneParked, lanesDrawn, laneWords, nameLanes, setBack });

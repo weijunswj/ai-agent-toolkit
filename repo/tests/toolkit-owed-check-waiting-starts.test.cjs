@@ -63,7 +63,7 @@ test('#2069 S2 G0 1 and 4: a free lane whose start already waits is not asked fo
   const result = fx.run();
   assert.equal(result.outcome, 'BLOCK', JSON.stringify(result));
   const slots = sectionOf(result, SLOTS);
-  assert.match(slots, /3 lanes free \(6 in use, cap 9\): fill in the order lanes are taken: #9, then #11 \(a task that waits or is a controller chore is skipped\); #6 already waits to start at the owner's next message\n/);
+  assert.match(slots, /2 lanes free \(6 in use and 1 for a start that waits, cap 9\): fill in the order lanes are taken: #9, then #11 \(a task that waits or is a controller chore is skipped\); #6 already waits to start at the owner's next message\n/);
   assert.doesNotMatch(slots.split('\n')[1], /#14/, 'the waiting start keeps its lane');
   // With every free lane's start waiting, nothing is owed: the owner's line names them, and the next task in queue order,
   // to be parked (#1808 row 245).
@@ -254,14 +254,14 @@ test('#2069: a gate session recorded on this computer for a refused start\'s ass
 });
 
 // PR 2106 G2 M2: the free-lane pick and the unblocked tasks skip a task whose start already waits, and only that task.
-test('#2069 S2 G0 4: a free lane\'s pick whose start waits moves to the next pick; a waiting start of another task does not', t => {
-  const lane = then => {
+test('#2069 S2 G0 4, #1808 row 479: a free lane\'s pick whose start waits moves to the next pick, and every waiting start takes one free lane', t => {
+  const lane = (then, live = 3) => {
     const fx = opens(fixture(t).controller(), { owner: false, hoursAgo: 3 });
     then(fx);
     opens(fx, { owner: false, hoursAgo: 0.5 }).writeTranscript().desktop();
     fx.lanes = { in_use: 2, picks: [{ issue: 6, pr: 60 }, { issue: 9, pr: null }, { issue: 11, pr: null }], chores: { items: [], count: 0 }, held: [] };
     fx.net([]);
-    fx.deps.liveLanes = () => 3;
+    fx.deps.liveLanes = () => live;
     fx.github.mainContexts = GREEN_RUN;
     fx.github.addPr(60, { head: HEAD, contexts: GREEN_RUN, createdAt: iso(NOW - 2 * HOUR), files: ['repo/scripts/a.cjs'], body: `${ROUTE.replace('/xhigh pin=owner-claude/opus', '/high pin=owner-claude/BUILDER')}\nUAT: NOT_REQUIRED (internal)` });
     fx.github.addComment(60, { body: `Toolkit-G2: PASS ${HEAD} tier=RISKY\n${ROUTE}\nLows: 0\nMediums: 0`, association: 'OWNER' });
@@ -269,8 +269,12 @@ test('#2069 S2 G0 4: a free lane\'s pick whose start waits moves to the next pic
     return sectionOf(result, SLOTS) || sectionOf(result, 'Free lanes while a merge waits for the owner');
   };
   assert.match(lane(fx => fx), /1 lane free \(2 in use, cap 3\): fill in the order lanes are taken: #9 \(/);
-  assert.match(lane(fx => refuse(fx, 'G1 #9', ['Gate: G1', BUILDER, 'Assignment: g1-9-s1'], 2)), /while PR #60 waits only for the owner's merge card: start #11, the lowest queue number that can start/);
-  assert.match(lane(fx => refuse(fx, 'G1 #12', ['Gate: G1', BUILDER, 'Assignment: g1-12-s1'], 2)), /are taken: #9 \(/);
+  const nine = fx => refuse(fx, 'G1 #9', ['Gate: G1', BUILDER, 'Assignment: g1-9-s1'], 2), twelve = fx => refuse(fx, 'G1 #12', ['Gate: G1', BUILDER, 'Assignment: g1-12-s1'], 2);
+  assert.match(lane(nine, 4), /1 lane free \(2 in use and 1 for a start that waits, cap 4\): fill in the order lanes are taken: #11 \(/);
+  assert.match(lane(twelve, 4), /1 lane free \(2 in use and 1 for a start that waits, cap 4\): fill in the order lanes are taken: #9 \(/);
+  // The one free lane is the waiting start's, whether or not its task is a pick.
+  assert.equal(lane(nine), '');
+  assert.equal(lane(twelve), '');
   // PR 2106 G2d L5: a waiting start that names no task covers none.
   assert.match(lane(fx => refuse(fx, 'Side job', ['Gate: none', 'Assignment: none'], 2)), /are taken: #9 \(/);
 });

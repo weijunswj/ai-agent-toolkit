@@ -90,7 +90,7 @@ function openRows({ body, doc, pageRows }) {
 // One task's stored groups, or null when nothing is kept for it or any of it does not read as written.
 function readGroups(stored) {
   const group = value => isObject(value) && isTime(value.at) && (UNANSWERED.includes(value.waits) || Object.hasOwn(WAITS, value.waits))
-    && (value.note === undefined || typeof value.note === 'string') && (value.news === undefined || isTime(value.news)) && Array.isArray(value.rows)
+    && (value.note === undefined || typeof value.note === 'string') && (value.news === undefined || isTime(value.news)) && (value.pr === undefined || (Number.isSafeInteger(value.pr) && value.pr > 0)) && Array.isArray(value.rows)
     && value.rows.every(row => Array.isArray(row) && row.length === 2 && Number.isSafeInteger(row[0]) && row[0] >= 0 && /^[0-9a-f]{12}$/.test(row[1]));
   return Array.isArray(stored) && stored.every(group) ? stored : null;
 }
@@ -101,9 +101,9 @@ class TaskChecks {
   constructor({ rows, stored, created, now }) {
     this.now = Date.parse(now);
     const kept = readGroups(stored);
-    const left = (kept || []).flatMap(({ at, waits, note, news, rows: list }) => list.map(([id, digest]) => ({ id, digest, at, waits, note, news })));
+    const left = (kept || []).flatMap(({ at, waits, note, news, pr, rows: list }) => list.map(([id, digest]) => ({ id, digest, at, waits, note, news, pr })));
     const take = test => { const at = left.findIndex(test); return at < 0 ? null : left.splice(at, 1)[0]; };
-    const check = found => ({ at: found.at, waits: found.waits, note: found.note, news: found.news });
+    const check = found => ({ at: found.at, waits: found.waits, note: found.note, news: found.news, pr: found.pr });
     const fresh = { at: kept ? new Date(this.now).toISOString() : isTime(created) ? created : NEVER, waits: kept ? SEEN : UNSEEN };
     this.rows = rows.map(({ id, text, placed = false }) => ({ id: id ?? 0, placed, text, digest: digestOf(text), check: null }));
     const match = (test, use = check) => { for (const row of this.rows.filter(entry => !entry.check)) { const found = take(old => test(old, row)); if (found) row.check = use(found); } };
@@ -148,15 +148,18 @@ class TaskChecks {
     return back;
   }
 
-  confirm(rows, { waits, note }) { for (const row of rows) row.check = { at: new Date(this.now).toISOString(), waits, note }; }
+  confirm(rows, { waits, note }) { for (const row of rows) row.check = { at: new Date(this.now).toISOString(), waits, note, pr: row.check.pr }; }
+
+  // Keeps which open pull request settles each row (`claims`: [{ pr, items }]), part of a row not counted, for rowsWaiting.
+  settledBy(claims) { for (const row of this.rows) row.check = { ...row.check, pr: claims.find(({ items }) => row.id && items?.some(item => item.kind === 'done' && item.id === row.id))?.pr }; }
 
   // The rows as stored: one group for each check, both in page order.
   stored() {
     const groups = [];
     for (const { id, digest, check } of this.rows) {
-      const group = groups.find(entry => entry.at === check.at && entry.waits === check.waits && entry.note === check.note && entry.news === check.news);
+      const group = groups.find(entry => entry.at === check.at && entry.waits === check.waits && entry.note === check.note && entry.news === check.news && entry.pr === check.pr);
       if (group) group.rows.push([id, digest]);
-      else groups.push({ at: check.at, waits: check.waits, ...(check.note === undefined ? {} : { note: check.note }), ...(check.news === undefined ? {} : { news: check.news }), rows: [[id, digest]] });
+      else groups.push({ at: check.at, waits: check.waits, ...(check.note === undefined ? {} : { note: check.note }), ...(check.news === undefined ? {} : { news: check.news }), ...(check.pr === undefined ? {} : { pr: check.pr }), rows: [[id, digest]] });
     }
     return groups;
   }
@@ -206,14 +209,15 @@ const rowWaitsValid = value => isObject(value) && Object.entries(value).every(([
 
 // What the recorded waits leave of one task to build, for its board row and all that reads it, by the parent's stored checks
 // and the task's own document (`child`): { build, text }, how many of its open rows can be built and which ones wait on what,
-// never why; null where no wait stands or its rows are not counted. `held()` gives the rows a blocker of their own holds. A
+// never why; null where no wait stands or its rows are not counted. `held()` gives the rows a blocker of their own holds,
+// `elsewhere(pr)` the other task whose builders made an open pull request, or null: a row one of those settles waits for it. A
 // row not looked at yet counts as one to build. The failure it prevents (#1808 row 447): a task whose every row waited on a
 // person or a date read NEXT UP, `rows left to build`, and was the next free lane's pick.
-function rowsWaiting({ parent, child, now, held, pageRows }) {
+function rowsWaiting({ parent, child, now, held, elsewhere, pageRows }) {
   const groups = readGroups(parent?.private?.row_checks?.[child.issue]) || [], { done_when: count, rows: set } = child.private || {};
-  const open = count ? count.total - count.ticked : 0;
-  if (!open || !groups.some(group => stands(group, now))) return null;
-  const kept = groups.flatMap(group => group.rows.map(([id, digest]) => ({ id, digest, wait: stands(group, now) ? group : null })));
+  const open = count ? count.total - count.ticked : 0, waits = group => stands(group, now) || (Boolean(group.pr) && elsewhere(group.pr) !== null);
+  if (!open || !groups.some(waits)) return null;
+  const kept = groups.flatMap(group => group.rows.map(([id, digest]) => ({ id, digest, wait: waits(group) ? group : null })));
   const waitOf = ({ id, text }) => kept.find(row => row.id === id && row.digest === digestOf(text))?.wait ?? null;
   const rows = set ? [...pageRows.rowsLeft(set).map(item => ({ id: item.id, own: item.slice === 'You', wait: waitOf(item) })), ...kept.filter(row => !row.id)] : kept;
   const waiting = rows.filter(row => row.wait);
@@ -221,7 +225,7 @@ function rowsWaiting({ parent, child, now, held, pageRows }) {
   const { runsOf, runsText } = require('./programme-finding-facts.cjs'), parts = held();
   const left = rows.filter(row => !row.wait && !row.own && !(row.id && parts.includes(row.id))).length;
   const on = new Map();
-  for (const { id, wait } of waiting) { const what = `${WAITS[wait.waits]}${wait.waits === 'date' ? `, ${new Date(untilOf(wait.note)).toISOString().slice(0, 10)}` : ''}`; on.set(what, [...(on.get(what) || []), id]); }
+  for (const { id, wait } of waiting) { const what = !stands(wait, now) ? `for PR #${wait.pr} of #${elsewhere(wait.pr)}` : `${WAITS[wait.waits]}${wait.waits === 'date' ? `, ${new Date(untilOf(wait.note)).toISOString().slice(0, 10)}` : ''}`; on.set(what, [...(on.get(what) || []), id]); }
   const named = ids => { const numbers = ids.filter(Boolean).sort((a, b) => a - b), loose = ids.length - numbers.length; return [numbers.length ? `row${numbers.length === 1 ? '' : 's'} ${runsText(runsOf(numbers))}` : null, loose ? `${plural(loose, 'row')} with no number` : null].filter(Boolean).join(' and '); };
   const own = rows.filter(row => row.own && !row.wait).map(row => row.id);
   return { build: Math.min(open, left + Math.max(0, open - rows.length)),
@@ -292,7 +296,7 @@ class RowCheckPass {
     // Whose pull requests count is the graph's to say (openReferences): with the account unread, a person's may be missing.
     const prsRead = graph.openComplete === true && account?.known !== false;
     const claimsOf = issue => listed.filter(pr => [...(graph.openReferences?.get(issue) || [])].includes(pr.number))
-      .map(pr => pageRows.prClaims(pr.body, { parent: parent.parent_issue, repository: binding.repository }).claims.get(issue)).filter(Boolean);
+      .map(pr => ({ pr: pr.number, ...pageRows.prClaims(pr.body, { parent: parent.parent_issue, repository: binding.repository }).claims.get(issue) })).filter(({ items }) => items);
     for (const { issue, class: kind } of parent.outcomes) {
       const page = observed.issues.get(issue), doc = docs.get(issue) || null;
       // A closed task has no row to check. Its answers end with it, and the days its rows had are there if it is opened again.
@@ -310,9 +314,11 @@ class RowCheckPass {
       // Only a task this pass read the comments of can have a new one; an author not read brings nothing back this time.
       const comments = observed.comments?.get(issue);
       if (Array.isArray(comments)) require('./writer-standing.cjs').unlessUnread(() => hearRecords(checks, issue, comments, binding));
+      const claims = claimsOf(issue);
+      if (prsRead) checks.settledBy(claims);
       this.next[issue] = checks.stored();
       const heard = checks.rows.map(({ check }) => check.news).filter(Boolean).sort().at(-1);
-      const { covered, gate } = atWork(issue, doc, claimsOf(issue), pageRows), facts = checks.facts(covered);
+      const { covered, gate } = atWork(issue, doc, claims, pageRows), facts = checks.facts(covered);
       if (!unread.length) this.known.set(issue, { checks, covered });
       if (Object.keys(facts).length || read.partly) this.raise(issue, { ...facts, ...(gate ? { gate: true } : {}), ...(unread.length ? { unread } : {}) }, heard);
     }

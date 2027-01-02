@@ -227,7 +227,7 @@ function landingTurn(comments, account, train, now) {
 // `pr` is the pull request the task tracks (or null), `since` when the build was handed out (null when the
 // document does not say) and `fix` the open pull request it surely works on, or null: its fix round's (fixRound), else the one it returned on (`made`). A
 // builder that goes on with another's work (`line`, programme-jobs.cjs worked) has a build that dates from the first of them.
-// `others` lists the open pull requests another builder made (programme-jobs.cjs builtByOthers), left out when there is none.
+// `others` lists the open pull requests another builder made (programme-jobs.cjs PullMakers), left out when there is none.
 function buildOf(issue, doc, others, build) {
   const { line, pr: made } = build ?? { line: [], pr: null };
   const sessions = doc.private?.gate_sessions;

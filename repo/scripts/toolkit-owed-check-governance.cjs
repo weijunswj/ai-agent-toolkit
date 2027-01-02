@@ -51,15 +51,16 @@ function governanceStarts(cache, tasks) {
 // governance gate (#1808 row 218). Lanes that cannot be read are the free-lane check's note. `liveLanes` reads the lane cap.
 // A task another open task blocks with nobody at work on it (the cache's `blocked`) is left out: it takes no lane.
 // A lane already paused for that task (`paused`, toolkit-owed-check-paused.cjs) is enough: no second one is named.
-function governancePause({ cache, governed, liveLanes, paused = [] }) {
+function governancePause({ cache, governed, liveLanes, paused = [], landing = {}, cover, here }) {
   if (!governed.length || !cache?.lanes || paused.some(entry => entry.for === governed[0])) return [];
   let live = null;
   try { live = liveLanes(); } catch { live = null; }
   if (!Number.isInteger(live)) return [];
-  if (live - cache.lanes.in_use > 0) return [];
+  const { lanesNow, lanesText } = require('./toolkit-owed-landing-items.cjs'), now = lanesNow({ cache, landing, cover, live, here });
+  if (!now || now.open > 0) return [];
   const task = governed[0];
   const item = (which, step) => [{ key: `govpause:${task}:${which}`, section: 'govpause', daily: true, live: true,
-    text: `every lane is in use (${cache.lanes.in_use} ${cache.lanes.in_use === 1 ? 'lane' : 'lanes'} in use, cap ${live}) while governance waits on #${task}: ${step}` }];
+    text: `every lane is in use (${lanesText(now, live, 'lane')}) while governance waits on #${task}: ${step}` }];
   const blocked = new Set((cache.lanes.blocked || []).map(entry => entry.issue));
   const others = cache.lanes.working.filter(entry => !governed.includes(entry.issue) && !blocked.has(entry.issue));
   const free = others.filter(entry => entry.frees);

@@ -13,6 +13,7 @@ const { freeSlots } = require('../scripts/toolkit-owed-landing-items.cjs');
 const { readyReport } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
 const { governancePause } = require('../scripts/toolkit-owed-check-governance.cjs');
 const { LaneWorld, head } = require('./support/lane-world.cjs');
+const { laneFacts } = require('./support/lane-work.cjs');
 
 const [A, B, C, D] = [250, 260, 270, 280];
 const steps = (...all) => w => { for (const step of all) step(w); };
@@ -152,7 +153,7 @@ for (const [place, rows] of Object.entries(ROWS)) for (const [what, run, expecte
 });
 
 // The turn-end check's own lines, from the lanes as its file keeps them.
-const lanesPart = (picks, working = [], inUse = 1) => cache.lanesOf({ in_use: inUse, picks: picks.map(entry => ({ pr: null, ...entry })), chores: { items: [], count: 0 }, held: [], builds: [], working, blocked: [] });
+const lanesPart = (picks, working = [], inUse = 1) => cache.lanesOf(laneFacts({ in_use: inUse, picks: picks.map(entry => ({ pr: null, ...entry })), chores: { items: [], count: 0 }, held: [], builds: [], working, blocked: [] }));
 const slots = (picks, live, ownerWait = []) => freeSlots({ cache: { lanes: lanesPart(picks), net: [] }, landing: { read: true, open: [], ownerWait }, governed: [], liveLanes: () => live, report: () => readyReport({}) }).items[0]?.text ?? '';
 const LAND = { issue: 11, pr: 110, group: 0 }, BOTH = { ...LAND, landing: { prs: [{ issue: 11, pr: 110 }, { issue: 12, pr: 120 }], apart: [{ issue: 13, pr: 130, why: 'conflicts with main' }] } };
 for (const [what, text, says, unsaid] of [

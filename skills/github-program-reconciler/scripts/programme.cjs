@@ -634,7 +634,7 @@ function readyRead(context, parentDoc, deps, children = snapshotChildren(context
 const snapshotChildren = (context, parentDoc, snapshot = context.store.readSnapshot()) => new Map(parentDoc.outcomes.map(outcome => [outcome.issue, context.store.snapshotDoc(snapshot, 'child', outcome.issue).doc]));
 
 // The lane limit of this computer, for a start, a landing's step and what the turn end keeps.
-const laneLimit = new (require('./programme-lane-limit.cjs').LaneLimit)({ openContext, readParent, snapshotChildren, jobHeads, nowText: deps => nowText(deps), findCommand });
+const { LaneLimit } = require('./programme-lane-limit.cjs'), laneLimit = new LaneLimit({ openContext, readParent, snapshotChildren, jobHeads, nowText: deps => nowText(deps), findCommand });
 
 // The ready pull requests of the repository at `root` and what each holds, read only: landing-route.cjs readyReport of
 // readyRead, with the repository it is for. Throws GITHUB_GOVERNANCE_OFF where governance is off (nothing is held
@@ -691,10 +691,10 @@ function parentOf(issue) {
 // chore, and the result says so (`verdicts_unread`). `queue` and `lanes` are programme-number.cjs queueLanes'.
 function queueOf(context, deps = {}) {
   const parentDoc = readParent(context);
-  const read = laneLimit.verdicts(context, deps), children = require('./programme-lane-limit.cjs').docsNow(snapshotChildren(context, parentDoc), read, context.binding);
+  const { board, note, ...lanes } = laneLimit.picture(context, parentDoc, deps), { read, docs: children } = board;
   const facts = new state.BoardFactsReader({ store: context.store, now: nowText(deps), ...state.boardVerdictsOf({ boardVerdicts: read }), owedMerged: owedTestsOf(context, parentDoc, children) }).facts(parentDoc, children);
-  const unseen = takeoverWork.unseenNote(context, children, { deps, now: nowText(deps) }).trim();
-  return { repository: context.repository, parent_issue: parentDoc.parent_issue, revision: parentDoc.revision, ...programmeNumber.queueLanes(parentDoc, children, facts, { ...laneLimit.capOf(context), unseen }),
+  const unseen = [takeoverWork.unseenNote(context, children, { deps, now: nowText(deps) }).trim(), note].filter(Boolean).join(' ');
+  return { repository: context.repository, parent_issue: parentDoc.parent_issue, revision: parentDoc.revision, ...programmeNumber.queueLanes(parentDoc, children, facts, { ...laneLimit.capOf(context), ...lanes, unseen }),
     ...(read.unread ? { verdicts_unread: read.unread } : {}) };
 }
 
@@ -709,11 +709,11 @@ function ownerWaitsOf(parentDoc, docs) {
   return docs.map ? { owner_waits: state.ownerWaits(parentDoc, docs.map, docs.owed) } : { owner_waits: null, owner_waits_unknown: docs.unknown };
 }
 
-// Every child document from one snapshot, as `map` with `owed` (owedTestsOf), or `unknown` with the code of the read that failed.
-function childDocsOf(context, parentDoc) {
+// Every child document from one snapshot, as `map` with `owed` (owedTestsOf) and when they were read (`at`), or `unknown` with the code of the read that failed.
+function childDocsOf(context, parentDoc, deps) {
   try {
-    const map = snapshotChildren(context, parentDoc);
-    return { map, owed: owedTestsOf(context, parentDoc, map), unknown: null };
+    const at = nowText(deps), map = snapshotChildren(context, parentDoc);
+    return { map, at, owed: owedTestsOf(context, parentDoc, map), unknown: null };
   } catch (error) {
     if (!error.code) throw error;
     return { map: null, unknown: error.code };
@@ -867,12 +867,12 @@ const cacheTakeover = (context, parentDoc, deps) => (deps.rehearsal || (deps.ori
 // turn-end check's free-lane and working-chat halves (INT-TK421-1526), and the tasks a pass freed: { freed, lanes } or { lanes: null, lanesUnknown }, which leaves the freed list as it was. The board facts read the
 // live gates' checkpoint journals from the store. Accepted gap: a native blocked-by is not read here (it needs a GitHub read per
 // task), so a pick blocked only that way is named; the controller's start reads the task first.
-function laneFacts(context, parentDoc, { map: docs, owed }, deps) {
+function laneFacts(context, parentDoc, { map: docs, owed, at }, deps) {
   try {
     const board = new state.BoardFactsReader({ store: context.store, now: nowText(deps), owedMerged: owed }).facts(parentDoc, docs);
     const builds = state.buildTasks(docs);
     const [blocked, working] = [state.blockedTasks(parentDoc, docs), [...docs].flatMap(([issue, doc]) => workingChats(doc, { parent: parentDoc, docs, board }).map(chat => ({ issue, ...chat, queue: queueNumbers.numberOf(parentDoc, issue) })))];
-    return { freed: require('./programme-freed-tasks.cjs').freedTasks(parentDoc, docs, { board, taskBand: state.taskBand }), lanes: { in_use: state.lanesInUse(parentDoc, docs, board), picks: takeoverWork.lanePicks(parentDoc, docs, board), chores: state.laneChores(parentDoc, docs, board, { limit: attentionCache.CHORES_LIMIT }),
+    return { freed: require('./programme-freed-tasks.cjs').freedTasks(parentDoc, docs, { board, taskBand: state.taskBand }), lanesAsOf: at, lanes: { ...LaneLimit.kept(parentDoc, docs, board), picks: takeoverWork.lanePicks(parentDoc, docs, board), chores: state.laneChores(parentDoc, docs, board, { limit: attentionCache.CHORES_LIMIT }),
       held: state.heldTasks(parentDoc, docs, board).slice(0, attentionCache.LANES_HELD_LIMIT), builds: builds.length > attentionCache.BUILDER_LIMIT ? null : builds, blocked: blocked.length > attentionCache.BUILDER_LIMIT ? null : blocked, working: working.length > attentionCache.BUILDER_LIMIT ? null : working } };
   } catch (error) {
     if (!error.code) throw error;
@@ -881,7 +881,7 @@ function laneFacts(context, parentDoc, { map: docs, owed }, deps) {
 }
 
 // The open pull requests' builders with each host session as a hash only (the cache holds no session ID).
-const hashedBuilders = (parentDoc, docs) => attentionCache.hashBuilders(state.prBuilders(parentDoc, docs));
+const hashedBuilders = (parentDoc, docs, how) => attentionCache.hashBuilders(state.prBuilders(parentDoc, docs, how));
 
 // The GitHub readers owner steps use: the Toolkit version each owed UAT needs, read at its head (heads the
 // cache already read are not read again), and whether a passed review carries to a held merge's PR head.
@@ -903,10 +903,10 @@ function cacheOwnerStep(context, parentDoc, issue, result, deps = {}) {
   const cached = attentionCache.readCache(context.repository, deps);
   const docs = new Map([[issue, result.doc]]);
   if (cached?.agent_uats) attentionCache.patchAgentUats(context.repository, issue, state.agentUatsOwed(parentDoc, docs), deps);
-  if (cached?.builders) attentionCache.patchBuilders(context.repository, issue, hashedBuilders(parentDoc, docs), deps);
+  if (cached?.builders) attentionCache.patchBuilders(context.repository, issue, hashedBuilders(parentDoc, docs, { sure: true }), deps);
   // Its prerequisite waits too, so a blocker the controller removed or rewrote is not read as cleared.
   if (cached?.waits) attentionCache.patchWaits(context.repository, issue, state.prerequisiteWaits(parentDoc, docs, { now: nowText(deps), limit: attentionCache.WAIT_ON_LIMIT }), deps);
-  cacheLanes(context, Number(issue), result.doc, deps, { wants: laneLimit.wants(parentDoc, Number(issue), result.doc, deps), blocked: state.blockedTask(parentDoc, Number(issue), result.doc, number => context.store.read('child', number).doc), finished: state.TERMINAL_LIFECYCLES.includes(result.doc.lifecycle) });
+  cacheLanes(context, parentDoc, Number(issue), result.doc, deps, { blocked: state.blockedTask(parentDoc, Number(issue), result.doc, number => context.store.read('child', number).doc), finished: state.TERMINAL_LIFECYCLES.includes(result.doc.lifecycle) });
   if (!cached?.owner_steps) return;
   const steps = ownerStepsReader.ownerSteps({ parent: parentDoc, docs, owed: owedTestsOf(context, parentDoc, docs), ...stepReaders(context, deps) });
   attentionCache.patchOwnerSteps(context.repository, issue, steps, deps);
@@ -914,7 +914,7 @@ function cacheOwnerStep(context, parentDoc, issue, result, deps = {}) {
 
 // Its build, pick and chats at work, so a gate given this turn is no pick for itself and no list asks to close a chat bound again.
 const workingChats = (...read) => state.workingChats(...read).map(({ session, frees }) => ({ session: attentionCache.gateSessionHash(session), frees }));
-const cacheLanes = (context, issue, doc, deps, part = {}) => attentionCache.patchLanes(context.repository, issue, { builds: state.buildTasks(new Map([[issue, doc]])), started: state.jobsOf(doc).live().length > 0, working: workingChats(doc), ...part }, deps);
+const cacheLanes = (context, parentDoc, issue, doc, deps, part = {}) => attentionCache.patchLanes(context.repository, issue, { builds: state.buildTasks(new Map([[issue, doc]])), started: state.jobsOf(doc).live().length > 0, working: workingChats(doc), wants: laneLimit.wants(parentDoc, issue, doc, deps), ...part }, deps);
 
 // Ends the failed turn records of this computer's chats that the task documents now prove settled. `docs` are those in hand
 // (issue -> document), another is read from the store; `returned` ({ issue, assignment, id, at_head }) is the return recorded just now.
@@ -926,11 +926,11 @@ function settleRecords(context, docs, deps, returned = null) {
 
 // The gate session entry an accepted gate-session, assign or reopen left, kept for the turn-end owed check as above, with its
 // host: null until the launch is recorded, so the check sees an assignment never launched (#1467).
-function cacheGateSession(context, args, doc, deps = {}) {
+function cacheGateSession(context, parentDoc, args, doc, deps = {}) {
   if (deps.rehearsal || (deps.originUrl && !deps.attentionDir)) return;
-  if (doc) cacheLanes(context, Number(args.issue), doc, deps);
   const entry = (doc?.private?.gate_sessions || []).find(item => item.assignment === args.assignment);
   if (entry) attentionCache.writeGateSession(context.repository, { issue: args.issue, assignment: entry.assignment, host: entry.host, session: entry.session, closed: Boolean(entry.closed_at) }, deps);
+  if (doc) cacheLanes(context, parentDoc, Number(args.issue), doc, deps); // After the record, so this count is the newer of the two.
 }
 
 // This computer's open record of an assignment the task's state no longer holds, closed as it is (its host
@@ -1031,10 +1031,10 @@ function rehearsalStore(store) {
   const staged = new Map();
   const rehearsal = readingStore(store);
   rehearsal.read = (kind, number) => {
-    const key = `${kind}:${number}`;
-    if (staged.has(key)) return { doc: JSON.parse(JSON.stringify(staged.get(key))), sha: store.read(kind, number).sha };
-    return store.read(kind, number);
+    const doc = staged.get(`${kind}:${number}`), stored = store.read(kind, number);
+    return doc ? { doc: JSON.parse(JSON.stringify(doc)), sha: stored.sha } : stored;
   };
+  rehearsal.snapshotDoc = (snapshot, kind, number) => (staged.has(`${kind}:${number}`) ? rehearsal.read(kind, number) : store.snapshotDoc(snapshot, kind, number)); // So a start counts the lanes the steps before it took.
   rehearsal.write = (kind, number, next, { previous }) => {
     if (previous && state.sameState(previous, next)) return { outcome: 'NOOP', doc: previous };
     const doc = JSON.parse(JSON.stringify(next));
@@ -1442,7 +1442,7 @@ const commands = {
       complete: report.sweep.complete && !report.holds.length, noWrite: report.sweep.noWrite, reason: report.sweep.reason, read: report.sweep.read ?? 0, left: report.sweep.left ?? 0 };
     if (context.requests) report.metrics = `Sweep: requests=${context.requests.count}, cap=${context.requests.cap}, tasks read=${report.sweep?.read ?? 0}, queue left=${report.sweep?.left ?? 0}, complete=${context.sweepOutcome?.complete ? 'yes' : 'no'}`;
     const latest = context.store.read('parent', context.binding.parent_issue).doc;
-    const docs = latest && context.lease?.host !== 'cloud' ? childDocsOf(context, latest) : null;
+    const docs = latest && context.lease?.host !== 'cloud' ? childDocsOf(context, latest, deps) : null;
     cacheAttention(context, latest, inventory.complete, deps, docs);
     if (docs) settleRecords(context, docs.map, deps);
     if (orders) report.orders = orders;
@@ -1460,7 +1460,7 @@ const commands = {
   // The parent's attention findings, newest first; the local cache is written too.
   attention(args, context, deps = {}) {
     const parentDoc = readParent(context);
-    const docs = childDocsOf(context, parentDoc);
+    const docs = childDocsOf(context, parentDoc, deps);
     cacheAttention(context, parentDoc, true, deps, docs);
     settleRecords(context, docs.map, deps);
     // Work-queue findings lead, longest-stalled first; the rest stay newest first.
@@ -1823,7 +1823,7 @@ const commands = {
         return next && markJournalsSeen(next, files);
       },
     });
-    cacheGateSession(context, args, result.doc, deps);
+    cacheGateSession(context, parentDoc, args, result.doc, deps);
     cacheOwnerStep(context, parentDoc, args.issue, result, deps);
     return { ...writeResult('child', args.issue, result, writer), ...gateDropsResult(sessionsDropped), ...launch.after(result.doc, gateChats(context, args, deps)), ...started.said, attention, ...painted(paintTask(context, deps, args.issue, result, parentDoc)) };
   },
@@ -1852,7 +1852,7 @@ const commands = {
       sessionsDropped = gateSessionDrops(doc, next);
       return markJournalsSeen(next, files);
     } });
-    if (args.assignment) cacheGateSession(context, args, result.doc, deps);
+    if (args.assignment) cacheGateSession(context, parentDoc, args, result.doc, deps);
     cacheOwnerStep(context, parentDoc, args.issue, result, deps);
     return { ...writeResult('child', args.issue, result, writer), ...gateDropsResult(sessionsDropped), ...launch.after(result.doc, gateChats(context, args, deps)), ...started.said, ...painted(paintTask(context, deps, args.issue, result, parentDoc)) };
   },
@@ -1876,7 +1876,7 @@ const commands = {
       if (own) throw new ProgrammeError('STALE_ASSIGNMENT', `${error.message} This computer's record of it is closed, so it needs nothing more.`);
       throw error;
     }
-    cacheGateSession(context, args, result.doc, deps);
+    cacheGateSession(context, parentDoc, args, result.doc, deps);
     if (args.closed) settleRecords(context, new Map([[args.issue, result.doc]]), deps);
     const chats = args.closed ? gateChats(context, args, deps).release((result.doc?.private?.gate_sessions || []).filter(entry => entry.assignment === args.assignment && entry.role === 'G1' && entry.closed_at && entry.session).map(entry => attentionCache.gateSessionHash(entry.session)), result.doc)
       : args.host ? gateChats(context, args, deps).reopen(result.doc) : null;

@@ -2,10 +2,10 @@
 
 // What the last pass read of each open pull request of a task, kept in its document's private part (`open_prs`), so the
 // lane count (programme-lane-cycles.cjs) and the board's next step (programme-own-prs.cjs) read one fact:
-//   { pr, head, checks, since?, draft, conflict, pushed, behind?, owner?, missing?, alone?, carried?, stale?, train? }
+//   { pr, head, checks, since?, draft, conflict, pushed, opened?, behind?, owner?, missing?, alone?, carried?, stale?, train? }
 // `checks` is GREEN, RED, RUNNING, NOT_STARTED (a required check and its own workflow have no run going at the head, `since` when the head was
 // written), NONE (nothing is required) or UNREAD. `draft` and `conflict` (with its base) are true, false or null for not
-// known, and `pushed` is when its head was written. The others are kept only once a review passed the pull request, as every push to its base would change them for all:
+// known, `pushed` is when its head was written and `opened` when GitHub says it was opened, left out where no open list was read yet. The others are kept only once a review passed the pull request, as every push to its base would change them for all:
 // `behind`, whether its base must be merged in first, `owner`, whether its merge asks the owner's OK (null where
 // that could not be told), `missing`, what the landing read says it lacks to land with others now (programme-own-prs.cjs MISSING), left out for nothing,
 // `alone`, true where merge trains are off, `carried`, whether the review of an older head still stands at this one (null where that
@@ -91,7 +91,7 @@ class OpenPrReads {
     const { prs } = taskPrHeads(child);
     const open = [...prs.values()].filter(isOpen).map(pr => pr.number).sort((a, b) => a - b);
     const kept = listOf(child?.private?.open_prs);
-    const list = open.map(number => this.#entry(child, number, kept.find(entry => entry?.pr === number))).filter(Boolean);
+    const list = open.map(number => { const before = kept.find(entry => entry?.pr === number), opened = this.#open.get(number)?.created_at ?? before?.opened, entry = this.#entry(child, number, before); return entry && { ...entry, ...(opened ? { opened } : {}) }; }).filter(Boolean);
     if (isDeepStrictEqual(list, [...kept])) return child;
     const { open_prs: _before, ...rest } = child.private || {};
     return { ...child, private: { ...rest, ...(list.length ? { open_prs: list } : {}) } };

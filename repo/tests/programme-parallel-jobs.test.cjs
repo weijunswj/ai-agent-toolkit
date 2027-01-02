@@ -669,7 +669,7 @@ test('the queue page, the start check and the attention cache count one lane per
   cli.main(['show', '--queue'], fx.deps());
   assert.match(fx.output, new RegExp(`^2 lanes in use, cap 3: #424 slice main PR #${TASK_PR}, #424 slice docs PR #${SECOND_PR}\\.$`, 'm'));
   assert.equal(fx.run(['attention'], []).error, null);
-  assert.equal(cache.readCache(REPOSITORY, { attentionDir: fx.attentionDir }).lanes.in_use, 2);
+  assert.equal(require('./support/lane-work.cjs').inUse(cache.readCache(REPOSITORY, { attentionDir: fx.attentionDir }).lanes), 2);
   // One lane is left for a new plan, and then every lane is in use.
   fx.ok(`assign --issue ${OTHER} --role G0 --assignment g0-o1 --queue-skip INT-TEST-1`);
   const { error } = run(fx, `assign --issue ${THIRD} --role G0 --assignment g0-n1`);

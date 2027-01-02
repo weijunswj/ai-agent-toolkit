@@ -12,6 +12,7 @@ const path = require('node:path');
 const test = require('node:test');
 const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { cycleText } = require('../../skills/github-program-reconciler/scripts/programme-lane-cycles.cjs');
+const { inUse } = require('./support/lane-work.cjs');
 const cli = require('../../skills/github-program-reconciler/scripts/programme.cjs');
 const number = require('../../skills/github-program-reconciler/scripts/programme-number.cjs');
 const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
@@ -752,7 +753,7 @@ test('red-first (rows 257, 395): a pull request holds a lane on every reader whi
     return { row: board.lanesOn(issue).length, sum: fx.parent().outcomes.reduce((sum, outcome) => sum + board.lanesOn(outcome.issue).length, 0), in_use: state.lanesInUse(fx.parent(), docs, board) };
   };
   const queue = () => fx.run(['show', '--queue'], { as: [] }).result.lanes;
-  const told = () => { assert.equal(fx.run(['attention'], { as: [] }).error, null); return cache.readCache(REPOSITORY, { attentionDir: fx.attentionDir }).lanes.in_use; };
+  const told = () => { assert.equal(fx.run(['attention'], { as: [] }).error, null); return inUse(cache.readCache(REPOSITORY, { attentionDir: fx.attentionDir }).lanes); };
   const plan = (id, extra) => fx.assign('G0', id, { issue: 432, ...extra });
   fx.refuses(plan('g0-a', skipQueue), 'LANE_CAP', 'both pull requests count');
   onPr(430, 140, 'PENDING', WAITS_FOR_OTHER);

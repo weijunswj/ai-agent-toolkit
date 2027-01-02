@@ -185,7 +185,7 @@ const CACHE_OLD_MS = 3 * 60 * 60 * 1000;
 // The folders of the open builds are read last, and not once the check has run this long.
 const FOLDERS_BY_MS = 40 * 1000;
 
-const { LANES_UNREAD, aside, freeSlots, lanesNotHeld, movedHeads, nextBuilds, oneLine, reviewCapItems, sayOnlySaved } = require('./toolkit-owed-landing-items.cjs');
+const { LANES_UNREAD, aside, freeSlots, lanesNotHeld, lanesNow, lanesText, movedHeads, nextBuilds, oneLine, reviewCapItems, sayOnlySaved } = require('./toolkit-owed-landing-items.cjs');
 const waitingLaunches = () => require('./toolkit-claude-waiting-launches.cjs');
 const gateStarts = () => require('../../skills/github-program-reconciler/scripts/programme-gate-starts.cjs');
 const takeoverChat = require('./toolkit-owed-check-takeover.cjs');
@@ -499,15 +499,15 @@ function startRefresh({ root, repository, cache, cacheModule, env, deps }) {
 }
 
 // The free lanes to fill (toolkit-owed-landing-items.cjs freeSlots): each ready pull request names
-// its tasks (programme-state.cjs readyTasks, from the cached picks and builds and the open bodies' claims), so
+// its tasks (programme-state.cjs readyTasks, from the cached builders, picks and builds and the open bodies' claims), so
 // only its own task's next build is held.
-function slotsHere({ root, repository, cache, landing, ready, deps, cover, governed }) {
+function slotsHere({ root, repository, cache, landing, ready, deps, cover, governed, here }) {
   const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
   const commands = new (require('./toolkit-landing-commands.cjs').LandingCommands)(deps.home ? { userHome: deps.home } : {});
   const report = () => require(path.join(SCRIPTS, 'landing-route.cjs')).readyReport({
-    ready: state.readyTasks(ready, { open: landing.open, repository, tracked: [...(cache?.lanes?.picks || []), ...(cache?.lanes?.builds || [])] }),
+    ready: state.readyTasks(ready, { open: landing.open, repository, tracked: [...(cache?.lanes?.picks || []), ...(cache?.lanes?.builds || [])], makers: number => (cache?.builders || []).filter(({ pr, made }) => made && pr === number) }),
     findStep: args => commands.train('find', args) });
-  return freeSlots({ cache, landing, report, cover, governed, liveLanes: () => (deps.liveLanes || (() => liveLanesHere(root, repository, deps)))() });
+  return freeSlots({ cache, landing, report, cover, governed, here, liveLanes: () => (deps.liveLanes || (() => liveLanesHere(root, repository, deps)))() });
 }
 
 // The free-lane half of MERGE_WAIT_IDLE (INT-TK421-1445, -1526): a merge waiting for the owner's card holds no
@@ -518,7 +518,7 @@ function slotsHere({ root, repository, cache, landing, ready, deps, cover, gover
 // (freeLanePick; a task whose own pull request is the one waiting, or that the sweep already names to start
 // stacked, is left out) is named to start in a free lane (a task with a chat at work for another slice), with the controller's chores as its own to-do. With every lane in use, the sweep's stacked-wait findings read "start it when a lane
 // frees" (`full`). Lanes or settings that cannot be read are a note while it matters, never a guess.
-function freeLanes({ root, repository, cache, landing, deps, cover, governed = [] }) {
+function freeLanes({ root, repository, cache, landing, deps, cover, governed = [], here }) {
   const out = { items: [], notes: [], full: null };
   const stacked = new Set((cache?.net || []).filter(entry => entry.code === 'MERGE_WAIT_IDLE' && ['new', 'acknowledged'].includes(entry.state)).map(entry => entry.issue));
   const waits = landing.read ? landing.ownerWait : [];
@@ -533,14 +533,16 @@ function freeLanes({ root, repository, cache, landing, deps, cover, governed = [
     out.notes.push({ kind: 'cache:lanes', text: lanesNotHeld(cache?.lanes_unknown) });
     return out;
   }
-  const free = live - cache.lanes.in_use;
-  const inUse = `${cache.lanes.in_use} ${cache.lanes.in_use === 1 ? 'lane' : 'lanes'} in use, cap ${live}`;
+  const now = lanesNow({ cache, landing, cover, live, governed, here });
+  if (!now) return out;
+  const free = now.open - now.starts.length;
+  const inUse = lanesText(now, live, 'lane');
   out.full = free <= 0 ? `every lane is in use (${inUse})` : null;
   // A pick whose start already waits for the owner's next message is not asked for again (#2069 S2).
-  const { LANDING, PICK_ORDER, NEW_WORK, landingText, picksWithout, startPicks } = require(path.join(SCRIPTS, 'programme-queue-numbers.cjs'));
+  const { LANDING, PICK_ORDER, NEW_WORK, landingText, startPicks } = require(path.join(SCRIPTS, 'programme-queue-numbers.cjs'));
   // Work a governance row waits on goes before any queue pick (#1546 row 161).
   const first = governed.find(issue => !cover?.task(issue)) ?? null;
-  const next = startPicks(picksWithout(cache.lanes.picks, waits).filter(entry => !stacked.has(entry.issue) && !cover?.task(entry.issue)), { lanesFree: free, limit: 1 })[0];
+  const next = startPicks(now.picks.filter(entry => !stacked.has(entry.issue) && !cover?.task(entry.issue) && (entry.landing || !now.begun.has(entry.issue))), { lanesFree: free, limit: 1 })[0];
   const pick = first ?? next?.issue;
   // A pick with a chat at work stays in its place: its lane is for another conflict-free slice (INT-TK1808-9).
   const running = !first && (next?.more || (cache.lanes.working || []).some(entry => entry.issue === pick));
@@ -553,9 +555,14 @@ function freeLanes({ root, repository, cache, landing, deps, cover, governed = [
   const more = chores.count > chores.items.length ? `, and ${chores.count - chores.items.length} more` : '';
   const due = chores.items.filter(entry => !(lands && next.landing.prs.some(({ issue }) => issue === entry.issue)));
   const todo = due.length ? `; the controller's to-do now, never a lane's: ${due.map(entry => `#${entry.issue} ${CONTROLLER_CHORES[entry.kind]}`).join(', ')}${more}` : '';
-  out.items.push({ key: `freelane:${pick}:${waits.join(',')}`, landing: lands, section: 'freelane', daily: true, live: true, name: `the next gate of #${pick}`,
+  out.items.push({ key: `freelane:${pick}:${waits.join(',')}${lands ? '' : `:${now.stands}`}`, ...(lands ? {} : { stands: now.stands }), landing: lands, section: 'freelane', daily: true, live: true, name: `the next gate of #${pick}`,
     text: `${inUse}, so ${free} free, while PR ${prs} wait${waits.length === 1 ? 's' : ''} only for the owner's merge card: ${lands ? `land ${landingText(next.landing)}` : `start ${running ? `another conflict-free slice of #${pick} beside its open work, if it has one, else the next task in queue order` : `#${pick}`}`}, ${first ? 'first, as governance waits on it (it goes before any queue pick)' : next.owed ? 'first, as an earlier start skipped it with no chat to open' : PICK_ORDER[next.group ?? NEW_WORK].why}, in a free lane${todo}` });
   return out;
+}
+
+// The notes that landing steps left on this computer (LandingMarks read), by the `open` pull requests, or null where they were not read.
+function landingMarks({ repository, deps, nowMs, open }) {
+  return new (require(path.join(SCRIPTS, 'programme-landing-marks.cjs')).LandingMarks)(deps.home ? { userHome: deps.home, testOnly: true } : {}, repository, () => nowMs).read(open);
 }
 
 // This computer's lane cap for the repository at `root` (1 to 9, 9 by default), or null for a settings file
@@ -939,10 +946,12 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   const openTasks = waitsOn.filter(issue => !closedTasks.closed.includes(issue));
   const governed = governanceOwed.governanceStarts(cache, openTasks);
   items.push(...require('./toolkit-owed-check-paused.cjs').pausedItems(paused, openTasks));
-  const slots = controller ? slotsHere({ root, repository, cache, landing, ready: [...waiting.map(item => ({ number: item.pr, head: item.head })), ...(landing.ejected || []).filter(({ number, head }) => notHeld({ pr: number, head }))], deps, cover, governed }) : { items: [], notes: [], picked: false, held: [] };
+  const here = { recorded, marks: controller ? landingMarks({ repository, deps, nowMs, open: landing.read ? landing.open.map(pr => ({ ...pr, pushed: landing.pulls?.get(pr.number)?.committed_at ?? null, held: !notHeld({ pr: pr.number, head: pr.head_sha }), asks: landing.ownerWait.includes(pr.number) })) : null }) : undefined };
+  if (here.marks?.unread) unread.add('landing-steps', `${here.marks.unread} of the notes that landing steps leave on this computer could not be read, so a landing step just let through may not be counted as a lane in use`);
+  const slots = controller ? slotsHere({ root, repository, cache, landing, ready: [...waiting.map(item => ({ number: item.pr, head: item.head })), ...(landing.ejected || []).filter(({ number, head }) => notHeld({ pr: number, head }))], deps, cover, governed, here }) : { items: [], notes: [], picked: false, held: [] };
   unread.addAll(slots.notes);
-  const lanes = controller ? freeLanes({ root, repository, cache, landing, deps, cover, governed }) : { items: [], notes: [], full: null };
-  if (controller) items.push(...governanceOwed.governancePause({ cache, governed, paused, liveLanes: lanesLive }));
+  const lanes = controller ? freeLanes({ root, repository, cache, landing, deps, cover, governed, here }) : { items: [], notes: [], full: null };
+  if (controller) items.push(...governanceOwed.governancePause({ cache, governed, paused, landing, cover, here, liveLanes: lanesLive }));
   // Picks the slot item named are the free lane's too, so its single pick is left out only then; one landing alone stays the free
   // lane's, whose line also names the controller's to-do.
   const alone = slots.items.some(item => item.lands === 1) && lanes.items.some(item => item.landing);

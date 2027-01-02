@@ -7,7 +7,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { DAY, HOUR, MINUTE, TASK, controller, load, row, world } = require('./support/row-checks-fixture.cjs');
-const { DONE, OTHER, merged, picks, record, shown, waitOn } = require('./support/row-waits-fixture.cjs');
+const { DONE, OTHER, merged, picks, record, shared, shown, waitOn } = require('./support/row-waits-fixture.cjs');
 
 const LEFT = n => `NEXT UP: Merged; ${n} of 3 rows left to build`;
 const stored = (fx, change) => fx.store.mutate('parent', 421, { writer: controller, change: doc => { change(doc.private.row_checks); return doc; } });
@@ -84,6 +84,14 @@ const BREAKS = {
     ['a second record, after the row was answered again', 'counts every waiting row as left to build', () => { const fx = waitOn(merged()); record(fx); fx.look(); fx.confirm('2', 'person'); fx.look(); const again = shown(fx); record(fx); fx.look(); return [again.split(':')[0], shown(fx)].join(' then '); }, `BLOCKED then ${LEFT(1)}`],
     ['the other row\'s wait ended as well', 'same', () => after(fx => { record(fx); fx.body(DONE, row(2), row(3, 'The page of the shop')); }), LEFT(2)],
     ['its page could not be read, so it may hold other rows', 'same', () => { const fx = waitOn(merged()); const issue = fx.github.issues.get(TASK); issue.body = unread(issue.body); fx.look(); return `${shown(fx)} | ${fx.said()}`; }, /^NEXT UP: .* \| .*its page could not be read/],
+  ],
+  'a row that the open pull request of another task settles is not left to build': [
+    ['plain: that pull request landed and nobody ticked the row', 'same', () => { const { fx } = shared(); fx.merge(70); fx.look(); return shown(fx); }, /^(?!BLOCKED)/],
+    ['behind it: the task that built it is finished and left it open', 'same', () => { const { fx } = shared(); fx.patch(doc => { doc.lifecycle = 'DONE'; doc.gate.state = 'RETIRED'; }, OTHER); fx.look(); return shown(fx); }, /^(?!BLOCKED)/],
+    ['a second open one settles the row too, and the first closes', 'same', () => { const { fx } = shared(); fx.openPr(71, `Refs #${TASK}\n\nRows #${TASK}: 2`); fx.look(); fx.github.prs.get(70).state = 'CLOSED'; fx.look(); return shown(fx); }, /^(?!BLOCKED).*#71/],
+    ['its text no longer names the row', 'its checks run, as if it were its own', () => { const { fx } = shared(); fx.github.prs.get(70).body = `Refs #${OTHER}\nRefs #${TASK}\n\nRows #${OTHER}: 1\nRows #${TASK}: none`; fx.look(); return shown(fx); }, 'NEXT UP: Merged; 1 of 2 rows left to build'],
+    ['the builder gave it up and it stays open: its own task is offered', 'the task that only tracks it is offered first', () => { const { fx, at } = shared(); at['in review'](); fx.ok(`interrupt --issue ${OTHER}`, '--reason', 'its chat is gone'); fx.look(); return `${shown(fx, OTHER)} | next #${picks(fx).next}`; }, /#70.* \| next #31$/],
+    ['the stored number does not read', 'same', () => { const { fx } = shared(); stored(fx, checks => { for (const group of checks[TASK]) group.pr = 'x'; }); return `next #${picks(fx).next}`; }, 'next #30'],
   ],
   'a pass draws the checks it found': [
     ['a row is answered while the pass runs', 'counts every waiting row as left to build', () => {
