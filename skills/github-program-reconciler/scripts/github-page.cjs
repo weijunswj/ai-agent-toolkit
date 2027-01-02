@@ -47,7 +47,7 @@ const SETEXT = /^(=+|-+)[ \t]*$/;
 const RULE = /^(?:(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}|(?:-[ \t]*){3,})$/;
 const TABLE_MARKS = /^\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*(?:\|[ \t]*)?$/;
 const FOOTNOTE = /^\[\^[^\] \t\r\n]+\]:[ \t]*/;
-const LINK_DEFINITION = /^\[((?:[^[\]\\]|\\.)+)\]:[ \t]*(?:<[^<>]*>|[^ \t<][^ \t]*)([ \t]+(?:"[^"]*(?<!\\)"|'[^']*(?<!\\)'|\([^()]*(?<!\\)\)))?[ \t]*$/;
+const LINK_DEFINITION = /^\[((?:[^[\]\\]|\\.)+)\]:[ \t]*(?:<[^<>]*>|(?!<)(?:[^ \t()\\]|\\(?:[^ \t]|(?![^ \t]))|\([^ \t()]*\)|\()+)([ \t]+(?:"[^"]*(?<!\\)"|'[^']*(?<!\\)'|\([^()]*(?<!\\)\)))?[ \t]*$/;
 // Where a link's title that starts at a place ends, as GitHub reads it: at the next sign of its kind with no backslash before it, else at the last one with one.
 const TITLE = /"(?:\\"|[^"])*"|'(?:\\'|[^'])*'|\((?:\\[()]|[^()])*\)/y;
 const LINE_END = /[ \t]*(?:\n|$)/y; // behind a title on the lines after its definition nothing else may stand
@@ -477,7 +477,7 @@ class OpenTags {
 // opens and ends nothing) and raw HTML as written. It keeps what each source line shows.
 class HtmlStream {
   constructor(lines, doubt, names) {
-    Object.assign(this, { lines, doubt, names, comment: false, tags: new OpenTags(), container: null, from: null, began: 0, work: 0, part: 0, cut: 0, cell: false, head: false });
+    Object.assign(this, { lines, doubt, names, comment: false, tags: new OpenTags(), container: null, from: null, began: 0, work: 0, part: 0, cut: 0, cell: false, head: false, loose: 0 });
   }
 
   // The start of a paragraph or a heading, or of a `cell` or other `block` that holds no paragraph which a tag in it could end.
@@ -495,7 +495,9 @@ class HtmlStream {
 
   // The end of a paragraph, or of a heading or a table's cell, with which all that was opened in it ends, blocks included.
   ends() {
-    if (this.cell || this.cut !== this.part) this.tags.end(entry => entry.part === this.part, entry => this.head ? LASTING.test(entry.word) : !this.cell && !PASSING.test(entry.word));
+    const open = this.loose === this.part && PASSING_NAMES.map(name => this.tags.of(name).at(-1)).find(entry => entry?.part === this.part);
+    if (open) this.doubt(open.index, 'a tag left open there stands behind an end tag that ends no block');
+    if (this.cell || this.cut !== this.part) this.tags.end(entry => entry.part === this.part, entry => !this.cell && !PASSING.test(entry.word) && !(this.head && BLOCK_TAG.test(entry.word)));
   }
 
   // Page text on line `index`; `code` when Markdown draws it as inline code that runs over lines.
@@ -580,8 +582,9 @@ class HtmlStream {
 
   #tag(word, closes, index) {
     // Whether one that ends no open block ends the paragraph, and with it a tag left open there, hangs on what comes later in it.
-    if (closes && BLOCK_TAG.test(word) && !this.tags.of(word).length && PASSING_NAMES.some(name => this.tags.of(name).at(-1)?.part === this.part)) this.doubt(index, `a \`</${word}>\` there ends no block`);
-    if (this.cut !== this.part && !this.head && (BLOCK_TAG.test(word) || closes && word === 'p')) { this.ends(); this.begins(true); }
+    const loose = closes && BLOCK_TAG.test(word) && !this.tags.of(word).length;
+    if (loose && PASSING_NAMES.some(name => this.tags.of(name).at(-1)?.part === this.part)) this.doubt(index, `a \`</${word}>\` there ends no block`);
+    if (this.cut !== this.part && !this.head && (BLOCK_TAG.test(word) || closes && word === 'p')) { this.ends(); this.begins(true); if (loose) this.loose = this.part; }
     if (!closes) {
       if (VOID.test(word)) return;
       // A browser opens no more than three of a name again behind their paragraph, and no end tag then ends one of an earlier paragraph.

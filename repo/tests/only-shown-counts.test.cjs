@@ -255,8 +255,12 @@ const PLACES = {
     ['| a |\n|---|\n| b |\n|\n~~c\nRefs #7\nd~~', ''], ['| a |\n|---|\n|\n`c\nRefs #7\nd`\n\nRefs #8', '8'], ['| a |\n|---|\n| b |\n | \nc <strike>\n\nRefs #7\n\nd</strike>\n\nRefs #8', '8'], ['| a |\n|---|\n||\n~~c\nRefs #7\nd~~\n\nRefs #8\n\n<video>\n\nRefs #9', '7 8']],
   'a block left open in a tag that ends': [
     ['<tt><pre>a\n\n</tt>\n\nRefs #7', ''], ['<b><pre>a\n\n</b>\n\nRefs #7\n\n</pre>\n\nRefs #8', '8'], ['a <s><blockquote>b\n\n</s>\n\nRefs #7\n\n</blockquote>\n\n<u><pre>c\n\n</u>\n\nRefs #8', ''], ['<s><div>a\n\n</s>\n\nRefs #7\n\n</div>\n\n<svg>\n\nRefs #8', '7']],
+  'a definition with a bracket too many': [
+    ['[a]: b)<tt>\nRefs #7', ''], ['[a]: b(c))d<s>\nRefs #7', ''], ['[a]: b(c)<s>\nRefs #7', '7'], ['[a]: b\\)<s>\nRefs #7\n\n[c]: d(e <s>\nRefs #8', '7']],
   'a block opened in a heading': [
-    ['# <blockquote>\nRefs #7', '7'], ['a <pre>\n===\nRefs #7', '7'], ['# <s><pre>a\nRefs #7', ''], ['# <b><blockquote></b>\n\nRefs #7\n\n<blockquote>\n\n# a\n\nRefs #8', '7']],
+    ['# <blockquote>\nRefs #7', '7'], ['a <pre>\n===\n# <b>c\n- <kbd>d</b>e\nRefs #7', '7'], ['# <s><pre>a\nRefs #7', ''], ['# <b><blockquote></b>\n\nRefs #7\n\n<blockquote>\n\n# a\n\nRefs #8', '7']],
+  'a tag opened behind an end tag that ends no block': [
+    ['a</pre><kbd>b\n\nRefs #7', ''], ['Refs #7\n\na</div>b <kbd>c\n\nRefs #8', '7'], ['a</div> <kbd>b</kbd>\n\nRefs #7', '7'], ['a</div>\n\nb <kbd>c\n\nRefs #7', '7']],
   'a formula with a tag': [
     ['$$</b>\nRefs #7\n$$ <blockquote>a\nb', ''], ['Refs #7\n\n$$ a</div>\nRefs #8\n$$ <b title="$$>">', '7'], ['$$ a<img>b$$\nRefs #7\n$$c$$', '7'], ['$$\n</div>\nRefs #7\n$$\n\n$$ a<span>\nRefs #8\n$$', '7']],
 };
