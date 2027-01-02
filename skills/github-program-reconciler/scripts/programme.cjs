@@ -1924,8 +1924,7 @@ const commands = {
     const history = require('./decision-history.cjs'), options = { repo: context.repository, prefix: context.binding.record_prefix };
     const said = history.records(args.issue, context.writers.bind(comments), options), listed = history.traced(args.issue, comments, options);
     if (!firstCounted(listed.filter(({ entry }) => entry.record && entry.tag === history.CONFIRMATION_TAG).map(({ comment }) => comment))) {
-      const meant = listed.findLast(({ entry }) => /^(?:.*\n){0,3}.*SCOPE-CONFIRMED/.test(entry.text) || entry.tag === history.CONFIRMATION_TAG);
-      throw new ProgrammeError('SCOPE_UNCONFIRMED', `#${args.issue} has no SCOPE-CONFIRMED record: rows are set only after the owner confirms the task's scope (decision-trace playbook). ${meant ? `${meant.entry.url} does not count as one: that takes the line SCOPE-CONFIRMED, then ---, then the record (${context.binding.record_prefix}123 SCOPE-CONFIRMED: <text>), by an account that can write here. ` : ''}Nothing was written.`);
+      throw new ProgrammeError('SCOPE_UNCONFIRMED', `#${args.issue} has no SCOPE-CONFIRMED record: rows are set only after the owner confirms the task's scope (decision-trace playbook). ${history.unconfirmedText(listed, context.binding.record_prefix)}Nothing was written.`);
     }
     const page = new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }).issue(args.issue);
     if (!page || typeof page.body !== 'string') throw new ProgrammeError('GH_FAILED', `#${args.issue} could not be read; nothing was written.`);

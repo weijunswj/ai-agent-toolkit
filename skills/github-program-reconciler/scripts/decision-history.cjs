@@ -169,6 +169,12 @@ function unheardText(all) {
   return links.length ? `Not read as an owner decision: ${links.join(', ')}${found.length > 3 ? ` and ${found.length - 3} more` : ''}. A record's own line reads \`<record ID> OWNER-DECISION: <text>\` and asks nothing.` : null;
 }
 
+// Of `traced`'s comments, the newest one that is meant as the owner's confirmation where none counts as it, in words, or ''.
+function unconfirmedText(listed, prefix) {
+  const meant = listed.findLast(({ entry }) => /^(?:.*\n){0,3}.*SCOPE-CONFIRMED/.test(entry.text) || entry.tag === CONFIRMATION_TAG);
+  return meant ? `${meant.entry.url} does not count as one: that takes the line SCOPE-CONFIRMED, then ---, then the record (${prefix}123 SCOPE-CONFIRMED: <text>), by an account that can write here. ` : '';
+}
+
 // One issue's trace analysed on its own. `explicit` is every record some read entry names in
 // SUPERSEDES= (records are global, so a child record can replace a parent record and back). One by an account that GitHub gives no
 // standing (`outside`) confirms and replaces nothing: under a topic it is shown beside the latest.
@@ -449,5 +455,5 @@ if (require.main === module) {
 }
 
 module.exports = Object.freeze({
-  CONFIRMATION_TAG, decisions, traced, topicOf, unheard, unheardText, records, ownerRecords, ownerReplacements, seriesOf, entriesFromComments, analyseTrace, childHistory, renderSummary, renderProgramme, summaryOf, parseArgs, main, bindingParent
+  CONFIRMATION_TAG, decisions, traced, topicOf, unheard, unheardText, unconfirmedText, records, ownerRecords, ownerReplacements, seriesOf, entriesFromComments, analyseTrace, childHistory, renderSummary, renderProgramme, summaryOf, parseArgs, main, bindingParent
 });
