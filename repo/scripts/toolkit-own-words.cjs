@@ -264,7 +264,7 @@ const BLANKS = /<[^<>]*>/g;
 const ASKS_FOR_WORDS = /\b(?:words?|answers?|reply|said)\b/i;
 // The blank's last words, or as much of them as a cut left ("the owner's answer, in their wo").
 const LAST_WORDS = `(?:,? i${[...'n their words'].reduceRight((rest, letter) => `(?:${letter}${rest})?`, '')})?`;
-const BLANK_TEXT = new RegExp(String.raw`\b(?:(?:the owner'?s|their|your)(?: own)? (?:words|answer|reply)${LAST_WORDS}(?: about (?:th\w+ )?\w+)?|(?:the )?(?:words|answer)|what (?:they|the owner) said(?: about th\w+(?: \w+)?)?(?:,? in their(?: w\w*)?)?|in their words)\b`, 'gi');
+const BLANK_TEXT = new RegExp(String.raw`\b(?:(?:the owner'?s|their|your)(?: own)? (?:words|answer|reply)${LAST_WORDS}(?: about (?:th\w+ )?\w+)?|(?:the )?(?:words|answer)|what (?:they|the owner) said(?: about th\w+(?: \w+)?)?${LAST_WORDS}|in their words)\b`, 'gi');
 function isBlank(words) {
   const text = String(words ?? '').replace(/[\u2018\u2019\u02bc\u0060\u00b4\u2032]/g, '\'').normalize('NFKC').replace(/\s+/g, ' ').trim();
   const blanks = text.match(BLANKS) || [];
