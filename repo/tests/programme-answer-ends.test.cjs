@@ -239,6 +239,40 @@ test('red-first (row 409): the command that refuses an answer on a replaced reco
   assert.throws(kept(...KEPT['the ready close'], { named: 'INT-TK421-70' }).answer, error => !/is named as replaced/.test(error.message), 'one that nobody made');
 });
 
+// ---- five parts of the reader that no test held (row 429); each goes red when its part is taken out ----
+
+const standing = (fx, change, code = 'READY_TO_CLOSE') => { fx.answer(); fx.look(3 * DAY); assert.equal(fx.open(code), null, 'the answer stands'); change(fx); fx.look(); return !fx.open(code); };
+test('(row 429) the blank before a replaced ID goes with it, so a record that names one beside its kind ends the wait', () => {
+  for (const [line, heard] of [['OWNER-DECISION SUPERSEDES=INT-TK421-70: the price stays.', true], ['(OWNER-DECISION) SUPERSEDES=INT-TK421-70. The price stays.', true], ['OWNER-DECISION the price stays. SUPERSEDES=INT-TK421-70', false]]) {
+    const fx = world(); fx.look(); fx.patch(doc => { doc.blockers = [`owner #${TASK} after 2026-12-20: the price`]; }); fx.look();
+    say(fx, `INT-TK421-77 ${line}`); fx.look();
+    assert.equal(Boolean(fx.open('UNBLOCKED')), heard, line);
+  }
+});
+test('(row 429) "and" between two replaced IDs replaces both', () => {
+  for (const [list, stands] of [['INT-TK421-70 and INT-TK421-77', false], ['INT-TK421-70 and not INT-TK421-77', true]]) {
+    assert.equal(standing(kept(...KEPT['the ready close']), fx => say(fx, instead('INT-TK421-80', list), 421)), stands, list);
+  }
+});
+test('(row 429) an archive page that quotes an old record replaces nothing', () => {
+  const quote = instead('INT-TK421-80', 'INT-TK421-77');
+  for (const head of ['<!-- programme-page-archive key=rows-0123456789ab -->\n# Finished rows: 1', `<!-- programme-page-archive key=note-0123456789ab-1 -->\n# Archived notes: part 1 of 1`, '<!-- programme-page-archive key=graph-retired-1 -->\n# Programme graph: RETIRED']) {
+    assert.equal(standing(kept(...KEPT['the ready close']), fx => say(fx, `${head}\n\n${quote}`, 421)), true, head);
+  }
+  assert.equal(standing(kept(...KEPT['the ready close']), fx => say(fx, `# Finished rows: 1\n\n${quote}`, 421)), false, 'one that is no archive page');
+});
+test('(row 429) a bare number behind a second record of another series is of that series', () => {
+  for (const [named, replaced, stands] of [[`INT-TK421-77 and INT-TK${TASK}-2/3`, `INT-TK${TASK}-3`, false], [`INT-TK421-77 and INT-TK${TASK}-2/3`, 'INT-TK421-3', true], [`INT-TK421-77 and INT-TK${TASK}-2, row 3`, `INT-TK${TASK}-3`, true]]) {
+    assert.equal(standing(kept(...KEPT['the ready close'], { named }), fx => say(fx, instead('INT-TK421-80', replaced), 421)), stands, `${named}; ${replaced}`);
+  }
+});
+test('(row 429) a full stop behind a short ID is no part of it', () => {
+  const [code] = KEPT['the ready close'], reason = named => `owner #421 after 2026-12-20: it stays open by ${named}`;
+  for (const [named, stands] of [['INT-TK421-77 and -79.', false], ['INT-TK421-77 and 79...', false], ['INT-TK421-77 and -79.5', true]]) {
+    assert.equal(standing(kept(code, reason, { named }), fx => say(fx, instead('INT-TK421-80', 'INT-TK421-79'), 421)), stands, named);
+  }
+});
+
 test('an idle task that WAIT_AGED names the next day is not named twice', () => {
   const fx = world().leave();
   assert.equal(fx.entry('TASK_IDLE').state, 'disposed');
