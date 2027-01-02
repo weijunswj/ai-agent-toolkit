@@ -10,6 +10,7 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const { fixture, state, wroteNothing, REPO, STORE_REPO, NEW, WORDS, POSTS } = require('./programme-takeover-fixture.cjs');
+const { isBlank } = require('../scripts/toolkit-own-words.cjs');
 
 const temps = [];
 test.after(() => { for (const dir of temps) fs.rmSync(dir, { recursive: true, force: true }); });
@@ -177,7 +178,7 @@ test('the words about the account never stand alone, as a printed blank, or with
 });
 
 // The printed line as a person runs it with each blank's brackets taken off, which is all a shell or a hasty hand leaves of them.
-test('each blank of the printed line is refused as the owner\'s words once its brackets are off', () => {
+test('red-first (row 207): each blank of the printed line, or what is left of it, is refused as the owner\'s words once its brackets are off', () => {
   const fx = second({ record: BAD.refused, commits: 'name none' });
   const line = fx.dry([], { session: NEW }).result.asks[0].options[0].then;
   const blank = flag => new RegExp(`${flag} "<([^>]+)>"`).exec(line)[1];
@@ -188,8 +189,15 @@ test('each blank of the printed line is refused as the owner\'s words once its b
     assert.match(run.error.message, /^(?:USAGE: )?--owner-account holds the words Toolkit printed as a blank, not the owner's: /, text);
     assert.deepEqual(run.calls, [], text);
   }
-  assert.match(fx.takeover(['--owner-stop', stop], { session: NEW }).error?.message, /^(?:USAGE: )?--owner-stop holds the words Toolkit printed as a blank/);
+  // Row 207: what a cut or a keyboard leaves of a printed blank is that blank still, in each place a cut may fall.
+  const left = [stop, stop.replace(/\W(?=s )/, ''), stop.replace(/\W(?=s )/, '\u00b4'), ...Array.from({ length: stop.length - stop.indexOf(',') }, (_, at) => stop.slice(0, stop.indexOf(',') + at))];
+  for (const text of left) {
+    const run = fx.takeover(['--owner-stop', text], { session: NEW });
+    assert.match(run.error?.message ?? 'claimed', /^(?:USAGE: )?--owner-stop holds the words Toolkit printed as a blank/, text);
+    assert.deepEqual(run.calls, [], text);
+  }
   // What an owner may well say of it is theirs.
+  for (const text of ['the owner\'s answer is that it stopped', 'the owner\'s answer in time was yes', 'yes, in their words', 'their answer, in the end: it stopped', 'the owners answer was yes']) assert.equal(isBlank(text), false, text);
   for (const text of ['what they said about this account is right: it may take over', 'this account, yes']) {
     assert.equal(second({ record: BAD.refused, commits: 'name none' }).takeover([...STOPPED, '--owner-account', text], { session: NEW }).error, null, text);
   }

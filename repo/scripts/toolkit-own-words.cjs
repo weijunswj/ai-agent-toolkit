@@ -255,9 +255,11 @@ function mayAsk(line, kind) {
 // it stood saved Toolkit's own number as the owner's, with the blank as what they said (PR 2402 review, December 2026).
 const BLANKS = /<[^<>]*>/g;
 const ASKS_FOR_WORDS = /\b(?:words?|answers?|reply|said)\b/i;
-const BLANK_TEXT = /\b(?:(?:the owner's|their|your)(?: own)? (?:words|answer|reply)(?:,? in their words)?(?: about (?:th\w+ )?\w+)?|(?:the )?(?:words|answer)|what (?:they|the owner) said(?: about th\w+(?: \w+)?)?(?:,? in their(?: w\w*)?)?|in their words)\b/gi;
+// The blank's last words, or as much of them as a cut left ("the owner's answer, in their wo").
+const LAST_WORDS = `(?:,? i${[...'n their words'].reduceRight((rest, letter) => `(?:${letter}${rest})?`, '')})?`;
+const BLANK_TEXT = new RegExp(String.raw`\b(?:(?:the owner'?s|their|your)(?: own)? (?:words|answer|reply)${LAST_WORDS}(?: about (?:th\w+ )?\w+)?|(?:the )?(?:words|answer)|what (?:they|the owner) said(?: about th\w+(?: \w+)?)?(?:,? in their(?: w\w*)?)?|in their words)\b`, 'gi');
 function isBlank(words) {
-  const text = String(words ?? '').normalize('NFKC').replace(/[\u2018\u2019\u02bc\u0060]/g, '\'').replace(/\s+/g, ' ').trim();
+  const text = String(words ?? '').replace(/[\u2018\u2019\u02bc\u0060\u00b4\u2032]/g, '\'').normalize('NFKC').replace(/\s+/g, ' ').trim();
   const blanks = text.match(BLANKS) || [];
   if (blanks.length && !/[\p{L}\p{N}]/u.test(text.replace(BLANKS, ' '))) return true;
   return blanks.some(blank => ASKS_FOR_WORDS.test(blank)) || (/[\p{L}\p{N}]/u.test(text) && !/[\p{L}\p{N}]/u.test(text.replace(BLANK_TEXT, ' ')));
