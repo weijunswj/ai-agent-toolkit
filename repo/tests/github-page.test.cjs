@@ -287,6 +287,8 @@ const PAGE_GROWTH = {
   'titles that never end': n => `a\n${filled('[b](c "d\\" ', n)}`,
   'end tags that end nothing, behind open ones': n => `<del>${filled('<b>', n / 2)}<div>${filled('</del>', n / 2)}`,
   'tags of a name that only three stay open of': n => `${filled('<s><del>', n / 2)}\n\n${filled('<s>a\n\n', n / 2)}`,
+  'a definition of escaped brackets, one too many': n => `[a]: ${filled('(\\)', n)})`,
+  'a definition of brackets, one too many': n => `[a]: ${filled('(a)(', n)})`,
   'quotes that end, behind open tags': n => `${filled('<b>', n / 2)}\n\n${filled('> a <i>b\n\n', n / 2)}`,
 };
 for (const [what, build] of Object.entries(PAGE_GROWTH)) test(`the page reader's work grows in step with the text: ${what}`, () => {

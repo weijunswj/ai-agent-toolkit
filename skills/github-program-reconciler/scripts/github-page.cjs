@@ -47,7 +47,7 @@ const SETEXT = /^(=+|-+)[ \t]*$/;
 const RULE = /^(?:(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}|(?:-[ \t]*){3,})$/;
 const TABLE_MARKS = /^\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*(?:\|[ \t]*)?$/;
 const FOOTNOTE = /^\[\^[^\] \t\r\n]+\]:[ \t]*/;
-const LINK_DEFINITION = /^\[((?:[^[\]\\]|\\.)+)\]:[ \t]*(?:<[^<>]*>|(?!<)(?:[^ \t()\\]|\\(?:[^ \t]|(?![^ \t]))|\([^ \t()]*\)|\()+)([ \t]+(?:"[^"]*(?<!\\)"|'[^']*(?<!\\)'|\([^()]*(?<!\\)\)))?[ \t]*$/;
+const LINK_DEFINITION = /^\[((?:[^[\]\\]|\\.)+)\]:[ \t]*(?:<[^<>]*>|(?!<)(?:[^ \t()\\]|\\(?:[^ \t]|(?![^ \t]))|\((?:[^ \t()\\]|\\[^ \t])*\)|\()+)([ \t]+(?:"[^"]*(?<!\\)"|'[^']*(?<!\\)'|\([^()]*(?<!\\)\)))?[ \t]*$/;
 // Where a link's title that starts at a place ends, as GitHub reads it: at the next sign of its kind with no backslash before it, else at the last one with one.
 const TITLE = /"(?:\\"|[^"])*"|'(?:\\'|[^'])*'|\((?:\\[()]|[^()])*\)/y;
 const LINE_END = /[ \t]*(?:\n|$)/y; // behind a title on the lines after its definition nothing else may stand
