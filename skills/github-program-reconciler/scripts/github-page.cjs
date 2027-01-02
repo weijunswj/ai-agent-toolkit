@@ -530,8 +530,8 @@ class HtmlStream {
     if (this.cut !== this.part && (BLOCK_TAG.test(word) || closes && word === 'p')) { this.ends(); this.begins(true); }
     if (!closes) {
       if (VOID.test(word)) return;
-      // A browser opens no more than three of a name again behind their paragraph.
-      if (LASTING.test(word)) { this.work += this.open.length; const same = this.open.filter(entry => entry.word === word); if (same.length > 2 && same[0].part === this.part) this.#keep(this.open.filter(entry => entry !== same[0])); }
+      // A browser opens no more than three of a name again behind their paragraph, and no end tag then ends one of an earlier paragraph.
+      if (LASTING.test(word)) { this.work += this.open.length; const same = this.open.filter(entry => entry.word === word); if (same.length > 2) { if (same[0].part === this.part) this.#keep(this.open.filter(entry => entry !== same[0])); else this.doubt(index, `too many \`<${word}>\` are open there`); } }
       const entry = { word, container: this.container, index, part: this.part }; this.open.push(entry); if (STRUCK.test(word)) this.struck ??= entry; if (CODED.test(word)) this.coded ??= entry; if (ODD.test(word)) this.odds += 1; if (word === 'blockquote') this.quotes += 1; if (word === 'li') this.items += 1;
       return;
     }
@@ -830,13 +830,13 @@ function readPage(text) {
   return found;
 }
 
-// Each line of a description: { line, seen, head }. "line" is the line without what a comment or a tag hides, which is what every check reads; a line
+// Each line of a description: { line, seen, head, opens }. "line" is the line without what a comment or a tag hides, which is what every check reads; a line
 // that is hidden whole keeps its words, so that a check can name it. "seen" says whether GitHub certainly draws it as a line of the page, so not in a
-// comment, a tag's value or a link's title, as code, struck out or a formula, or as words of a quote above it. "head" is a heading's words in small letters.
+// comment, a tag's value or a link's title, as code, struck out or a formula, or as words of a quote above it. "head" is a heading's words in small letters, "opens" whether a comment starts the line.
 function shownLines(body) {
-  return readPage(body).lines.map(({ text, shown, covered, tagged, hidden, kind, level, quote, depth, sure, aside }) => {
+  return readPage(body).lines.map(({ text, shown, covered, tagged, hidden, kind, level, quote, depth, sure, aside, opens }) => {
     const words = shown.trim(); const sign = quote ? '> ' : kind === 'table' ? '| ' : '';
-    return { line: hidden ? text.split('<!--').at(-1).split('-->')[0].trim() : (covered || tagged) && words ? sign + words : text.trim(), seen: sure && Boolean(words) && kind !== 'code' && !aside && !(quote && !/^\s*>/.test(text)), head: level > 0 && !depth && words.toLowerCase() };
+    return { line: hidden ? text.split('<!--').at(-1).split('-->')[0].trim() : (covered || tagged) && words ? sign + words : text.trim(), seen: sure && Boolean(words) && kind !== 'code' && !aside && !(quote && !/^\s*>/.test(text)), head: level > 0 && !depth && words.toLowerCase(), opens };
   });
 }
 

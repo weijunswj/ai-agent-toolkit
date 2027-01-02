@@ -482,9 +482,9 @@ const PACK_LINE = /^(?:[-*+] )?[*`]*[\w./-]+[*`]*:/;
 function memberLines(body) {
   const links = [], pack = [], hidden = [];
   let inside = false, over = false;
-  for (const [at, { line, seen, head }] of shownLines(body).entries()) {
+  for (const [at, { line, seen, head, opens }] of shownLines(body).entries()) {
     const names = seen ? head === 'pack changes' : /^#{2,3} Pack changes$/.test(line);
-    if (inside && (seen ? head || PACK_END.test(line) : BLOCK.test(line))) { inside = false; over = true; }
+    if (inside && (seen ? head || PACK_END.test(line) : opens && BLOCK.test(line))) { inside = false; over = true; }
     else if (inside && seen) pack.push(line);
     else if (seen && names) inside = !over;
     if (seen && LINK.test(line)) links.push(line);

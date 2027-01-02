@@ -191,3 +191,69 @@ test('the finder takes a member\'s lines where its page shows them, and names ea
   const plain = 'as text, so the train takes nothing from there. If it should count, write it on a line of its own, outside comments, code, quotes and links, then run find again';
   assert.deepEqual(told, [`#2's page does not show line 9 of its description ("Closes #902"), line 21 of its description ("- row-9: why") ${plain}`, `#3's page does not show line 7 of its description ("Closes #903") ${plain}`]);
 });
+
+// ---- Each place that hides, drops, ends or refuses something, with four inputs ----
+
+// In the page reader, as GitHub's own answer says: plain, a second line behind it, a second one open, and a page whose end the reader is not certain of, where
+// nothing counts from there on. Each asks which of its closing lines the train finder takes.
+const PLACES = {
+  'a link\'s title over lines': [
+    ['[a](b "c\nRefs #7\nd")', ''], ['[a](b "c\nRefs #7\nd")\nRefs #8', '8'], ['[a](b "c\nRefs #7\nd") [e](f "g\nRefs #8\nh")', ''], ['[a](b "c\nRefs #7\nd")\n\n<video>\n\nRefs #8', '']],
+  'a picture\'s words': [
+    ['![a\nRefs #7\nb](c)', ''], ['![a\nRefs #7\nb](c)\nRefs #8', '8'], ['![a ![d\nRefs #7\ne](f)\nRefs #8\nb](c)', ''], ['![a\nRefs #7\nb][c]\n\n<svg>\n\nRefs #8', '7']],
+  'struck-out text': [
+    ['~~a\nRefs #7\nb~~', ''], ['~~a\nRefs #7\nb~~\nRefs #8', '8'], ['~~a ~b\nRefs #7\nc~~\nRefs #8\nd~', '7 8'], ['~~a\nRefs #7\nb~~\n\n<select>\n\nRefs #8', '']],
+  'code over lines': [
+    ['`a\nRefs #7\nb`', ''], ['`a\nRefs #7\nb`\nRefs #8', '8'], ['`a ``b\nRefs #7\nc` d\nRefs #8\ne``', '8'], ['`a\nRefs #7\nb`\n\n<math>\n\nRefs #8', '']],
+  'a formula': [
+    ['$$\nRefs #7\n$$', ''], ['$$\nRefs #7\n$$\n\nRefs #8', '8'], ['$$\nRefs #7\n$$\n$$\nRefs #8\n$$', ''], ['$$\nRefs #7\n$$\n\n<video>\n\nRefs #8', '']],
+  'an address in a formula': [
+    ['$$\nhttps://example.com/a\nRefs #7\n$$', '7'], ['$$\nc@example.com\nRefs #7\n$$\n\nRefs #8', '7 8'], ['$$\n`https://` a\nRefs #7\n$$\n\n$$\nhttps://\nRefs #8\n$$', '7'], ['$$\nwww.example.com\nRefs #7\n$$\n\n<svg>\n\nRefs #8', '7']],
+  'the rows of a link definition': [
+    ['[a]: b\n"c\nRefs #7\nd"', ''], ['[a]: b\n"c\nRefs #7\nd"\nRefs #8', '8'], ['[a]: b\n"c\nRefs #7\nd"\n[e]: f\n(g\nRefs #8\nh)', ''], ['[a]: b\n"c\nRefs #7\nd"\n\n<select>\n\nRefs #8', '']],
+  'a tag that strikes out or draws as code': [
+    ['<del>\n\nRefs #7\n\n</del>', ''], ['<kbd>\n\nRefs #7\n\n</kbd>\n\nRefs #8', '8'], ['<s>\n\n<code>\n\nRefs #7\n\n</s>\n\nRefs #8', ''], ['<pre>\nRefs #7\n</pre>\n\n<math>\n\nRefs #8', '']],
+  'a tag that ends with its paragraph': [
+    ['a <del>b\n\nRefs #7', '7'], ['a <div><kbd>b\n\nRefs #7\n\n</kbd></div>\n\nRefs #8', '8'], ['a <del>b <samp>c\n\nRefs #7\n\nd <div></div><del>e\n\nRefs #8', '7'], ['a <del>b\n\nRefs #7\n\n<video>\n\nRefs #8', '7']],
+  'a tag that goes on behind its block': [
+    ['- a <s>b\n\nRefs #7', ''], ['> a <code>b\n\nRefs #7\n\nc</code>\n\nRefs #8', '8'], ['- <s>a <strike>b\n\nc</s>\n\nRefs #7\n\nd</strike>\n\nRefs #8', '8'], ['- a <tt>b\n\nRefs #7\n\n<svg>\n\nRefs #8', '']],
+  'a fourth tag of a name': [
+    ['<s><s><s><s>a\n\nb</s></s></s>\n\nRefs #7', '7'], ['<s><s><s>a\n\nb</s></s>\n\nRefs #7\n\nc</s>\n\nRefs #8', '8'], ['<s>a\n\n<s><s><s>b\n\nc</s></s></s>\n\nRefs #7\n\nd</s>\n\nRefs #8', ''], ['<s><s><s><s>a\n\nb</s></s></s>\n\nRefs #7\n\n<math>\n\nRefs #8', '7']],
+  'an end tag in a cell': [
+    ['<s>a\n\n| b |\n|---|\n| c</s> |\n\nRefs #7', ''], ['<del>\n\n| b |\n|---|\n| c</del> |\n\nRefs #7\n\n</del>\n\nRefs #8', '8'], ['| a | b |\n|---|---|\n| <s>c | </s>d <code>e |\n\nRefs #7', '7'], ['<s>a\n\n| b |\n|---|\n| c</s> |\n\nRefs #7\n\n<video>\n\nRefs #8', '']],
+  'an end tag in another paragraph': [
+    ['<del>\n\na</del>\n\nRefs #7', ''], ['<del>\n\na</del>\n\nRefs #7\n\n</del>\n\nRefs #8', '8'], ['<del>\n\na <del>b</del></del>\n\nRefs #7\n\n- c\n\n  </del>\n\nRefs #8', ''], ['<samp>\n\na</samp>\n\nRefs #7\n\n<select>\n\nRefs #8', '']],
+  'a comment': [
+    ['<!-- a\nRefs #7\n-->', ''], ['<!-- a\nRefs #7\n-->\nRefs #8', '8'], ['<!-- a\nRefs #7\n<!-- b -->\nRefs #8\n-->', '8'], ['a\n<!-- b\nRefs #7\n\nRefs #8', '']],
+  'a fenced block': [
+    ['```\nRefs #7\n```', ''], ['```\nRefs #7\n```\nRefs #8', '8'], ['~~~\n```\nRefs #7\n~~~\nRefs #8\n```', '8'], ['```\nRefs #7\n```\n\n<math>\n\nRefs #8', '']],
+  'words of a quote above': [
+    ['> a\nRefs #7', ''], ['> a\nRefs #7\n\nRefs #8', '8'], ['> a\nRefs #7\n> b\nRefs #8', ''], ['> a\nRefs #7\n\n<svg>\n\nRefs #8', '']],
+};
+for (const [place, inputs] of Object.entries(PLACES)) test(`what hides or shows a line, four times each: ${place}`, () => {
+  assert.deepEqual(inputs.map(([body]) => [body, finder.memberLines(body).links.map(line => line.slice('Refs #'.length)).join(' ')]), inputs);
+});
+
+const FENCE = '```', UNSURE = '<video>', H = '## Pack changes', BLOCK = '<!-- AI-AGENT-TOOLKIT:x -->', TAB = '| Member | Reviewed head |\n|---|---|', TRAIN = `## Merge train\n\n${TAB}`, row = n => `| #${n} | \`${sha(n)}\` |`;
+const pack = body => finder.memberLines(body).pack, unseen = body => finder.memberLines(body).unseen.map(({ line, text }) => `${line} ${text}`);
+const routed = body => gateRoute.routeProblem({ route: REVIEW }, body, 'RISKY', registry)?.replace(/:.*/, '') ?? null;
+// In the scripts that take a line: [what is asked, the four inputs, each with its right answer].
+const TAKES = {
+  'a line under the heading, and the heading itself': [pack, [
+    [`<!--\n${H}\n\nrow-1: a\n-->\n\nrow-2: b`, []], [`${FENCE}\n${H}\n${FENCE}\n\nrow-1: a\n\n${H}\n\nrow-2: b`, ['row-2: b']], [`${H}\n\nrow-1: a\n\n## Other\n\nrow-2: b\n\n${H}\n\nrow-3: c`, ['row-1: a']], [`${H}\n\nrow-1: a\n\n${UNSURE}\n\nrow-2: b`, ['row-1: a']]]],
+  'the line that ends the section': [pack, [
+    [`${H}\n\nrow-1: a\n\nRefs #7\n\nrow-2: b`, ['row-1: a']], [`${H}\n\nrow-1: a\n\n<!--\nRefs #7\n-->\n\nrow-2: b`, ['row-1: a', 'row-2: b']], [`${H}\n\n${FENCE}\nRefs #7\n## Other\n${FENCE}\n\nrow-1: a\n\nUAT: PASSED\n\nrow-2: b`, ['row-1: a']], [`${H}\n\nrow-1: a\n\n${UNSURE}\n\nRefs #7\n\nrow-2: b`, ['row-1: a']]]],
+  'the page\'s own block that ends it': [pack, [
+    [`${H}\n\nrow-1: a\n\n${BLOCK}\n\nrow-2: b`, ['row-1: a']], [`${H}\n\n${FENCE}\nAI-AGENT-TOOLKIT:x\n${FENCE}\n\nrow-1: a`, ['row-1: a']], [`${H}\n\n<!-- a note on\nAI-AGENT-TOOLKIT:x\n-->\n\nrow-1: a\n\n${BLOCK}\n\nrow-2: b`, ['row-1: a']], [`${H}\n\n${FENCE}\n${BLOCK}\n${FENCE}\n\nrow-1: a\n\n${UNSURE}\n\nrow-2: b`, ['row-1: a']]]],
+  'what is said of a line that is not taken': [unseen, [
+    ['<!--\nRefs #7\n-->', ['2 Refs #7']], ['<!--\nRefs #7\n-->\n\nRefs #7', []], [`${H}\n\n<!--\nrow-1: a\n-->\n\n${FENCE}\nrow-2: b\n${FENCE}\n\nrow-2: b`, ['4 row-1: a']], [`${UNSURE}\n\nRefs #7\n\n${H}\n\nrow-1: a`, ['3 Refs #7', `5 ${H}`]]]],
+  'the route stamp of a risky change': [routed, [
+    [`${FENCE}\n${STAMP}\n${FENCE}`, 'its page does not show its G1 route stamp as text'], [`<!--\nRefs #7\n-->\n\n${STAMP}`, null], [`~~a\n${STAMP}\nb~~\n\n$$\n${STAMP}\n$$`, "its body has 2 route stamp lines; the G1 builder's one stays"], [`${UNSURE}\n\n${STAMP}`, 'its page does not show its G1 route stamp as text']]],
+  'a rows line': [rows.rowsLines, [
+    ['~~a\nRows #7: 1\nb~~', []], ['~~a\nRows #7: 1\nb~~\n\nRows #7: 2', ['Rows #7: 2']], ['~~a\nRows #7: 1\nb~~\n\n$$\nRows #7: 2\n$$', []], [`Rows #7: 1\n\n${UNSURE}\n\nRows #7: 2`, ['Rows #7: 1']]]],
+  'the members a train\'s page lists': [closure.mergeTrainMembers, [
+    [`<!--\n${TRAIN}\n${row(7)}\n-->`, null], [`${TRAIN}\n${row(7)}\n\n### Ejected\n\n${TAB}\n${row(8)}`, [7]], [`${FENCE}\n### Ejected\n${row(9)}\n${FENCE}\n\n${TRAIN}\n${row(7)}\n${row(8)}`, [7, 8]], [`${UNSURE}\n\n${TRAIN}\n${row(7)}`, null]]],
+};
+for (const [place, [ask, inputs]] of Object.entries(TAKES)) test(`what a script takes or leaves, four times each: ${place}`, () => {
+  assert.deepEqual(inputs.map(([body]) => [body, ask(body)]), inputs);
+});
