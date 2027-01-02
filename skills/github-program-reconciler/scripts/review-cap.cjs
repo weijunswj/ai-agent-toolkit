@@ -301,7 +301,7 @@ function claimFault(text) {
 
 // The header lines a PASS still owes for the bullets a description holds.
 const unconfirmed = (header, claims) => Object.entries(CONFIRMS).filter(([key]) => claims[key] !== null).map(([, label]) => confirmLine(label))
-  .filter(line => !header.some(own => String(own).replace(/[ \t]+$/, '') === line));
+  .filter(line => !header.some(own => String(own).replace(/(?<![ \t])[ \t]+$/, '') === line));
 
 // The findings of a read block that owe the builder's fix in round 1: every Medium, and every Low marked
 // `then=fix` or not marked at all.
@@ -316,7 +316,7 @@ function verdictComments(comments) {
   return counted(comments, comment => g2.VERDICT.test(String(comment.body || '').split(/\r?\n/)[0]))
     .map((comment, index) => {
       const lines = String(comment.body || '').split(/\r?\n/);
-      return { line: lines[0].replace(/[ \t]+$/, ''), header: g2.headerLines(comment.body), at: Date.parse(comment.created_at || '') || 0, index };
+      return { line: lines[0].replace(/(?<![ \t])[ \t]+$/, ''), header: g2.headerLines(comment.body), at: Date.parse(comment.created_at || '') || 0, index };
     })
     .sort((a, b) => a.at - b.at || a.index - b.index);
 }
@@ -330,12 +330,12 @@ function roundLines(comments) {
 // no writer's comment carries it.
 function roundOf(comments, line) {
   const lines = roundLines(comments);
-  const at = lines.indexOf(String(line ?? '').replace(/[ \t]+$/, ''));
+  const at = lines.indexOf(String(line ?? '').replace(/(?<![ \t])[ \t]+$/, ''));
   return at < 0 ? lines.length + 1 : at + 1;
 }
 
 // A Finding line of another verdict (a FINDING match), behind list, quote or bold marks too, or null.
-const findingIn = text => FINDING.exec(String(text).slice(0, LINE_MAX).replace(/^[^A-Za-z]+/, '').replace(/[\s*_`~]+$/, ''));
+const findingIn = text => FINDING.exec(String(text).slice(0, LINE_MAX).replace(/^[^A-Za-z]+/, '').replace(/(?<![\s*_`~])[\s*_`~]+$/, ''));
 
 // The Finding lines (FINDING matches) that verdicts of earlier rounds than `line` listed in their header
 // (each Finding line that reads, whatever the rest of that block).

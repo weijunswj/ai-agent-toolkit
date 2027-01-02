@@ -1812,15 +1812,14 @@ function renderRowsBlockBody(child) {
 
 // Counts the DONE WHEN rows on a task page this pass read (rowTicks) into private.done_when, or
 // removes the count when the page has none. A page the pass did not read completely keeps the
-// stored count. `comments`: the task's comments this pass read, or undefined.
-function noteDoneWhen(child, issue, comments) {
+// stored count. `limitsOf(closed)`: the accepted known limits that do not hold (Reconciler.openLimitsOf).
+function noteDoneWhen(child, issue, limitsOf) {
   // An accepted known limit that does not hold counts as one more open row, its record checked as
-  // READY_TO_CLOSE and LIMIT_NOT_HOLDING check it (Reconciler.openLimitsOf): against the comments this
+  // READY_TO_CLOSE and LIMIT_NOT_HOLDING check it: against the comments this
   // pass read; an open task's unread thread holds every limit open, so Progress never reads n/n on a
   // record nobody read; a closed task's unread thread is judged by its page's own text.
   const read = issue && !issue.is_pull_request && issue.complete !== false && typeof issue.body === 'string';
-  const checked = Array.isArray(comments) ? comments : issue?.state === 'closed' ? undefined : [];
-  const limits = read ? childRows().openLimits(issue.body, { issue: child.issue, repository: child.repository, comments: checked }).length : 0;
+  const limits = read ? limitsOf(issue.state === 'closed').length : 0;
   // With rows set the count is the rows' (rowsCount), whatever the page shows.
   if (child.private?.rows) {
     const { done, counted } = rowsReader().rowsCount(child.private.rows);
@@ -4389,17 +4388,17 @@ function renderParentBlockBody(parent, children, issues, facts) {
 
 // A task page's decision link, in place of the old comment trace: the decision records stay as
 // tagged comments on the issue, listed by `programme.cjs trace <n>`, and the body keeps one link, to
-// the newest tagged comment by an account that can write here (`latest`, or null), and says how many `newer` ones it left out
-// because their author cannot. Index and directory pages an older Toolkit
+// the newest tagged comment or owner record (of `prefix`'s series) by an account that can write here (`latest`, or null), and
+// says how many `newer` ones it left out because their author cannot. Index and directory pages an older Toolkit
 // posted, archive comments and bot comments are never that link. Throws WriterUnread when its author could not be read.
-function latestDecisionComment(comments) {
+function latestDecisionComment(number, comments, prefix) {
   const { commentTag, isArchiveComment } = require('./decision-tags.cjs');
   const { isBot } = require('./decision-trace-audit.cjs');
-  const tagged = (comments || []).filter(comment => !isBot(comment) && commentTag(comment.body) && !isArchiveComment(comment.body)
+  const owner = new Set(require('./decision-history.cjs').ownerRecords(number, comments || [], { prefix }).map(found => found.comment));
+  const tagged = (comments || []).filter(comment => !isBot(comment) && (commentTag(comment.body) || owner.has(comment)) && !isArchiveComment(comment.body)
     && ![INDEX_COMMENT_MARKER, DIRECTORY_COMMENT_MARKER].some(marker => String(comment.body || '').includes(marker))
     && !String(comment.body || '').includes('programme-trace intent='));
-  tagged.sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')));
-  const latest = lastCounted(tagged.map(comment => ({ comment })))?.comment ?? null;
+  const latest = lastCounted(tagged.sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || ''))).map(comment => ({ comment })))?.comment ?? null;
   return { latest, newer: tagged.length - 1 - tagged.indexOf(latest) };
 }
 
@@ -4408,9 +4407,9 @@ function latestDecisionComment(comments) {
 // The line starts with the link to the task's handover file (`handover`), which holds the gate,
 // review, release, next action and blockers the page no longer shows. With the newest one's author unread, the page keeps
 // the link it has (`page` is its body).
-function renderTraceBlockBody(number, comments = [], repository = '', handover = null, page = '') {
+function renderTraceBlockBody(number, comments = [], repository = '', handover = null, page = '', prefix = null) {
   const newest = unlessUnread(() => {
-    const { latest, newer } = latestDecisionComment(comments);
+    const { latest, newer } = latestDecisionComment(number, comments, prefix);
     return `${newer ? `Left out: ${leftOut(newer)} · ` : ''}${latest ? `Newest: [${latest.id}](${commentLink(issueUrl(repository, number), latest.id)})` : newer ? 'Newest: none by an account that can.' : 'None yet.'}`;
   }) ?? / · ((?:Left out: [^·\n]* · )?Newest: \[\d+\]\(\S+\))$/m.exec(findStateBlock(String(page || ''), TRACE_BLOCK_NAME).block?.body)?.[1] ?? 'Newest: not read yet.';
   return ['# AGENT CONTEXT', `<!-- programme-trace issue=${number} -->`,
@@ -4631,7 +4630,7 @@ function pageWriteDecision({ writer, holder, frozen = false, broken = false, ahe
 // self-contained. Bytes outside the markers are never changed.
 
 function normalizeBlockBody(body) {
-  return String(body).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').replace(/\n+$/, '');
+  return String(body).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').replace(/(?<!\n)\n+$/, '');
 }
 
 function blockDigest(body) { return sha256(normalizeBlockBody(body)).slice(0, 12); }
@@ -5099,7 +5098,7 @@ function withoutReplacedSection(text, placement = {}) {
 // Only blank lines are trimmed at a join: a line's own trailing spaces (a Markdown line break) and
 // the indent of the next line (an indented code line) are kept.
 const blankOnly = text => (/\S/.test(text) ? text : '');
-const trimEnd = text => blankOnly(text.replace(/(?:\r?\n[ \t]*)+$/, ''));
+const trimEnd = text => blankOnly(pageLayout().dropBlankLines(text));
 const trimStart = text => blankOnly(text.replace(/^(?:[ \t]*\r?\n)+/, ''));
 
 // The body with the state block written. An existing block in its place is replaced in place, byte
@@ -8455,7 +8454,7 @@ class Reconciler {
   // limits, so a task never reads ready to close on a record nobody read.
   openLimitsOf(number, body, observed, { closed = false } = {}) {
     const comments = observed?.comments?.get(number);
-    return childRows().openLimits(body, { issue: number, repository: this.binding.repository, comments: Array.isArray(comments) ? comments : closed ? undefined : [] });
+    return childRows().openLimits(body, { issue: number, repository: this.binding.repository, prefix: this.binding.record_prefix, comments: Array.isArray(comments) ? comments : closed ? undefined : [], seen: observed?.comments });
   }
 
   diffParentLifecycle(parent, observed, effects, findings, holds) {
@@ -9599,12 +9598,12 @@ class Reconciler {
       try { verdicts = (doc.prs || []).length && typeof this.reader.prComments === 'function' ? this.reader.prComments(doc.prs.map(pr => pr.number)) : new Map(); }
       catch (error) { if (error.code === 'GH_AUTH' || STOPS_PASS.has(error.code)) throw error; continue; }
       const prs = unlessUnread(() => (doc.prs || []).map(pr => ({ ...pr, verdict: require('./g2-verdict.cjs').newestVerdictLine(verdicts.get(pr.number)) })));
-      const tagged = history.records(outcome.issue, comments, { repo: this.binding.repository, prefix: this.binding.record_prefix }).filter(({ entry }) => entry.tag);
+      const options = { repo: this.binding.repository, prefix: this.binding.record_prefix }, tagged = history.traced(outcome.issue, comments, options).filter(({ entry }) => entry.record && (entry.tag || entry.owner));
       const decisions = unlessUnread(() => tagged.filter(({ comment }) => writes(comment)).map(({ entry }) => ({ date: entry.date, record: entry.record, summary: entry.summary, url: entry.url })));
       if (!prs || !decisions) continue;
       const storyText = String(written.story).split(/\r?\n/).filter(line => !line.includes(STORY)).join('\n').trim();
       const rendered = f.renderFrozen({ task: outcome.issue, chain: this.chainFor(parent, outcome.issue), page: issue.body, secret: secretShaped,
-        record: { prs, planInShort: f.PLAN_IN_SHORT.exec(storyText)?.[1] || null, decisions, leftOut: tagged.length - decisions.length,
+        record: { prs, planInShort: f.PLAN_IN_SHORT.exec(storyText)?.[1] || null, decisions, leftOut: tagged.length - decisions.length, unheard: history.unheardText(history.unheard(outcome.issue, comments, options)),
           uat: doc.uat?.state ? `UAT: ${doc.uat.state}${isSha(doc.uat.at_head) ? ` at ${shortSha(doc.uat.at_head)}` : ''}` : null, story: storyText } });
       if (rendered.refused) {
         if (day) held(outcome.issue, rendered.refused, [rendered.reason]);
@@ -10107,7 +10106,7 @@ class Reconciler {
     // table and the count draw the same whether or not a later pass can read the facts.
     const states = observed.rowStates?.get(outcome.issue)?.states;
     if (states && child.private?.rows) child.private = { ...child.private, rows: { ...child.private.rows, facts: { ...child.private.rows.facts, states } } };
-    child = noteDoneWhen(child, issue, observed.comments?.get(outcome.issue));
+    child = noteDoneWhen(child, issue, closed => this.openLimitsOf(outcome.issue, issue.body, observed, { closed }));
     // A thawed page: the state's frozen entry goes once the open page shows no frozen part.
     if (child.private?.frozen && issue?.state === 'open' && typeof issue.body === 'string' && !freezer().markOf(issue.body) && !/^# RECORD[ \t]*$/m.test(issue.body)) {
       child.private = { ...child.private };
@@ -10344,7 +10343,7 @@ class Reconciler {
 
   // A task page's TRACE block body; the programme page has none (null).
   traceBodyFor(number, comments, page) {
-    return number === this.binding.parent_issue ? null : renderTraceBlockBody(number, comments, this.binding.repository, this.handoverLink(number), page);
+    return number === this.binding.parent_issue ? null : renderTraceBlockBody(number, comments, this.binding.repository, this.handoverLink(number), page, this.binding.record_prefix);
   }
 
   // Whether a reopened page whose mark was taken out by hand is still to be thawed: the state says it

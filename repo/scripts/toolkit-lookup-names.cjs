@@ -36,13 +36,14 @@ class RecordNames {
         return {
           parent: new RegExp(`${BEFORE}${escaped(prefix)}\\d+${AFTER}`, 'gu'),
           task: base === null ? null : new RegExp(`${BEFORE}${escaped(base)}(\\d+)-\\d+${AFTER}`, 'gu'),
-          issue: Number(issue),
+          issue: Number(issue), prefix,
         };
       });
   }
 
   get inUse() { return this.#forms.length > 0; }
   get reason() { return this.#reason; }
+  get prefixes() { return this.#forms.map(form => form.prefix); }
   // The programme's parent tasks, whose records are about many tasks at once.
   get parents() { return this.#forms.map(form => form.issue); }
 
