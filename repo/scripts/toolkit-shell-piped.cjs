@@ -237,8 +237,8 @@ class HandedTexts {
     const given = plainWords(words).slice(1).filter(word => !HEREDOC.test(word));
     if (behind && !POSIX_NAME.test(shell) && this.#isBroughtTo(words) && given.some(word => SHELLS.test(word) || /\||\$input\b/i.test(word))) return true;
     if (shell === 'eval' || ONLY_POWERSHELL.test(shell)) {
-      const own = expressionWords(words); const lead = words.length - own.length;
-      return !own.length || (shell !== 'eval' && expressionWords([shell, ...given]).length > 1) || own.some((word, i) => // iex takes one text, so more words are an expression's (`iex (gc f)`)
+      const own = expressionWords(words); const lead = words.length - own.length; const plain = expressionWords([shell, ...given]).length;
+      return !plain || (shell !== 'eval' && plain > 1) || own.some((word, i) => // iex takes one text, so more words are an expression's (`iex (gc f)`)
          (live[lead + i] && !(/__subst__|\$\(/.test(word) && (this.outside ??= this.#outside()))) || this.#unseen(word.replace(RUNS_FIRST, '')) || /^-$|^[\s-]*\d*[<>][^]*\s/.test(word) || inputFile(word.replace(/^[\s-]+|\s[^]*$/g, '')));
     }
     if (POWERSHELL.test(shell) && words.some(word => BLOCK.test(word)) && this.#isBroughtTo(words)) return true;

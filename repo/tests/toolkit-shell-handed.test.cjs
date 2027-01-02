@@ -159,7 +159,7 @@ const BREAKS = {
   'a file that is named by its place': ["echo 'X' > f; bash -o pipefail f", "echo ls > g; echo 'X' > f; sh g; pwsh -ep Bypass f", "echo 'X' > f; (bash -eo pipefail ./f", "echo 'X' > $y; bash -o pipefail $y"],
   'a name that looks like a place of ours': ["echo 'X' > __heredoc_0__; sh __heredoc_0__", "echo 'X' > __heredoc_1__; . ./__heredoc_1__ <<'A'\nls\nA", "echo 'X' > __heredoc_0__; (sh __heredoc_0__ <<'A'\nls", "echo 'X' > __heredoc_9__; $y"],
   'a program that reads on beside an input of its own': ["echo 'X' | ssh h <<'A'\nls\nA", "echo 'X' | sudo -s <<'A'; ls\nls\nA", "echo 'X' | (wsl <<'A'\nls", "echo 'X' | su b <<A\n$y\nA"],
-  'a shell behind a program that is not known': ["echo 'X' | tool pwsh <<'A'\nls\nA", "echo 'X' | tool pwsh -Command '$input | iex' <<'A'; ls\nls\nA", "echo 'X' | (tool powershell - <<'A'\nls", "echo 'X' | tool cmd $y <<'A'\nls\nA"],
+  'a shell behind a program that is not known': ["echo 'X' | tool pwsh <<'A'\nls\nA", "echo 'X' | tool pwsh -Command '$input | iex' <<'A'; ls\nls\nA", "echo 'X' | (tool powershell - <<'A'\nls", "echo 'X' | tool cmd $y <<'A'\nls\nA", "echo 'X' | tool iex <<< 'echo a'", "3<<< 'echo a' tool iex <<'A'\nX\nA"],
   'a shell that reads on behind its script': ["echo 'X' | cmd /k ls <<'A'\nls\nA", "echo 'X' | cmd /q /k ls <<'A'; ls\nls\nA", "echo 'X' | (cmd /K ls <<'A'\nls", "echo 'X' | cmd /k %y% <<'A'\nls\nA"],
   'a place in a list that works something out': ["test -v 'a[$(X)]'", "export b=1 'c[0]' 'a[`X`]=1'; ls", "[ -v 'a[$(X)]' ] && (ls", "declare -a 'a[$y$(X)]=1'"],
   'a file a shell starts with': ["echo 'X' > f; BASH_ENV=f bash -c ls", "ENV=f sh -c ls; echo 'X' > f", "export BASH_ENV=f; echo 'X' > f; (bash -c ls", "env BASH_ENV=f bash -c ls; echo 'X' > f"],
