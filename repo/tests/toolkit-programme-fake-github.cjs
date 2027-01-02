@@ -41,8 +41,8 @@ class FakeGitHub {
     this.storeRepository = store;
     this.repos = new Map([
       // Each repository's owner, a user account unless a test makes it an organisation.
-      [repository.toLowerCase(), { full_name: repository, private: false, permissions: { push: true }, owner: { login: repository.split('/')[0], type: 'User' } }],
-      [store.toLowerCase(), { full_name: store, private: storePrivate, permissions: { push: storeWritable }, owner: { login: store.split('/')[0], type: 'User' } }],
+      [repository.toLowerCase(), { full_name: repository, default_branch: branch, private: false, permissions: { push: true }, owner: { login: repository.split('/')[0], type: 'User' } }],
+      [store.toLowerCase(), { full_name: store, default_branch: branch, private: storePrivate, permissions: { push: storeWritable }, owner: { login: store.split('/')[0], type: 'User' } }],
     ]);
     this.branch = branch;
     this.issues = new Map();

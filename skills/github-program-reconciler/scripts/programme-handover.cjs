@@ -13,7 +13,7 @@
 // Without --apply it prints the file. Any session may write it: it is evidence, not programme state.
 
 const { ProgrammeError } = require('./resolve-executable.cjs');
-const { githubReads } = require('./programme-reads.cjs');
+const { githubReads, notWhole } = require('./programme-reads.cjs');
 const { MAIN } = require('./programme-jobs.cjs');
 const { leftOut, standing } = require('./writer-standing.cjs');
 const { plainLine: titleLine } = require('../../../repo/scripts/toolkit-needs-you-merge.cjs');
@@ -181,7 +181,8 @@ function readFile(transport, store, file) {
 function checkPrivate(transport, store) {
   const repo = transport.request(...githubReads.repository(store.repository));
   if (repo.status !== 200) throw new ProgrammeError('GH_FAILED', `Reading the store ${store.repository} failed (${repo.status}).`);
-  if (repo.json?.private !== true) throw new ProgrammeError('STORE_NOT_PRIVATE', `The store ${store.repository} is not private, so no handover file was written.`);
+  if (typeof repo.json?.private !== 'boolean') throw notWhole(`the store ${store.repository}`, 'the store');
+  if (!repo.json.private) throw new ProgrammeError('STORE_NOT_PRIVATE', `The store ${store.repository} is not private, so no handover file was written.`);
 }
 
 // Written only to a private store (checked here unless `checked` says this run checked it already),

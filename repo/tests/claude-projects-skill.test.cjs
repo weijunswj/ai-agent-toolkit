@@ -124,7 +124,7 @@ const projectsEntryContracts = [
   ['copy sequence', 'guide', ['Start a cloud thread with a fresh clone of public `weijunswj/ai-agent-toolkit` `main`',
     '`node repo/scripts/toolkit-projects-guidebook.cjs --out /mnt/project-files/toolkit/web-controller-projects/`',
     'Read its full result and require `SKILL COPY REFRESHED`',
-    "then read the library's `SKILL.md` and run Guided setup and takeover: the generic journey and Projects extras P1-P6 before other controller actions"]],
+    "then read the library's `SKILL.md` and run Guided setup and takeover: `takeover.md` with its one order after the claim, then Projects extras P1-P6"]],
   ['copy executor', 'guide', ['The thread only performs its copy brief and remains an executor']],
   ['existing copy', 'guide', ['With an existing copy, read the skill and enter or resume the same setup; generic step 3 checks freshness']],
   ['resume', 'guide', ['Resume verified progress after interruption', 'Do not post the generic takeover record ahead of setup or post it twice']],
@@ -376,7 +376,7 @@ test('Projects uses the host-assigned role even when the runtime calls itself Cl
 test('Projects bootstrap loads the verified skill before setup and preserves generic binding duties', () => {
   const { controller, guide } = projectsEntry();
   const sequence = ['Start a cloud thread', 'node repo/scripts/toolkit-projects-guidebook.cjs --out',
-    'Read its full result and require `SKILL COPY REFRESHED`', "then read the library's `SKILL.md`", 'the generic journey and Projects extras P1-P6 before other controller actions'];
+    'Read its full result and require `SKILL COPY REFRESHED`', "then read the library's `SKILL.md`", '`takeover.md` with its one order after the claim, then Projects extras P1-P6'];
   const bootstrap = guide.split('- **Missing folder:**')[1].split('\n- `SKILL COPY FAILED`')[0];
   const positions = sequence.map(clause => bootstrap.indexOf(clause));
   assert.ok(positions.every((position, index) => position >= 0 && (!index || position > positions[index - 1])));

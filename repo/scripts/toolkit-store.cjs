@@ -361,9 +361,10 @@ class EvidenceStore {
     if (head !== `refs/heads/${this.#branch}`) throw new StoreError(`the store checkout is not on the bound branch ${this.#branch}.`, `switch the store checkout to ${this.#branch}.`);
 
     const repo = this.#askGitHub(`repos/${bound.store.repository}`, 'the store could not be checked on GitHub as private and writable');
-    if (typeof repo?.full_name !== 'string' || repo.full_name.toLowerCase() !== wanted) throw new StoreError('GitHub names a different repository for the store.', 'check the store binding.');
-    if (repo.private !== true) throw new StoreError('the evidence store is not private.', 'make the store private before any upload.');
-    if (repo.permissions?.push !== true) throw new StoreError('this account cannot write to the evidence store.', 'sign gh in with an account that can write to it.');
+    if (typeof repo?.full_name !== 'string' || typeof repo.private !== 'boolean' || typeof repo.permissions?.push !== 'boolean' || typeof repo.default_branch !== 'string') throw new StoreError('the store could not be checked on GitHub as private and writable: the answer came back incomplete.', 'run the same store command again.');
+    if (repo.full_name.toLowerCase() !== wanted) throw new StoreError('GitHub names a different repository for the store.', 'check the store binding.');
+    if (!repo.private) throw new StoreError('the evidence store is not private.', 'make the store private before any upload.');
+    if (!repo.permissions.push) throw new StoreError('this account cannot write to the evidence store.', 'sign gh in with an account that can write to it.');
     if (repo.default_branch !== this.#branch) throw new StoreError('the bound store branch is not the store\'s default branch.', 'fix the store branch in the programme file.');
     return this;
   }
