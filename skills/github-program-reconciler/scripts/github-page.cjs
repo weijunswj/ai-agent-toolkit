@@ -25,7 +25,7 @@ const MAX_DEPTH = 60;
 // keeps a hostile body of 512 KB under a second or two on a busy computer).
 const MAX_WORK = 40e6;
 
-const BLOCK_TAGS = 'address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|source|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul';
+const BLOCK_TAGS = 'address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|section|source|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul';
 const ATTRIBUTE = '[ \\t\\n\\r\\f\\v]+[A-Za-z_:][A-Za-z0-9_.:-]*(?:[ \\t\\n\\r\\f\\v]*=[ \\t\\n\\r\\f\\v]*(?:[^ \\t\\n\\r\\f\\v"\'=<>`]+|\'[^\']*\'|"[^"]*"))?';
 const TAG = `<(?:[A-Za-z][A-Za-z0-9-]*(?:${ATTRIBUTE})*[ \\t\\n\\r\\f\\v]*\\/?|\\/[A-Za-z][A-Za-z0-9-]*[ \\t\\n\\r\\f\\v]*)>`;
 // The HTML block kinds: how each starts and what a line that ends it holds, in any letter case (null: a blank line
@@ -34,8 +34,8 @@ const HTML_BLOCKS = Object.freeze([
   [/^<(?:script|pre|style|textarea)(?:[ \t>]|$)/i, ['</script>', '</pre>', '</style>', '</textarea>']],
   [/^<!--/, ['-->']],
   [/^<\?/, ['?>']],
-  [/^<![A-Za-z]/, ['>']],
-  [/^<!\[CDATA\[/, [']]>']],
+  [/^<![A-Z]/, ['>']],
+  [/^<!\[CDATA\[/i, [']]>']],
   [new RegExp(`^<\\/?(?:${BLOCK_TAGS})(?:[ \\t]|\\/?>|$)`, 'i'), null],
 ]);
 const endsBlock = (until, text) => Boolean(until?.some(end => text.toLowerCase().includes(end)));
@@ -47,7 +47,35 @@ const SETEXT = /^(=+|-+)[ \t]*$/;
 const RULE = /^(?:(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}|(?:-[ \t]*){3,})$/;
 const TABLE_MARKS = /^\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*(?:\|[ \t]*)?$/;
 const FOOTNOTE = /^\[\^[^\] \t\r\n]+\]:[ \t]*/;
-const LINK_DEFINITION = /^\[((?:[^[\]\\]|\\.)+)\]:[ \t]*(?:<[^<>]*>|[^ \t<][^ \t]*)(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^()]*\)))?[ \t]*$/;
+const LINK_DEFINITION = /^\[((?:[^[\]\\]|\\.)+)\]:[ \t]*(?:<[^<>]*>|(?!<)(?:[^ \t()\\]|\\(?:[^ \t]|(?![^ \t]))|\((?:[^ \t()\\]|\\[^ \t])*\)|\()+)([ \t]+(?:"[^"]*(?<!\\)"|'[^']*(?<!\\)'|\([^()]*(?<!\\)\)))?[ \t]*$/;
+// Where a link's title that starts at a place ends, as GitHub reads it: at the next sign of its kind with no backslash before it, else at the last one with one.
+const TITLE = /"(?:\\"|[^"])*"|'(?:\\'|[^'])*'|\((?:\\[()]|[^()])*\)/y;
+const LINE_END = /[ \t]*(?:\n|$)/y; // behind a title on the lines after its definition nothing else may stand
+const BLANKS = /[ \t\n\v\f\r]*/y;
+const past = (pattern, text, at) => { pattern.lastIndex = at; return pattern.test(text) ? pattern.lastIndex : at; };
+// Where the round brackets behind the `]` at `at` end, if an address, a title behind it or not, and nothing else stands in them, else -1. An
+// address without `<` ends at a blank, whatever brackets are open in it then, or at a bracket that it did not open.
+const ANGLED = /<(?:\\[^]|[^<>\n\\])*>/y;
+const BRACKETS = 32; // the most that GitHub lets an address open
+function targetEnd(text, at) {
+  if (text[at + 1] !== '(') return -1;
+  let end = past(BLANKS, text, at + 2);
+  if (text[end] === '<') {
+    const from = end;
+    end = past(ANGLED, text, from);
+    if (end === from) return -1;
+  } else {
+    for (let deep = 0; end < text.length && !/[ \t\n\r]/.test(text[end]); end += 1) {
+      if (text[end] === '\\' && PUNCTUATION.test(text[end + 1] ?? '')) end += 1;
+      else if (text[end] === '(') { deep += 1; if (deep > BRACKETS) return -1; } else if (text[end] === ')') { if (!deep) break; deep -= 1; }
+    }
+  }
+  const blank = past(BLANKS, text, end);
+  if (blank > end) end = past(BLANKS, text, past(TITLE, text, blank));
+  return text[end] === ')' ? end + 1 : -1;
+}
+// A definition's name as a link that uses it finds it.
+const nameOf = words => words.trim().replace(/\s+/g, ' ').toLowerCase().toUpperCase();
 const DEFINITION_SHAPED = /^\[(?:[^[\]\\]|\\.)+\]:/;
 // GitHub draws a task box for `[ ]` or `[x]` that opens a list item's text with a space after it on the same
 // line (any Unicode space, in either place).
@@ -68,6 +96,7 @@ class BlockReader {
     }
     if (start < source.length || !this.lines.length) this.lines.push({ start, text: source.slice(start), ending: '' });
     this.leaves = [];
+    this.names = new Set();
     this.unsure = null;
     this.root = { type: 'page', parent: null, depth: 0, children: 0 };
     // The innermost open container and the open leaf in it.
@@ -168,7 +197,7 @@ class BlockReader {
     const enter = (type, extra = {}) => {
       if (!opened) this.#close(container);
       opened = true;
-      leaf = null;
+      leaf = this.leaf = null;
       if (container.type === 'list' && type !== 'item') container = container.parent;
       container.children += 1;
       container = { type, parent: container, depth: container.depth + 1, children: 0, ...extra };
@@ -262,11 +291,12 @@ class BlockReader {
       }
       if (this.indent >= 4 && !this.blank && !(lazy && !opened)) {
         this.#move(4, true);
-        this.#add(start('code', { fence: null }));
+        // Sure only where no paragraph can still be open above, which the line would go on with: at the top of the page or behind a blank line.
+        this.#add(start('code', { fence: null, loose: index > 0 && /[^ \t]/.test(this.lines[index - 1].text) }));
         return;
       }
-      // A table: a row of marks under a paragraph line with as many cells.
-      if (inParagraph && TABLE_MARKS.test(rest) && leaf.rows.at(-1).index === index - 1) {
+      // A table: a row of marks under a paragraph line with as many cells. Behind one that did not fit GitHub looks for no other in the paragraph.
+      if (free && inParagraph && !leaf.misfit && TABLE_MARKS.test(rest) && leaf.rows.at(-1).index === index - 1) {
         const head = leaf.rows.at(-1);
         if (cellsOf(head.text).length === cellsOf(rest).length) {
           leaf.rows.pop();
@@ -276,6 +306,7 @@ class BlockReader {
           this.#mark(table, 'fence');
           return;
         }
+        leaf.misfit = true;
       }
       break;
     }
@@ -287,7 +318,7 @@ class BlockReader {
     }
     if (!opened) this.#close(container);
     if (this.blank) { if (!opened) this.leaf = null; return; }
-    if (leaf?.type === 'table') { this.leaf = leaf; leaf.rows.push({ index, kind: 'text', text: this.#rest }); return; }
+    if (leaf?.type === 'table' && this.#rest.trim() !== '|') { this.leaf = leaf; leaf.rows.push({ index, kind: 'text', text: this.#rest }); return; }
     this.#mark(start('paragraph'), 'text', this.#rest);
   }
 
@@ -300,39 +331,38 @@ class BlockReader {
   #mark(leaf, kind, text = '') { leaf.rows.push({ index: this.index, kind, text }); }
   #add(leaf, text = `${this.partTab ? ' '.repeat(4 - (this.column % 4)) : ''}${this.text.slice(this.at + (this.partTab ? 1 : 0))}`) { this.#mark(leaf, 'text', text); }
 
-  // A paragraph's leading link definitions draw nothing. Only a definition on one line is read.
+  // A paragraph's leading link definitions draw nothing. Only a definition on one line is read, with its title there or on the lines after it.
   #settle(leaf) {
     if (leaf.settled) return;
     leaf.settled = true;
+    const whole = leaf.rows.map(row => row.text).join('\n');
+    let from = 0, title = 0; // where the row starts, and where a title that began above it ends
     for (const row of leaf.rows) {
+      const start = from;
+      from += row.text.length + 1;
+      if (start < title) { row.kind = 'definition'; continue; }
       const found = LINK_DEFINITION.exec(row.text);
       if (!found) {
-        if (row.text[0] === '[' && (DEFINITION_SHAPED.test(row.text) || (!/\]/.test(row.text) && /\]:/.test(leaf.rows.map(item => item.text).join('\n'))))) this.doubt(row.index, 'a link definition there runs over several lines');
+        if (row.text[0] === '[' && (DEFINITION_SHAPED.test(row.text) || (!/\]/.test(row.text) && /\]:/.test(whole)))) this.doubt(row.index, 'a link definition there runs over several lines');
         return;
       }
       row.kind = 'definition';
+      this.names.add(nameOf(found[1]));
+      const below = found[2] ? from : past(TITLE, whole, from);
+      LINE_END.lastIndex = below;
+      if (below > from && LINE_END.test(whole)) title = LINE_END.lastIndex;
       // `[x]: ...` turns every `[x]` on the page into a link, so no box there is a box.
       if (/^\s*x\s*$/i.test(found[1])) this.doubt(0, 'it defines a link named `x`, so `[x]` is no box on it');
     }
-    // A title on the line after its definition belongs to it, and so may the lines after that.
-    const after = leaf.rows.findIndex(row => row.kind === 'text');
-    if (after > 0 && /^["'(]/.test(leaf.rows[after].text)) this.doubt(leaf.rows[after].index, 'a link definition there may run over several lines');
   }
 
   settle() { for (const leaf of this.leaves) if (leaf.type === 'paragraph') this.#settle(leaf); return this; }
 }
 
-// A table row's cells, split at each `|` not escaped.
+// A table row's cells, split at each `|` with no backslash right before it. A last one of blanks is none.
 function cellsOf(text) {
-  const inner = text.trim().replace(/^\|/, '');
-  const cells = [];
-  let from = 0;
-  for (let at = 0; at < inner.length; at += 1) {
-    if (inner[at] === '\\') at += 1;
-    else if (inner[at] === '|') { cells.push(inner.slice(from, at)); from = at + 1; }
-  }
-  if (from < inner.length && inner.slice(from).trim() || !cells.length) cells.push(inner.slice(from));
-  return cells;
+  const cells = text.replace(/^[ \t\v\f]*\|?/, '').split(/(?<!\\)\|/);
+  return /[^ \t\v\f]/.test(cells.at(-1)) ? cells : cells.slice(0, -1);
 }
 
 // ---- What shows ----
@@ -388,42 +418,91 @@ function asDrawn(text) {
 }
 
 const CONTAINER = /^(?:blockquote|ul|ol|li|section|div|details|article|main|center|table)$/;
+// The tags that draw what they hold as struck out or as a block of code, and the ones that draw it as code.
+const STRUCK = /^(?:del|s|strike|pre)$/;
+const CODED = /^(?:code|tt|kbd|samp)$/;
+// Of those, the ones that a browser opens again behind the block they were left open in, and the ones that end with their paragraph, unless a block in it ended that first, and that no end tag in another paragraph, item or block ends.
+const LASTING = /^(?:s|strike|code|tt)$/;
+const PASSING_NAMES = ['del', 'kbd', 'samp'];
+const PASSING = new RegExp(`^(?:${PASSING_NAMES.join('|')})$`);
+const BLOCK_TAG = /^(?:blockquote|ul|ol|li|dl|dt|dd|section|div|details|summary|figure|figcaption|article|main|center|table|pre|hr|h[1-6])$/;
 const ODD = /^(?:blockquote|q|cite|del|s|strike|pre|code|tt|kbd|samp|a|h[1-6]|table|caption|thead|tbody|tfoot|tr|td|th)$/;
+
+// The raw tags that are open, in the order in which they opened. Each is counted as it opens and as it ends. Tags end from the last one back, and no more
+// than three of a name go on behind that, so a tag is not looked at again for each tag, paragraph or item that comes after it.
+class OpenTags {
+  constructor() { Object.assign(this, { list: [], names: new Map(), struck: new Set(), coded: new Set(), odds: 0, quotes: 0, items: 0, blocks: 0 }); }
+
+  of(word) { return this.names.get(word) ?? []; }
+
+  open(entry) {
+    entry.blocks = this.blocks; // how many that open a block stand before it
+    this.list.push(entry);
+    if (this.names.has(entry.word)) this.names.get(entry.word).push(entry); else this.names.set(entry.word, [entry]);
+    this.#count(entry, 1);
+  }
+
+  // Ends the tags from the last one back for as long as `goes` says so, less those that `stays` names.
+  end(goes, stays) {
+    const left = [];
+    while (this.list.length && goes(this.list.at(-1))) {
+      const entry = this.list.pop();
+      if (stays(entry)) { left.push(entry); continue; }
+      const same = this.of(entry.word);
+      same.splice(same.lastIndexOf(entry), 1);
+      this.#count(entry, -1);
+    }
+    while (left.length) this.list.push(left.pop());
+  }
+
+  // Ends `last` and, less those that `stays` names, all that opened after it.
+  close(last, stays) { let found = false; this.end(() => !found, entry => { found = entry === last; return !found && stays(entry); }); }
+
+  #count(entry, by) {
+    const { word } = entry;
+    if (ODD.test(word)) this.odds += by;
+    if (BLOCK_TAG.test(word)) this.blocks += by;
+    if (word === 'blockquote') this.quotes += by;
+    if (word === 'li') this.items += by;
+    for (const [kind, held] of [[STRUCK, this.struck], [CODED, this.coded]]) if (kind.test(word)) { if (by > 0) held.add(entry); else held.delete(entry); }
+  }
+}
 
 // The page's HTML as a browser reads it, fed in page order: text Markdown wrote (its `<` and `>` escaped, so it
 // opens and ends nothing) and raw HTML as written. It keeps what each source line shows.
 class HtmlStream {
-  constructor(lines, doubt) {
-    Object.assign(this, { lines, doubt, comment: false, open: [], odds: 0, quotes: 0, items: 0, container: null, from: null, began: 0, work: 0 });
+  constructor(lines, doubt, names) {
+    Object.assign(this, { lines, doubt, names, comment: false, tags: new OpenTags(), container: null, from: null, began: 0, work: 0, part: 0, cut: 0, cell: false, head: false, loose: 0 });
   }
 
-  // The raw tags open where `container` stands: one opened inside a quote or item ends with it.
+  // The start of a paragraph or a heading, or of a `cell` or other `block` that holds no paragraph which a tag in it could end.
+  begins(block, cell = false, head = false) { this.part += 1; this.cut = block ? this.part : 0; this.cell = cell; this.head = head; }
+
+  // The raw tags open where `container` stands: one opened inside a quote or item ends with it, if it is not a lasting one.
   within(container) {
     if (container === this.container) return;
     this.container = container;
-    if (!this.open.length) return;
+    if (!this.tags.list.length) return;
     const holds = new Set();
     for (let node = container; node; node = node.parent) holds.add(node);
-    this.#keep(this.open.filter(entry => holds.has(entry.container)));
+    this.tags.end(entry => LASTING.test(entry.word) || !holds.has(entry.container), entry => LASTING.test(entry.word));
   }
 
-  #keep(open) {
-    this.work += this.open.length;
-    this.open = open;
-    this.odds = open.filter(entry => ODD.test(entry.word)).length;
-    this.quotes = open.filter(entry => entry.word === 'blockquote').length;
-    this.items = open.filter(entry => entry.word === 'li').length;
+  // The end of a paragraph, or of a heading or a table's cell, with which all that was opened in it ends, blocks included.
+  ends() {
+    const open = this.loose === this.part && PASSING_NAMES.map(name => this.tags.of(name).at(-1)).find(entry => entry?.part === this.part);
+    if (open) this.doubt(open.index, 'a tag left open there stands behind an end tag that ends no block');
+    if (this.cell || this.cut !== this.part) this.tags.end(entry => entry.part === this.part, entry => !this.cell && !PASSING.test(entry.word) && !(this.head && BLOCK_TAG.test(entry.word)));
   }
-
-  get odd() { return this.odds > 0; }
 
   // Page text on line `index`; `code` when Markdown draws it as inline code that runs over lines.
   text(index, text) {
     if (!text) return;
     const line = this.lines[index];
     if (this.comment) { if (text.trim()) line.covered = true; return; }
-    if (!line.shown.trim() && text.trim()) { line.odd = this.odd; line.quote = line.quote || this.quotes > 0; }
-    if (this.items && text.trim()) line.listed = true;
+    const { odds, quotes, items, struck, coded } = this.tags, words = text.trim();
+    if (words && !line.begun) { line.begun = true; line.odd = odds > 0; line.quote ||= quotes > 0; line.aside ||= struck.size > 0 || coded.values().next().value?.index < index; }
+    if (items && words) line.listed = true;
     line.parts[line.parts.length - 1] += text;
     line.shown += text;
   }
@@ -447,6 +526,7 @@ class HtmlStream {
       }
     };
     const cover = (index, text) => { if (text.trim()) this.lines[index].covered = true; };
+    const tagged = (index, text) => { if (text.trim()) this.lines[index].tagged = true; };
     const lineNow = () => rows[Math.min(row + (at > rowEnd ? 1 : 0), rows.length - 1)][0];
     while (at < whole.length) {
       if (this.comment) {
@@ -479,7 +559,7 @@ class HtmlStream {
         if (!/^<[!?/]/.test(whole.slice(at, at + 2))) { write(at + 1, (line, text) => this.text(line, text)); continue; }
         const end = whole.indexOf('>', at);
         if (end < 0) { this.doubt(index, 'an HTML mark there is left open'); return; }
-        write(end + 1, cover);
+        write(end + 1, tagged);
         continue;
       }
       const word = name[2].toLowerCase();
@@ -488,7 +568,7 @@ class HtmlStream {
       if (end < 0) { this.doubt(index, 'an HTML tag there is left open'); return; }
       if (!this.spend(index, end - at)) return;
       if (UNREADABLE.test(word)) { this.doubt(index, `GitHub drops or moves what a \`<${word}>\` holds`); return; }
-      write(end, (line, text) => { if (text.trim()) this.lines[line].tagged = true; });
+      write(end, tagged);
       this.#tag(word, Boolean(name[1]), index);
       // A tag splits the line for a reader that looks at how each piece starts; what it draws stays on it.
       for (const line of new Set([index, lineNow()])) this.lines[line].parts.push('');
@@ -497,44 +577,122 @@ class HtmlStream {
   }
 
   #tag(word, closes, index) {
-    if (!closes) { if (VOID.test(word)) return; this.open.push({ word, container: this.container }); if (ODD.test(word)) this.odds += 1; if (word === 'blockquote') this.quotes += 1; if (word === 'li') this.items += 1; return; }
-    const at = this.open.findLastIndex(entry => entry.word === word);
-    this.work += this.open.length - Math.max(0, at);
+    // Whether one that ends no open block ends the paragraph, and with it a tag left open there, hangs on what comes later in it.
+    const loose = closes && BLOCK_TAG.test(word) && !this.tags.of(word).length;
+    if (loose && PASSING_NAMES.some(name => this.tags.of(name).at(-1)?.part === this.part)) this.doubt(index, `a \`</${word}>\` there ends no block`);
+    if (this.cut !== this.part && !this.head && (BLOCK_TAG.test(word) || closes && word === 'p')) { this.ends(); this.begins(true); if (loose) this.loose = this.part; }
+    if (!closes) {
+      if (VOID.test(word)) return;
+      // A browser opens no more than three of a name again behind their paragraph, and no end tag then ends one of an earlier paragraph.
+      const same = this.tags.of(word);
+      if (LASTING.test(word) && same.length > 2) { if (same[0].part !== this.part) this.doubt(index, `too many \`<${word}>\` are open there`); this.tags.close(same[0], () => true); }
+      this.tags.open({ word, container: this.container, index, part: this.part });
+      return;
+    }
+    const entry = this.tags.of(word).at(-1), own = entry?.part === this.part;
+    if (entry && (this.cell && !own || PASSING.test(word) && (!own && this.cut !== this.part || entry.container !== this.container || this.tags.blocks > entry.blocks))) return;
     // An end tag inside a quote or item that nothing in it opened may end the quote or item itself.
-    if (this.container.parent && (at < 0 || this.open[at].container !== this.container) && CONTAINER.test(word)) this.doubt(index, `a \`</${word}>\` there may end a quote or a list`);
-    if (at >= 0) this.#keep(this.open.slice(0, at));
+    if (this.container.parent && entry?.container !== this.container && CONTAINER.test(word)) this.doubt(index, `a \`</${word}>\` there may end a quote or a list`);
+    if (entry) this.tags.close(entry, other => LASTING.test(other.word) || BLOCK_TAG.test(other.word) && !BLOCK_TAG.test(word)); // a block stays open behind what was opened before it
   }
 }
 
-// Where the tag whose name ends at `at` ends (past its `>`), or -1 when a quote or the tag is left open.
+// Where the tag whose name ends at `at` ends (past its `>`), as a browser reads it, or -1 when a quote or the tag is left open. A quote holds a value
+// only right behind the `=` of a name.
+const SPACE = /[\s/]*/y, KEY = /[^\s/>][^\s/>=]*/y, IS = /\s*=\s*/y, VALUE = /"[^"]*"|'[^']*'|[^\s>"'][^\s>]*/y;
 function tagEnd(text, at) {
-  for (let i = at; i < text.length; i += 1) {
-    if (text[i] === '>') return i + 1;
-    if (text[i] !== '=') continue;
-    while (/\s/.test(text[i + 1] || '')) i += 1;
-    const quote = text[i + 1];
-    if (quote !== '"' && quote !== "'") continue;
-    const end = text.indexOf(quote, i + 2);
-    if (end < 0) return -1;
-    i = end;
+  for (;;) {
+    const from = past(SPACE, text, at), key = past(KEY, text, from), is = past(IS, text, key);
+    if (key === from) return text[from] === '>' ? from + 1 : -1;
+    at = is > key ? past(VALUE, text, is) : key;
+    if (is > key && at === is && text[is] !== '>') return -1;
   }
-  return -1;
 }
 
 const INLINE_TAG = new RegExp(TAG, 'y');
 const AUTOLINK = /<(?:[A-Za-z][A-Za-z0-9.+-]{1,31}:[^\s<>]*|[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)>/y;
-const INSTRUCTION = /<\?|<!\[CDATA\[|<![A-Za-z]/y;
-// A link's destination and title that clearly end before the HTML after them.
-const LINK_END = /^\]\((?:[^()\s<>]*|<[^<>\n]*>)(?:[ \t\n]+(?:"[^"\n]*"|'[^'\n]*'))?[ \t\n]*\)/;
-// A link or a picture from its `](` on, with a title: up to where the title starts, and the title.
-const LINK_TITLE = /(\]\(\s*(?:<[^<>\n]*>|(?:[^\s()]|\([^\s()]*\))+)\s+)("(?:\\[^]|[^"\\])*"|'(?:\\[^]|[^'\\])*'|\((?:\\[^]|[^()\\])*\))\s*\)/g;
-// A picture's words, which stand in for it where it cannot be shown: up to where they start, and the words.
-const PICTURE_WORDS = /(!\[)((?:\\[^]|[^[\]\\])+)\][([]/g;
+// An address that GitHub makes a link of without any sign around it: a page's behind no square bracket, or a mail address.
+const ADDRESS = /^[^[]*(?:(?<![a-z])https?:\/\/[a-z0-9]|(?<![^\s*_~(])www\.)[a-z0-9.-]*(?![a-z0-9._-])|(?<![a-z0-9._+-])[a-z0-9._+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z0-9-]*[a-z](?![a-z0-9_-]|\.[a-z0-9_-])/i;
+// The marks beside a tag and a comment that GitHub takes out of a paragraph, each as how it opens and the whole of it: an instruction, CDATA and a declaration.
+const MARKS = [[/<\?/y, /<\?(?:[^?>]|\?[^>]|>)*\?>/y], [/<!\[CDATA\[/iy, /<!\[CDATA\[(?:[^\]]|\][^\]]|\]\][^>])*\]\]>/iy], [/<![A-Z]+[ \t-\r]/y, /<![A-Z]+[ \t-\r][^>]*>/y]];
+// What makes a link or a picture of the words before it, when no address does: the name of a definition.
+const NAME = /\]\[((?:\\[^]|[^[\]\\])*)\]/y;
+const MAX_NAME = 999; // the longest name GitHub's Markdown takes
 const PUNCTUATION = /[!-/:-@[-`{-~]/;
+const SIGN = /[\p{P}$+<=>^`|~]/u;
+
+// What one paragraph over several lines draws otherwise than as its own words: a link's address and title, a picture's words, struck-out text and a
+// formula. `inline` gives it each mark it reads as text, in order; `done` then marks every line that starts within one of them (`aside`). `formulas`: whether
+// GitHub may draw one there.
+class AsideMarks {
+  constructor(text, names, unread, formulas) { Object.assign(this, { text, names, unread, spans: [], brackets: [], tags: [], dead: 0, runs: [], only: formulas }); }
+
+  // Reads the mark at `at` and gives where to read on.
+  read(at) {
+    const { text, brackets, runs } = this; const sign = text[at];
+    if (sign === ']') return this.#closes(at);
+    if (sign === '[' || text[at + 1] === '[' && sign === '!') { brackets.push({ at, picture: sign === '!', runs: runs.length }); return at + (sign === '!' ? 2 : 1); }
+    if (sign === '!') return at + 1;
+    let end = at; while (text[end] === sign) end += 1;
+    const [before, after] = [text[at - 1] ?? ' ', text[end] ?? ' ']; const [blank, mark] = [/\s/, SIGN].map(kind => [before, after].map(one => kind.test(one)));
+    const left = !blank[1] && (!mark[1] || blank[0] || mark[0]), right = !blank[0] && (!mark[0] || blank[1] || mark[1]); const word = sign === '_';
+    if (sign !== '~' || end - at < 3) runs.push({ sign, at, end, size: end - at, opens: left && (!word || !right || mark[0]), closes: right && (!word || !left || mark[1]) });
+    return end;
+  }
+
+  #closes(at) {
+    const { text, names, brackets, spans } = this; const open = brackets.pop(), place = brackets.length;
+    // No link holds another one: the brackets below `dead` opened before a link that has ended, so they can only be a picture's.
+    const live = open && (open.picture || place >= this.dead); this.dead = Math.min(this.dead, place); if (!live) return at + 1;
+    let end = targetEnd(text, at); const target = end > 0;
+    if (!target) {
+      const from = open.at + (open.picture ? 2 : 1), name = (NAME.lastIndex = at, NAME.exec(text)); const words = name?.[1] ? name[1] : at - from <= MAX_NAME ? text.slice(from, at) : ''; end = name ? NAME.lastIndex : at + 1;
+      // Of a note's brackets over lines that name no note GitHub draws the first words alone.
+      if (text[from] === '^') spans.push([open.at, at + 1]);
+      if (!words.trim() || !(names.has(nameOf(words)) || open.picture && this.unread())) return at + 1;
+    }
+    spans.push([open.picture ? open.at : at, end]); this.#strikes(open.runs);
+    if (!open.picture) { this.only = false; this.dead = brackets.length; }
+    // A `<` in the address or the title is left to the reader of tags, which then says that it cannot tell.
+    return target && text.slice(at, end).includes('<') ? at + 1 : end;
+  }
+
+  // Pairs the marks of `runs` from `first` on as GitHub does: each that closes with the nearest one of its sign that opens, and what stands between two that pair is text.
+  #strikes(first) {
+    const runs = this.runs.splice(first); if (runs.filter(({ sign }) => sign === '~').length < 2) return;
+    const open = [], none = new Map(); // `none`: below which place no mark opens for one of that kind, so no text is searched twice
+    for (const run of runs) {
+      const kind = `${run.sign}${run.opens}${(run.end - run.at) % 3}`;
+      while (run.closes && run.size > 0) {
+        const floor = none.get(kind) ?? 0; const fits = one => one.sign === run.sign && !((run.opens || one.closes) && (one.end - one.at + run.end - run.at) % 3 === 0 && (run.end - run.at) % 3);
+        let at = open.length - 1; while (at >= floor && !fits(open[at])) at -= 1;
+        if (at < floor) { none.set(kind, open.length); break; }
+        const [one] = open.splice(at); for (const [other, place] of none) if (place > at) none.set(other, at);
+        if (run.sign === '~') { if (one.size === run.size) this.spans.push([one.at, run.end]); run.size = 0; } else { const used = Math.min(2, one.size, run.size); one.size -= used; run.size -= used; if (one.size) open.push(one); }
+      }
+      if (run.opens && run.size > 0) open.push(run);
+    }
+  }
+
+  // `rows` are [line index, text], `rowAt` tells which of them holds a place; `mark` is told each line that starts within a mark, `doubt` one in a
+  // formula with a tag: the tag may split the paragraph, and which ones GitHub draws a formula round hangs on the tag.
+  done(rows, rowAt, mark, doubt) {
+    this.#strikes(0); const change = rows.concat([0]).map(() => 0);
+    for (const [from, to] of this.spans) { change[rowAt(from) + 1] += 1; change[rowAt(to - 1) + 1] -= 1; }
+    // GitHub draws a formula only in a paragraph that starts and ends with its sign and holds no code, link or address, and not in each of those.
+    let plain = '', from = 0; for (const [at, end] of this.tags) { plain += this.text.slice(from, at) + this.text.slice(at, end).replace(/[^\n]+/g, ''); from = end; } plain += this.text.slice(from);
+    const drawn = this.only && (this.tags.length ? /\$\$[^]*\$\$/ : /^[*_\s\\]*\$\$[^]*\$\$[*_\s]*$/).test(asDrawn(plain)) && !ADDRESS.test(plain) ? plain.split('\n').map(words => asDrawn(words).split('$$').length - 1) : [];
+    rows.reduce(({ deep, formula }, [index], row) => {
+      deep += change[row];
+      if (deep > 0 || formula && !this.tags.length) mark(index); else if (formula) doubt(index, 'a formula there holds a tag');
+      return { deep, formula: formula !== (drawn[row] % 2 === 1) };
+    }, { deep: 0, formula: false });
+  }
+}
 
 // One paragraph, heading or table cell read as GitHub reads its inline marks, first come first served: an escaped
 // character, a code span, an autolink, then raw HTML; the rest is text. `rows` are [line index, text] in order.
-function inline(rows, stream, doubt) {
+function inline(rows, stream, doubt, formulas = false) {
   const text = rows.map(([, words]) => words).join('\n');
   const starts = [];
   let total = 0;
@@ -553,22 +711,23 @@ function inline(rows, stream, doubt) {
     }
   };
   const show = (from, to) => each(from, to, (index, words) => stream.text(index, words));
-  // No line that starts within a title or a picture's words is drawn.
-  if (rows.length > 1) for (const { index, 1: { length }, 2: title } of [LINK_TITLE, PICTURE_WORDS].flatMap(words => [...text.matchAll(words)])) for (let row = rowAt(index + length - 1) + 1; starts[row] < index + length + title.length; row += 1) stream.lines[rows[row][0]].title = true;
+  const aside = rows.length > 1 && new AsideMarks(text, stream.names, () => stream.unsure(), formulas);
+  const leave = () => aside && aside.done(rows, rowAt, index => { stream.lines[index].aside = true; }, doubt);
   // Each run of backticks by its length, so a run with no partner is found at once.
   const runs = new Map();
   for (const { 0: { length }, index } of text.matchAll(/`+/g)) if (runs.has(length)) runs.get(length).push(index); else runs.set(length, [index]);
   const used = new Map();
-  // The last `](` before the reading point, the last one judged, and the marks with no end left on the text.
-  let at = 0, from = 0, link = -1, linked = -1, nextLink = text.indexOf('](');
+  // Where the last address and title that began before the reading point ends and how far any of them goes, and the marks with no end left on the text.
+  let at = 0, from = 0, ended = 0, reach = 0, nextLink = text.indexOf('](');
   const endless = new Set();
   const lastComment = text.lastIndexOf('-->');
   while (at < text.length) {
-    const next = /[\\`<]/g;
+    const next = aside ? /[\\`<[\]!~*_]/g : /[\\`<]/g;
     next.lastIndex = at;
     const found = next.exec(text);
     if (!found) break;
     at = found.index;
+    if (!/[\\`<]/.test(found[0])) { at = aside.read(at); continue; }
     if (found[0] === '\\') { at += PUNCTUATION.test(text[at + 1] || '') ? 2 : 1; continue; }
     if (found[0] === '`') {
       const size = /^`+/.exec(text.slice(at, at + 4096))[0].length;
@@ -580,32 +739,32 @@ function inline(rows, stream, doubt) {
       const end = list[place] + size;
       // Inline code that runs over lines is drawn as one run of code, so no line of it is a line of its own.
       if (text.slice(at, end).includes('\n')) each(at, end, index => { stream.lines[index].code = true; });
+      if (aside) { aside.only = false; aside.spans.push([at, end]); }
       at = end;
       continue;
     }
     AUTOLINK.lastIndex = at;
     const auto = AUTOLINK.exec(text);
-    if (auto) { at += auto[0].length; continue; }
+    if (auto) { if (aside) aside.only = false; at += auto[0].length; continue; }
     let end = -1;
     if (text.startsWith('<!--', at)) {
       end = at < lastComment || /^<!--(?:>|->)/.test(text.slice(at, at + 6)) ? inlineCommentEnd(text, at) : -1;
-      if (!stream.spend(rows[rowAt(at)][0], end < 0 ? Math.max(1, lastComment - at) : 1)) { show(from, at); return; }
+      if (!stream.spend(rows[rowAt(at)][0], end < 0 ? Math.max(1, lastComment - at) : 1)) { show(from, at); leave(); return; }
     }
     else {
       INLINE_TAG.lastIndex = at;
       const tag = INLINE_TAG.exec(text);
       if (tag) end = at + tag[0].length;
       else {
-        INSTRUCTION.lastIndex = at;
-        const kind = INSTRUCTION.exec(text)?.[0];
-        if (kind && !endless.has(kind[2])) { const close = kind === '<?' ? '?>' : kind === '<![CDATA[' ? ']]>' : '>'; end = text.indexOf(close, at); if (end >= 0) end += close.length; else endless.add(kind[2]); }
+        const kind = MARKS.find(([opens]) => past(opens, text, at) > at);
+        if (kind && !endless.has(kind)) { end = past(kind[1], text, at); if (end === at) { endless.add(kind); end = -1; } }
       }
     }
     if (end < 0) { at += 1; continue; }
+    if (aside) aside.tags.push([at, end]);
     // A `<` inside a link's own brackets is part of the link: only a link that clearly ended is read past.
-    for (; nextLink >= 0 && nextLink < at; nextLink = text.indexOf('](', nextLink + 1)) link = nextLink;
-    if (link > linked && !LINK_END.test(text.slice(link, at))) { show(from, at); doubt(rows[rowAt(at)][0], 'HTML there may be part of a link'); return; }
-    linked = Math.max(linked, link);
+    for (; nextLink >= 0 && nextLink < at; nextLink = text.indexOf('](', nextLink + 1)) { ended = targetEnd(text, nextLink); reach = Math.max(reach, ended); }
+    if (ended < 0 || reach > at) { show(from, at); doubt(rows[rowAt(at)][0], 'HTML there may be part of a link'); leave(); return; }
     show(from, at);
     const pieces = [];
     each(at, end, (index, words) => pieces.push([index, words]));
@@ -614,6 +773,7 @@ function inline(rows, stream, doubt) {
     from = end;
   }
   show(from, text.length);
+  leave();
 }
 
 // ---- The page ----
@@ -627,11 +787,12 @@ function inline(rows, stream, doubt) {
 //   parts     `shown` split where a raw tag stands and between a table's cells;
 //   hidden    the line holds words and an HTML comment or an unused footnote hides them all;
 //   covered   a comment hides some of it; `comments` a comment starts on it; `comment` it is part of an HTML block that opens
-//             with a comment; `tagged` some of it is a raw tag, its values included; `title` it starts within a link's title or a picture's words; `opens` a comment starts it, in an HTML block and in no other comment; `level` a heading's level;
+//             with a comment; `tagged` some of it is a raw tag, its values included; `aside` GitHub may draw the words it starts with otherwise than as a line of the page: in a link's title or a
+//             picture's words, as code or a formula over lines, struck out, or not at all, in a link definition; `opens` a comment starts it, in an HTML block and in no other comment; `level` a heading's level;
 //   depth     how many quotes, lists, items and footnotes hold it (a top list's item is at 2); `odd` a raw tag
 //             that changes how words read (ODD) holds its first words; `top` neither; `quote` it is in a quote, Markdown's or a raw one; `lazy` it goes on the
 //             quote or item above it with no mark of its own; `starts` it is its block's first line with words;
-//   code      part of inline code that runs over lines;
+//   code      part of inline code that runs over lines; `coded` in a block of code that is surely one;
 //   listed    some of its words stand in a raw `<li>`, which draws a task box as a list item does;
 //   item      the list item that starts here or whose text starts here: { column, depth, line, quote, box: ' ', 'x'
 //             or null, text }, the box only as GitHub draws it (a hidden one is null), `text` what follows it;
@@ -641,9 +802,9 @@ class GitHubPage {
     const blocks = new BlockReader(text).settle();
     this.unsure = blocks.unsure;
     const doubt = (line, why) => { if (!this.unsure || line < this.unsure.line) this.unsure = { line, why }; };
-    this.lines = blocks.lines.map(line => ({ ...line, kind: line.text.trim() ? 'mark' : 'blank', shown: '', parts: [''], tags: '', hidden: false, covered: false, tagged: false, title: false, comments: false, opens: false,
-      level: 0, top: true, quote: false, lazy: false, odd: false, code: false, listed: false, comment: false, starts: false, item: null, depth: 0, sure: true, fenced: false }));
-    const stream = new HtmlStream(this.lines, doubt);
+    this.lines = blocks.lines.map(line => ({ ...line, kind: line.text.trim() ? 'mark' : 'blank', shown: '', parts: [''], tags: '', hidden: false, begun: false, covered: false, tagged: false, aside: false, comments: false, opens: false,
+      level: 0, coded: false, top: true, quote: false, lazy: false, odd: false, code: false, listed: false, comment: false, starts: false, item: null, depth: 0, sure: true, fenced: false }));
+    const stream = Object.assign(new HtmlStream(this.lines, doubt, blocks.names), { unsure: () => Boolean(this.unsure) });
     this.footnotes = blocks.leaves.some(leaf => within(leaf.container, 'footnote'));
     for (const leaf of blocks.leaves) {
       stream.within(leaf.container);
@@ -651,25 +812,27 @@ class GitHubPage {
       // GitHub moves a footnote to the end of the page and drops one nothing names, so its lines are never sure.
       for (const row of leaf.rows) {
         const line = this.lines[row.index];
-        Object.assign(line, { quote, comment: Boolean(leaf.comment), lazy: Boolean(row.lazy), footnote, depth: leaf.container.depth });
+        Object.assign(line, { quote, comment: Boolean(leaf.comment), lazy: Boolean(row.lazy), footnote, depth: leaf.container.depth, aside: row.kind === 'definition' });
         if (row.kind !== 'text') continue;
         line.kind = leaf.type === 'paragraph' ? 'text' : leaf.type;
         line.level = leaf.level || 0;
-        if (leaf.type === 'code') line.fenced = Boolean(leaf.fence);
+        if (leaf.type === 'code') Object.assign(line, { fenced: Boolean(leaf.fence), coded: !leaf.loose });
       }
       const rows = leaf.rows.filter(row => row.kind === 'text');
       if (!rows.length) continue;
+      if (stream.comment && !footnote && within(stream.from, 'footnote')) doubt(rows[0].index, 'a comment left open in a footnote above ends with it');
       const first = this.lines[rows[0].index];
       first.starts = true;
       const drawn = !stream.comment;
+      stream.begins(leaf.type === 'html', false, leaf.type === 'heading');
       if (leaf.type === 'html') {
         stream.raw(rows.map(row => [row.index, row.text]), true);
       } else if (leaf.type === 'code') for (const row of rows) stream.text(row.index, row.text);
       else if (leaf.type === 'table') for (const row of rows) cellsOf(row.text).slice(0, leaf.cells).forEach((cell, at) => {
         if (at) this.lines[row.index].parts.push('');
-        inline([[row.index, cell.trim()]], stream, doubt);
+        stream.begins(true, true); inline([[row.index, cell.trim()]], stream, doubt); stream.ends();
       });
-      else inline(rows.map(row => [row.index, row.text]), stream, doubt);
+      else { inline(rows.map(row => [row.index, row.text]), stream, doubt, leaf.type === 'paragraph'); stream.ends(); }
       const container = leaf.container;
       if (container.type === 'item' && leaf.first) {
         const box = leaf.type === 'paragraph' && drawn ? BOX.exec(rows[0].text) : null;
@@ -695,12 +858,12 @@ class GitHubPage {
   // as a link's or a picture's words, or hide it in the link's title. Leans to yes.
   wrapped(index) {
     const line = this.lines[index];
-    if (line.kind !== 'text') return false;
+    if (line.kind !== 'text') return line.aside;
     const reads = (from, step, last) => { const texts = []; for (let at = from; this.lines[at]?.kind === 'text' && !last(this.lines[at]); at += step) texts.push(this.lines[at].shown); return texts; };
     const above = line.starts ? '' : [...reads(index - 1, -1, entry => entry.starts), this.lines.slice(0, index).findLast(entry => entry.starts)?.shown ?? ''].join('\n');
     const below = reads(index + 1, 1, entry => entry.starts).join('\n');
     const [over, under] = [above, below].map(text => text.replace(/`[^`]*`/g, '').replace(/\\./g, '').replace(/\[[^[\]]*\]/g, ''));
-    return line.title || ((over.match(/(?<!~)~+(?=[^\s~])/g) || []).length % 2 === 1 && /[^\s~]~/.test(under)) || (over.includes('[') && under.includes(']'));
+    return line.aside || ((over.match(/(?<!~)~+(?=[^\s~])/g) || []).length % 2 === 1 && /[^\s~]~/.test(under)) || (over.includes('[') && under.includes(']'));
   }
 }
 
@@ -721,4 +884,21 @@ function readPage(text) {
   return found;
 }
 
-module.exports = Object.freeze({ GitHubPage, asDrawn, readPage, withoutComments, MAX_DEPTH });
+// Each line of a description: { line, seen, head, opens }. "line" is the line without what a comment or a tag hides, which is what every check reads; a line
+// that is hidden whole keeps its words, so that a check can name it. "seen" says whether GitHub draws it as a line of the page. "hidden" drops a line without a word, so
+// it needs what hides the line, never only that no words were seen: a comment over it, or a block of code that is surely one (`coded`). A blank line is hidden too. Each other line that is
+// not surely drawn as the writer's own is "unsure": one with no words, one within a mark over lines or a raw tag (`aside`), one that goes on a quote above it, and all from where the reader is not certain; else "shown". "head" is a heading's words in small letters, "opens" whether a comment starts the line.
+function shownLines(body) {
+  return readPage(body).lines.map(({ text, shown, covered, tagged, hidden, kind, coded, level, quote, depth, sure, aside, opens }) => {
+    const words = shown.trim();
+    const sign = quote ? '> ' : kind === 'table' ? '| ' : ''; const own = words && kind !== 'code' && !aside && !(quote && !/^\s*>/.test(text));
+    return { line: hidden ? text.split('<!--').at(-1).split('-->')[0].trim() : (covered || tagged) && words ? sign + words : text.trim(), seen: !text.trim() || sure && (coded || hidden && !aside) ? 'hidden' : sure && own ? 'shown' : 'unsure', head: level > 0 && !depth && words.toLowerCase(), opens };
+  });
+}
+
+// Whether such a line counts, so that doubt always goes to the side that holds. One that claims something (a closing word, a stamp, a reason, a settled row)
+// counts only where the page surely shows it, one that takes something back (an undo, a second line for a task, a `Refs` beside a closing line) unless it is surely hidden.
+const claims = ({ seen }) => seen === 'shown';
+const takesBack = ({ seen }) => seen !== 'hidden';
+
+module.exports = Object.freeze({ GitHubPage, asDrawn, claims, takesBack, readPage, shownLines, withoutComments, MAX_DEPTH });

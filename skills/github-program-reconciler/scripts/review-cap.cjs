@@ -275,6 +275,7 @@ const CONFIRMS = Object.freeze({ built: 'Built on', over: 'Over the size limit' 
 const confirmLine = label => `${label}: confirmed`;
 
 // What the two bullets of a description say, as GitHub draws it: { built, over }, each its text or null with no such bullet.
+// A bullet in struck-out text or in a formula is read too: the reviewer confirms each, so one more read here only asks more.
 function bodyClaims(body) {
   const { lines } = readPage(String(body ?? '').replace(/\r\n?/g, '\n'));
   const said = label => {

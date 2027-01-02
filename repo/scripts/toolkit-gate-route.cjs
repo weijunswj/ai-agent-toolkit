@@ -937,6 +937,8 @@ function stampStatus(line, want, registry, options = {}) {
   return { status: onPin ? 'on-pin' : 'off-pin', stamp: match[0] };
 }
 
+const page = () => require('../../skills/github-program-reconciler/scripts/github-page.cjs');
+
 // Why the route stamps keep the pull request off a train, or null. The G2 stamp is the verdict's
 // second line; the G1 stamp is the body's one `Route:` stamp line.
 // A scripted carry (shard-timings, generated-sync) had no G2, so only an off-pin G1 stamp counts
@@ -949,6 +951,7 @@ function routeProblem(verdict, body, tier, registry, { scripted = false, wording
   const stamps = [['G2', stampStatus(verdict.route, 'reviewer', registry, wording ? { effort: WORDING_EFFORT } : {})], ['G1', g1]];
   for (const [gate, stamp] of stamps) {
     if (stamp.status === 'off-pin') return `its ${gate} route stamp is off the stack-registry pin: ${stamp.stamp}`;
+    if (tier === 'RISKY' && stamp === g1 && lines.length && !page().shownLines(body).some(entry => page().claims(entry) && stampLines(entry.line).length)) return 'its page does not show its G1 route stamp as text: write the Route: line on a line of its own, outside comments, code, quotes and links';
     if (tier === 'RISKY' && stamp.status !== 'on-pin') return `a RISKY pull request needs a verified or launcher-attested ${gate} route stamp (${stamp.status})`;
   }
   return null;

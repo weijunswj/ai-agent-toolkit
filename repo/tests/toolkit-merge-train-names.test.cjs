@@ -76,6 +76,18 @@ test('build replaces only an open train of ours whose body lists one of its pull
   assert.equal(ours.replaces, 50);
 });
 
+test('the train a build replaces lists the pull requests its page shows, whatever stands hidden between them', t => {
+  const f = fixture(t);
+  const heads = { 1: f.branch('pr-1', { 'b.txt': 'b\n' }), 2: f.branch('pr-2', { 'c.txt': 'c\n' }) };
+  heads[50] = built(f, [f.member(1, heads[1]), f.member(2, heads[2])]).result.head;
+  const live = change => amend(facts(f, { heads, waiting: [], trains: [{ pr: 50, branch: ONE, members: [1, 2] }] }), value => { const open = value.pulls.find(pull => pull.number === 50); open.body = change(open.body); });
+  const top = body => body.replace(/^## Merge train/m, '<!--\n### Ejected\n-->\n\n$&'), cut = body => body.replace(/^\| [^\n]*#2 /m, '\n### Ejected\n\n$&');
+  const ask = change => build(f, [f.member(2, heads[2])], `${ONE}-r2`, live(change), '--replaces', '50');
+  assert.match(ask(cut).problems?.join('\n') ?? '', /body lists none of this manifest's pull requests/, 'under a heading the page shows');
+  const hidden = ask(top);
+  assert.equal(hidden.ok, true, JSON.stringify(hidden));
+});
+
 test('find refuses a default branch it cannot read as one, as build does, rather than skipping every pull request', t => {
   const f = fixture(t);
   for (const [value, why] of [[null, 'is no branch name'], ['', 'is no branch name'], ['main..x', 'is no branch name'], ['a;b', "has a character Toolkit's merge trains do not support"]]) {

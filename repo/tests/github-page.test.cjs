@@ -11,7 +11,8 @@ const test = require('node:test');
 const ROOT = process.env.A2A_SOURCE_ROOT || path.resolve(__dirname, '../..');
 const rows = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-child-rows.cjs'));
 const reviewCap = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'review-cap.cjs'));
-const { readPage } = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'github-page.cjs'));
+const { prClaims } = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-rows.cjs'));
+const { GitHubPage, readPage } = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'github-page.cjs'));
 const uat = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-auto-merge-eligible.cjs'));
 const hostile = require('./support/hostile-inputs.cjs');
 
@@ -266,14 +267,41 @@ test('reading a page takes time in step with its length', () => {
   for (const [what, unit] of [['comment openings', '<!-- a --> <!-- b\n'], ['open tags', '<b> '], ['quotes', '> '], ['backtick runs', '` `` ``` '], ['fences', `- ${FENCE}\n`], ['link openings', '[a]('], ['boxes', '- [ ] a\n'],
     ['raw list items', '<li>[ ] a\n'], ['character references', '&#91;'], ['emoji names', ':x:'], ['agent lines', 'Agent UAT: :x: [a](b) 3 of 12\n\n'], ['wrapped lines', '~a [b\n']]) {
     const build = size => page([unit.repeat(Math.ceil(size / unit.length))]);
-    const read = hostile.timing(text => { rows.rowTicks(text); uat.agentUatVerdict(text); }, build, { maxSize: 1 << 16 });
+    const read = hostile.timing(text => { new GitHubPage(text); rows.rowTicks(text); uat.agentUatVerdict(text); }, build, { maxSize: 1 << 16 });
     assert.ok(read.ok, `${what}: ${read.message}`);
   }
 });
 
+// Each of these texts once took four times as long when it was twice as long, but for the one of titles, which guards what reads them now. A page is built anew each time, as the last ones read are kept. A text too quick to measure is made longer until it can be, and no
+// time is asked for but the growth: four times the text in no more than 2.5 times 2.5 times the work.
+const filled = (unit, size) => unit.repeat(Math.ceil(size / unit.length));
+const PAGE_GROWTH = {
+  'probe 3, first text': n => `a\n[b](${' '.repeat(n)}x`,
+  'probe 3, second text': n => `a\n[b](${' \t'.repeat(n / 4)}x [c](${' \t'.repeat(n / 4)}x`,
+  'probe 3, third text': n => `${filled('<b>', n / 2)}\n\n${filled('a <del>b\n\n', n / 2)}`,
+  'probe 3, fourth text': n => `${filled('<b>', n / 2)}\n\n| a | b |\n|---|---|\n${filled('| <s>c | d |\n', n / 2)}`,
+  'probe 3, fifth text': n => filled('a <s>b <strike>c <code>d <tt>e\n\n', n),
+  'probe 3, sixth text': n => `${filled('<b>', n / 2)}\n\n${filled('- a\n\nb\n\n', n / 2)}`,
+  'a heading with blanks': n => `# a${' '.repeat(n)}b`,
+  'table marks with blanks': n => `a\n|-${' '.repeat(n)}b`,
+  'titles that never end': n => `a\n${filled('[b](c "d\\" ', n)}`,
+  'end tags that end nothing, behind open ones': n => `<del>${filled('<b>', n / 2)}<div>${filled('</del>', n / 2)}`,
+  'tags of a name that only three stay open of': n => `${filled('<s><del>', n / 2)}\n\n${filled('<s>a\n\n', n / 2)}`,
+  'a definition of escaped brackets, one too many': n => `[a]: ${filled('(\\)', n)})`,
+  'a definition of brackets, one too many': n => `[a]: ${filled('(a)(', n)})`,
+  'quotes that end, behind open tags': n => `${filled('<b>', n / 2)}\n\n${filled('> a <i>b\n\n', n / 2)}`,
+};
+for (const [what, build] of Object.entries(PAGE_GROWTH)) test(`the page reader's work grows in step with the text: ${what}`, () => {
+  const read = hostile.timing(text => new GitHubPage(text), build, { maxSize: 1 << 20, maxRatio: 6.25 });
+  assert.ok(read.ok, read.message);
+});
+for (const [what, read, build] of [['a Rows line with blanks', text => prClaims(text), n => `Rows: 1${' '.repeat(n)}x`], ['a line beside wave signs', text => new GitHubPage(text).wrapped(1), n => `x ${'~'.repeat(n)} a\nb\nc~`]]) {
+  test(`the work of a reader of one line grows in step with the text: ${what}`, () => { const grown = hostile.timing(text => { read(text); }, build, { maxSize: 1 << 20, maxRatio: 6.25 }); assert.ok(grown.ok, grown.message); });
+}
+
 // What a line's reader needs to know of a line that holds no words of its own: a tag's value and a link's title are drawn nowhere.
 test('a line that starts within the title of a link is marked, and so is one that holds part of a tag', () => {
-  const marks = (...lines) => readPage(lines.join('\n')).lines.map(({ title, tagged }) => (title ? 't' : tagged ? 'g' : '-')).join('');
+  const marks = (...lines) => readPage(lines.join('\n')).lines.map(({ aside, tagged }) => (aside ? 't' : tagged ? 'g' : '-')).join('');
   for (const [lines, said] of [
     [['[a](b "c', 'd', 'e") f', 'g'], '-tt-'], [["![a](<b c> 'd", "e')"], '-t'], [['[a](b (c', 'd))'], '-t'], [['[a](b', '"c', 'd")'], '-tt'], [['[a](b_(c) "d \\"', 'e")'], '-t'], [['[a](b "c") [d](e "f', 'g")'], '-t'],
     // No title: a link that ends before, one that never ends, and quotes of the text.

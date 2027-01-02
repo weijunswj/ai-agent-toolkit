@@ -74,7 +74,7 @@ test('a list that other lines change or rename is refused with its line, and one
   for (const list of ["{ 'b X': 'r', a: 'a X' }", "{ [name]: 'a X' }", "{ a: 'a X', b: { 'ls; X': { c: 'r' } } }", "{ a: 'a X', ['b X']: 'r' }"]) assert.throws(() => readCases(`const T = ${list};`, 'f', ['T']), /table T, line 1: the name of this entry is computed or holds an X/, list);
 });
 
-test('the shell table names the limit of its merge hold, and both of its checks by their files', () => {
+test('the shell table names the limit of its merge hold, and each of its checks by its file', () => {
   const shell = require('./decisions/shell.cjs'); assert.match(shell.unasked.join('\n'), /merge hold alone stops, in another shell tool/);
-  assert.deepEqual([...new Set(shell.readers.map(({ file }) => path.basename(file)))], ['toolkit-issue-closure.cjs', 'toolkit-merge-hold.cjs']);
+  assert.deepEqual([...new Set(shell.readers.map(({ file }) => path.basename(file)))], ['toolkit-issue-closure.cjs', 'toolkit-merge-hold.cjs', 'toolkit-attribution-guard.cjs']);
 });

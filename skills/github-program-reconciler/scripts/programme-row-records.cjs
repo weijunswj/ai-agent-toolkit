@@ -48,7 +48,7 @@ class RowRecords {
   lines(comment) {
     if (!this.read.has(comment)) {
       const { text } = splitTag(comment.body);
-      const plain = this.rows.rowsLines(text).map(line => ({ parsed: this.rows.parseRowsLine(line, { record: true }), task: /^Rows(?:\s*#?(\d+))?\s*:/.exec(line) }))
+      const plain = this.rows.countedLines(text, { record: true }).map(({ line, parsed }) => ({ parsed, task: /^Rows(?:\s*#?(\d+))?\s*:/.exec(line) }))
         .filter(({ parsed, task }) => (parsed ? [null, this.issue].includes(parsed.task) : task && [undefined, String(this.issue)].includes(task[1])));
       this.read.set(comment, plain.length || !this.rows.drawsRowsLine(text, this.issue) ? plain : [{ parsed: null, marked: true }]);
     }
@@ -70,8 +70,8 @@ class RowRecords {
   // that names none, one from an account that can write here before any other's, and a plain line before a marked one, so
   // none is hidden.
   passedOver(pr) {
-    const counted = this.newest(pr)?.entry;
-    const found = this.comments.filter(comment => !counted || oldestFirst(comment, counted) > 0)
+    const { entry: counted, claim } = this.newest(pr) || {};
+    const found = this.comments.filter(comment => !counted || claim.unsure || oldestFirst(comment, counted) > 0)
       .map(comment => ({ comment, why: this.reason(comment, pr) })).filter(entry => entry.why);
     const own = found.filter(entry => entry.why !== 'author');
     const newest = list => list.filter(entry => !this.lines(entry.comment)[0].marked).at(-1) || list.at(-1);
@@ -108,7 +108,7 @@ class RowRecords {
     if (!this.recorded.has(String(comment.id))) return recordId(tag, this.prefix) ? 'above' : otherSeries(`${tag ?? ''}\n${text}`, this.prefix) ? 'other_series' : 'untagged';
     if (named.size > (named.has(pr.number) ? 1 : 0)) return 'several';
     if (!named.has(pr.number)) return 'unnamed';
-    return lines.some(line => line.parsed) ? null : 'unreadable';
+    return lines.some(line => line.parsed && !line.parsed.unsure) ? null : 'unreadable';
   }
 }
 
@@ -124,7 +124,8 @@ function rowsUnticked({ issue, seen, comments, page, open, since, prBody, bindin
   const due = seen.merged.filter(pr => time(pr.merged_at) >= since).map(pr => ({ ...pr, body: prBody(pr) }));
   if (due.some(pr => pr.body === null)) return carry();
   const read = due.map(pr => ({ pr, ...reader.prClaims(pr.body, { parent: binding.parent_issue, repository: binding.repository }) })).filter(entry => entry.tasks.includes(issue));
-  const unlined = read.filter(entry => !entry.claims.has(issue));
+  const settles = claim => Boolean(claim) && !claim.unsure;
+  const unlined = read.filter(entry => !settles(entry.claims.get(issue)));
   if (!unlined.length && (page === null || !read.length)) return [];
   if (!Array.isArray(comments)) return carry();
   const records = new RowRecords(issue, comments, { rows: reader, repository: binding.repository, prefix: binding.record_prefix });
@@ -133,7 +134,7 @@ function rowsUnticked({ issue, seen, comments, page, open, since, prBody, bindin
   const claim = pr => {
     try { return records.claim(pr); } catch (error) { if (error.code !== 'WRITER_UNREAD') throw error; unread.add(pr.number); return null; }
   };
-  const list = unlined.filter(entry => !claim(entry.pr)).map(entry => ({ pr: entry.pr.number, why: 'unlined' }));
+  const list = read.filter(entry => !settles(claim(entry.pr) || entry.claims.get(issue))).map(entry => ({ pr: entry.pr.number, why: 'unlined' }));
   if (page !== null) {
     const checks = doneWhenChecks(page), unticked = new Set(checks.filter(row => !row.ticked).map(row => row.id));
     const shared = new Set(checks.filter(row => row.id === null).map(row => row.number));

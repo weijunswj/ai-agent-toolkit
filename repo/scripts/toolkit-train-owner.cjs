@@ -70,7 +70,7 @@ const BUNDLE = 'a branch with other work merged into it by hand';
 
 const highest = tiers => tiers.reduce((top, tier) => (ORDER.indexOf(tier) > ORDER.indexOf(top) ? tier : top), 'LIGHT');
 
-// The pull requests a train body's table calls RISKY, which can only raise a tier.
+// The pull requests a train body's table calls RISKY, which can only raise a tier, so it is read as written, not as the page shows it.
 const riskyRows = body => new Set([...String(body || '').matchAll(RISKY_ROW)].map(match => Number(match[1])));
 
 // The tiers writers' verdict comments give a pull request at `head`, else at the head its newest verdict

@@ -105,6 +105,7 @@ function stackTip(trains) {
 // too, since eject and join have it posted there at once while the body waits for the train's CI, but
 // only when `account` (own-account.cjs: the controller's own account) wrote it; with that account
 // unknown no comment counts and only the body decides.
+// The body is read as written, not as the page shows it: one more failed boarding read here only makes a pull request wait.
 function failedBoardings(body, comments = [], account = null) {
   if (Array.isArray(comments) && comments.length && !(account instanceof OwnAccount)) throw new TypeError('failedBoardings needs the controller\'s own account (own-account.cjs) to read comments');
   const linesOf = text => String(text || '').split(/\r?\n/).map(line => line.trim());

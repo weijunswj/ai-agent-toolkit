@@ -9,7 +9,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { UNSAID, brokenAnswer, crashed, ranOut, refusedByHost } = require('./toolkit-hook-pack-ends.cjs');
 const { knownBadHosts } = require('./toolkit-hook-pack-known-bad.cjs');
-const { readPage } = require('../../skills/github-program-reconciler/scripts/github-page.cjs');
+const { claims, shownLines } = require('../../skills/github-program-reconciler/scripts/github-page.cjs');
 
 // What is wrong with one `expect` (a row's, or one host's in `expect_by_host`), as validate reports it.
 function expectErrors(expect, label) {
@@ -145,15 +145,11 @@ function expectationChanges(baseRows, headRows, registry = null) {
 // file is no change either.
 const BOOKKEEPING = new Set(['status', 'known_bad_on', 'lane', 'added', 'issue']);
 
-// Each line of a pull request body: { line, text, seen, under }. "text" is the line without its list sign, its bold marks and what
-// a comment or a tag hides, which is what every check reads; a line that is hidden whole keeps its words, so that a check can name it. "seen" says whether GitHub certainly draws it as text (github-page.cjs), so not
-// in a comment, a tag's value or a link's title, or as code, and "under" whether such a line stands under the first heading of that name, up to the next one.
+// Each line of a pull request body: { line, text, seen, under }. "line" is the page reader's (github-page.cjs shownLines), "seen" whether it claims there, "text" is the line
+// without its list sign and its bold marks, and "under" whether such a line stands under the first heading of that name, up to the next one.
 const LIST_SIGN = /^(?:[-*+]|\d{1,9}[.)])[ \t]+/;
 function packLines(body, heading = 'Pack changes') {
-  const lines = readPage(body).lines.map(({ text, shown, covered, tagged, hidden, kind, level, quote, depth, sure, title }) => {
-    const words = shown.trim(); const sign = quote ? '> ' : kind === 'table' ? '| ' : '';
-    return { line: hidden ? text.split('<!--').at(-1).split('-->')[0].trim() : (covered || tagged) && words ? sign + words : text.trim(), seen: sure && Boolean(words) && kind !== 'code' && !title, head: level > 0 && !depth && words.toLowerCase() };
-  });
+  const lines = shownLines(body).map(entry => ({ ...entry, seen: claims(entry) }));
   const start = lines.findIndex(({ head, seen }) => seen && head === heading.toLowerCase());
   const next = lines.findIndex(({ head, seen }, at) => start !== -1 && at > start && seen && head);
   const end = next === -1 ? lines.length : next;

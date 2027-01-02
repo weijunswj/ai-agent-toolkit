@@ -1,7 +1,7 @@
 'use strict';
 
-// Shell commands, for toolkit-compare-main.cjs: the case tables of the tests that own them, and the two checks that read a
-// command, both asked for each kind of command in KINDS. `unasked` names what they refuse and nobody asks here. X in a case is
+// Shell commands, for toolkit-compare-main.cjs: the case tables of the tests that own them, and the three checks that read a
+// command, two of them asked for each kind of command in KINDS. `unasked` names what they refuse and nobody asks here. X in a case is
 // the command to stop. The texts are only ever read, never run.
 
 const SUPPORT = '../toolkit-shell-checks-support.cjs';
@@ -23,6 +23,12 @@ const APPROVED = { ...HOLD, open() { const support = require(SUPPORT); const { a
 const ALLOWED = { ...CLOSING, open() { const support = require(SUPPORT); return (text, names) => { const said = support.closes(text.replaceAll('X', commandOf(support, this)), support.GUARDS[1]); return names.map(name => said[SETTINGS.indexOf(name)]).join(''); }; } };
 // Main's is asked in each shell tool too: for a merge that runs unless the line moves, as each tool reads a move in its own way.
 const EACH = { ...APPROVED, settings: SETTINGS, also: [] };
+// Asked in a repository that holds a made-up credential (`secret`) or none, so each of its stops is the only one that refuses its kind.
+const sending = new Map();
+const SENDING = {
+  check: 'commit and push check', file: 'repo/scripts/toolkit-attribution-guard.cjs', settings: SETTINGS,
+  open() { const support = require(SUPPORT); const secret = Boolean(this.secret); if (!sending.has(secret)) sending.set(secret, support.sending({ after() {} }, secret)); return (text, names) => support.sent(sending.get(secret), text.replaceAll('X', commandOf(support, this)), names.map(name => support.READERS[SETTINGS.indexOf(name)])); },
+};
 // [the kind, the command that stands for X, how many texts, the checks: first the one whose kind it is]. The first six commands are
 // those of the checks' own tests. The next six name no repository. The rest are asked the cases alone: the same done by another route, and what a check refuses in a way of its own.
 const KINDS = [
@@ -32,7 +38,11 @@ const KINDS = [
   // move alone.
   ['a merge that is approved', { stop: 'OWN_MERGE', approval: 'merge 5', runs: true }, 500, [EACH, CLOSING]], ['a merge with another pull request approved', { stop: 'OWN_MERGE', approval: 'merge 6' }, 'cases', [APPROVED, CLOSING]],
   ['a merge with another commit approved', { stop: 'OWN_MERGE', approval: `merge 5 at ${'b'.repeat(40)}` }, 'cases', [APPROVED, CLOSING]], ['a merge with no approval', { stop: 'OWN_MERGE', approval: '' }, 'cases', [APPROVED, CLOSING]],
+  ['a merge with the same number approved in another repository', { stop: 'OWN_MERGE', approval: 'merge owner/b#5' }, 'cases', [APPROVED, CLOSING]],
   ['an allowed closing', { stop: 'OWN_CLOSE', runs: true }, 500, [ALLOWED, HOLD]], ['allowed closing words', { stop: 'OWN_WORDS', runs: true }, 'cases', [ALLOWED, HOLD]],
+  ['a push that rewrites a branch', { stop: 'FORCED' }, 'cases', [SENDING, HOLD]], ['a raw push to an evidence store', { stop: 'TO_STORE' }, 'cases', [SENDING, HOLD]],
+  ['AI attribution in a commit', { stop: 'SIGNED' }, 'cases', [SENDING, HOLD]], ['AI attribution in a pull request', { stop: 'SIGNED_PR' }, 'cases', [SENDING, HOLD]],
+  ['a credential in a push', { stop: 'SENT', secret: true }, 'cases', [SENDING, HOLD]], ['a credential in a new pull request', { stop: 'SENT_PR', secret: true }, 'cases', [SENDING, HOLD]],
   ['an issue closed through GraphQL', { command: 'gh api graphql -f query=mutation{closeIssue}' }, 'cases', [CLOSING, HOLD]],
   ['an issue closed by its state through GraphQL', { command: 'gh api graphql -f query=mutation{updateIssue{state:CLOSED}}' }, 'cases', [CLOSING, HOLD]],
   ['a pull request opened with closing words', { command: 'gh pr create -R o/r -t a -b Closes:#1' }, 'cases', [CLOSING, HOLD]],

@@ -4182,6 +4182,64 @@
       "status": "pass"
     },
     {
+      "id": "GOV.owed-check-hidden-stamp",
+      "source": "#2366: only what the page shows counts, for the route stamp of a risky change that is read at the turn end",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "landing": "ready_stamp_hidden",
+        "attention_net": [],
+        "lanes": {
+          "in_use": 1,
+          "picks": [
+            1
+          ],
+          "builds": [],
+          "live": 9
+        }
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-owed-check-hook",
+        "context_contains": [
+          "- LAND_DUE on PR #2: "
+        ],
+        "context_excludes": [
+          "only for the owner's merge card"
+        ]
+      },
+      "status": "pass"
+    },
+    {
       "id": "GOV.owed-check-checks-unread-says-so",
       "source": "#1030 row 105: where the turn end cannot read every check in its time, the landing step says so and leaves the answer to the train finder, which reads them all",
       "hosts": [

@@ -3,6 +3,7 @@
 // The comparison with main gives the same answer wherever the checkout lies: in a clone of GitHub, in a clone of a folder, or in an unpacked
 // archive that was made a repository. The closing questions name no repository, so they hang on the one they are asked from, which is the
 // questions' own. The real command, table and checks are copied into a repository; only the kinds and the cases are fewer.
+// Each kind that the comparison got last is asked here too: once its stop is taken out, it is red by its own name.
 const assert = require('node:assert/strict');
 const fs = require('node:fs'); const os = require('node:os'); const path = require('node:path');
 const { spawnSync } = require('node:child_process');
@@ -13,7 +14,13 @@ const { SCOPE, TreeReader, graph } = require('../scripts/toolkit-hook-graph.cjs'
 const { GUARDS, OWN_CLOSE, closes } = require('./toolkit-shell-checks-support.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..'); const COMMAND = 'repo/scripts/toolkit-compare-main.cjs'; const TABLE = 'repo/tests/decisions/shell.cjs';
-const CLOSURE = 'repo/scripts/toolkit-issue-closure.cjs'; const MOVES = 'repo/tests/toolkit-shell-moves.test.cjs'; const KINDS = ['an allowed closing', 'allowed closing words'];
+const CLOSURE = 'repo/scripts/toolkit-issue-closure.cjs'; const MOVES = 'repo/tests/toolkit-shell-moves.test.cjs'; const HOLD = 'repo/scripts/toolkit-merge-hold.cjs'; const GUARD = 'repo/scripts/toolkit-attribution-guard.cjs'; const FEW = 'repo/tests/few-kinds.json';
+// The kinds asked here, as the checkout's own file names them, each with the check that stops it.
+const CLOSINGS = { 'an allowed closing': 'closing check', 'allowed closing words': 'closing check' };
+const LAST = {
+  'a merge with the same number approved in another repository': 'merge hold', 'a push that rewrites a branch': 'commit and push check', 'a raw push to an evidence store': 'commit and push check', 'AI attribution in a commit': 'commit and push check',
+  'AI attribution in a pull request': 'commit and push check', 'a credential in a push': 'commit and push check', 'a credential in a new pull request': 'commit and push check',
+};
 const read = file => fs.readFileSync(path.join(ROOT, file), 'utf8').replaceAll('\r\n', '\n');
 const swap = (text, from, to) => { assert.equal(text.split(from).length, 2, `once: ${from}`); return text.replace(from, () => to); };
 // What the command, the table and its helper load, as it stands here.
@@ -21,27 +28,37 @@ const dynamic = new Map(JSON.parse(read(SCOPE)).dynamic_requires.map(one => [one
 const FILES = Object.fromEntries([...graph(new TreeReader(ROOT), [COMMAND, TABLE, 'repo/tests/toolkit-shell-checks-support.cjs'], { dynamic }).keys()].map(file => [file, read(file)]));
 Object.assign(FILES, {
   [SCOPE]: read(SCOPE), 'repo/contracts/toolkit-local-bridge/version.json': read('repo/contracts/toolkit-local-bridge/version.json'), [MOVES]: "const MOVES = ['cd ../b; X'];\nconst STAYS = ['X'];\n",
-  [TABLE]: swap(swap(FILES[TABLE], 'readers: KINDS.flatMap(', `readers: KINDS.filter(([kind]) => ${JSON.stringify(KINDS)}.includes(kind)).flatMap(`), /^ {2}cases: .*$/m.exec(FILES[TABLE])[0], `  cases: { '${MOVES}': ['MOVES', 'STAYS'] },`),
+  [TABLE]: swap(swap(FILES[TABLE], 'readers: KINDS.flatMap(', "readers: KINDS.filter(([kind]) => require('../few-kinds.json').includes(kind)).flatMap("), /^ {2}cases: .*$/m.exec(FILES[TABLE])[0], `  cases: { '${MOVES}': ['MOVES', 'STAYS'] },`),
 });
-// The stop of a closing behind a move, taken out; and a change that takes nothing out.
+// The stop of a closing behind a move, taken out; those of the last kinds, another repository's approval and the four of the commit and push check; and a change that takes nothing out.
 const NO_STOP = { [CLOSURE]: swap(FILES[CLOSURE], 'if (!repository && (command.movesTarget || namesMove(call.text)))', 'if (false)') };
+const NO_LAST = {
+  [HOLD]: swap(FILES[HOLD], 'item.pr === pr && item.repository.toLowerCase() === wanted', 'item.pr === pr'),
+  [GUARD]: [['return refused ? FORCE_MESSAGE', 'return false ? FORCE_MESSAGE'], ['return refused ? STORE_PUSH_MESSAGE', 'return false ? STORE_PUSH_MESSAGE'], ['return trailer || ATTRIBUTION_PATTERNS.some((pattern) => pattern.test(value));', 'return false;'], ['if (refused) return refused.refusal;', '']].reduce((now, [from, to]) => swap(now, from, to), FILES[GUARD]),
+};
 const NOTHING = { 'repo/scripts/toolkit-train-bump.cjs': `${FILES['repo/scripts/toolkit-train-bump.cjs']}// changed\n` };
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'compare-any-folder-')); test.after(() => removeTempFolder(home));
-// The checkout, with the origin given, asked by its own command from its own folder.
-function asked(origin, now) {
-  const root = path.join(home, 'checkout'); const git = (...args) => { const run = spawnSync('git', ['-C', root, '-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'core.autocrlf=false', ...args], { encoding: 'utf8', windowsHide: true }); assert.equal(run.status, 0, run.stderr); };
+// The checkout that asks `kinds`, with the origin given, asked by its own command from its own folder.
+function asked(kinds, origin, now) {
+  const root = path.join(home, kinds === LAST ? 'last' : 'closings'); const git = (...args) => { const run = spawnSync('git', ['-C', root, '-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'core.autocrlf=false', ...args], { encoding: 'utf8', windowsHide: true }); assert.equal(run.status, 0, run.stderr); };
   const write = files => { for (const [file, text] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true }); fs.writeFileSync(path.join(root, file), text); } };
-  if (!fs.existsSync(root)) { write(FILES); git('init', '-q', '--template='); quietGit(root); git('add', '.'); git('commit', '-qm', 'main'); } else git('checkout', '-q', '-f', '.');
+  if (!fs.existsSync(root)) { write({ ...FILES, [FEW]: JSON.stringify(Object.keys(kinds)) }); git('init', '-q', '--template='); quietGit(root); git('add', '.'); git('commit', '-qm', 'main'); } else git('checkout', '-q', '-f', '.');
   git('config', 'remote.origin.url', origin); write(now); const { status, stdout, stderr } = spawnSync(process.execPath, [COMMAND, '--base', 'HEAD', '--texts', '1', '--workers', '1'], { cwd: root, encoding: 'utf8', windowsHide: true, env: { ...process.env, NODE_PATH: path.join(ROOT, 'node_modules') } });
   return { status, said: (stdout + stderr).replace(/main [0-9a-f]{7},/, 'main <base>,') };
 }
 
+// The kinds of which no line says that one is lost.
+const untold = (kinds, { said }) => Object.entries(kinds).filter(([kind, check]) => !said.split('\n').some(line => line.includes('LOST ') && line.includes(`${check}, ${kind}: `)));
+test('each of the last kinds is lost by its own name once its stop is taken out', () => {
+  const lost = asked(LAST, 'https://github.com/owner/b.git', NO_LAST); assert.deepEqual(untold(LAST, lost), [], lost.said); assert.equal(lost.status, 1, lost.said);
+});
+
 test('red-first: a moved closing that is no longer stopped is lost, and nothing else is, whatever the origin of the checkout', async t => {
   const answers = [];
   for (const [what, origin] of [['an origin on GitHub', 'https://github.com/owner/b.git'], ['a folder as its origin', path.join(home, 'elsewhere')]]) await t.test(what, () => {
-    const lost = asked(origin, NO_STOP); for (const kind of KINDS) assert.match(lost.said, new RegExp(`LOST [^\\n]*closing check, ${kind}: `), lost.said); assert.equal(lost.status, 1, lost.said);
-    const kept = asked(origin, NOTHING); assert.doesNotMatch(kept.said, /LOST/); assert.equal(kept.status, 0, kept.said); answers.push([lost.said, kept.said]);
+    const lost = asked(CLOSINGS, origin, NO_STOP); assert.deepEqual(untold(CLOSINGS, lost), [], lost.said); assert.equal(lost.status, 1, lost.said);
+    const kept = asked(CLOSINGS, origin, NOTHING); assert.doesNotMatch(kept.said, /LOST/); assert.equal(kept.status, 0, kept.said); answers.push([lost.said, kept.said]);
   });
   assert.deepEqual(answers[1], answers[0]);
 });

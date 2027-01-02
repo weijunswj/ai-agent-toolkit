@@ -21,7 +21,8 @@ const REFRESH_BRANCH_PREFIX = 'toolkit/shard-timings-';
 const REFRESH_BRANCH = /^toolkit\/shard-timings-[0-9a-f]{7}(?:-[1-9][0-9]*)?$/;
 const TITLE = 'Refresh test shard timings';
 const LIST_LIMIT = 1000;
-// A merge train's body has this heading or this table; either one, in any letter case, makes it a train here.
+// A merge train's body has this heading or this table; either one, in any letter case, makes it a train here. It is read as
+// written, not as the page shows it: one more train read here only makes a pull request wait.
 const TRAIN_BODY = /^ {0,3}#{1,6}[ \t]*merge train[ \t]*$|^[ \t|]*member[ \t]*\|[ \t]*reviewed head[ \t]*\|/im;
 const TRAIN_TABLE = /^\| Member \| Reviewed head \|/;
 const TRAIN_ROW = /^\| #[1-9][0-9]* \| `[0-9a-f]{40}` \|/;

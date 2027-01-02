@@ -59,7 +59,7 @@ test('verdicts: only an exact first line from a writer counts, and the newest fo
   assert.equal(finder.verdictFor([verdict(head, { result: 'FAIL', when: 1 }), verdict(head, { tier: 'RISKY', when: 2 })], head).tier, 'RISKY');
   const head7 = sha(7);
   assert.deepEqual(finder.missingChecks(finder.liveChecks(checkFacts.live(head7, [{ id: 1 }, { id: 2, conclusion: 'failure' }]), head7), ['validate']), ['validate'], 'the latest run counts');
-  assert.deepEqual(finder.packChanges('x\n## Pack changes\n\n- row-1: why\n- row-2: why\n\n## Next\n- not this'), ['- row-1: why', '- row-2: why']);
+  assert.deepEqual(finder.memberLines('x\n## Pack changes\n\n- row-1: why\n- row-2: why\n\n## Next\n- not this').pack, ['- row-1: why', '- row-2: why']);
 });
 
 test('Pack changes stop at the body lines after them, so a train body never copies a member UAT, Bump or programme block', () => {
@@ -77,9 +77,9 @@ test('Pack changes stop at the body lines after them, so a train body never copi
     '<!-- programme-pr-status pr=1482 -->', '# STATUS', '', '#1467: Gate G1 ASSIGNED',
     '<!-- AI-AGENT-TOOLKIT:programme-state:END STATE -->',
   ].join('\r\n');
-  assert.deepEqual(finder.packChanges(body), ['9 CARD rows added; one changed:', '- `MERGE.card-agent-merge-question-task-auto-merge`: question shortened under 120 characters so the new length rule does not refuse it; what it tests is unchanged.']);
-  for (const stop of ['Route: host-verified opus-5.6/high pin=owner-claude/BUILDER', 'Tier: RISKY', 'Closes #12', '<!-- note -->']) {
-    assert.deepEqual(finder.packChanges(`## Pack changes\n\n- row-1: why\n${stop}\n- not this`), ['- row-1: why'], stop);
+  assert.deepEqual(finder.memberLines(body).pack, ['9 CARD rows added; one changed:', '- `MERGE.card-agent-merge-question-task-auto-merge`: question shortened under 120 characters so the new length rule does not refuse it; what it tests is unchanged.']);
+  for (const stop of ['Route: host-verified opus-5.6/high pin=owner-claude/BUILDER', 'Tier: RISKY', 'Closes #12', '## Next', '<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN STATE -->']) {
+    assert.deepEqual(finder.memberLines(`## Pack changes\n\n- row-1: why\n${stop}\n- not this`).pack, ['- row-1: why'], stop);
   }
 });
 
@@ -424,6 +424,8 @@ test('route stamps: an off-pin stamp never boards, and a RISKY pull request need
     ready(11, { comments: [verdict(sha(11), { tier: 'RISKY' })], pull: { body: bodyWith(11, 'Route: host-verified deepseek-v4/high pin=owner-claude/BUILDER override=rec-990') } }),
     ready(13, { pull: { body: bodyWith(13, 'Route: host-verified deepseek-v4/high pin=owner-claude/BUILDER override=cmsg_FAKE123') } }),
     ready(12, { comments: [verdict(sha(12), { route: 'Route: host-verified opus-5.6/xhigh' })] }),
+    // A stamp its page does not show.
+    ready(14, { comments: [verdict(sha(14), { tier: 'RISKY' })], pull: { body: bodyWith(14, `<!--\n${G1_STAMP}\n-->`) } }),
   ]);
   const { result } = find(f, live);
   assert.deepEqual(result.ready, ['#1', '#2', '#9', '#12']);
@@ -434,6 +436,7 @@ test('route stamps: an off-pin stamp never boards, and a RISKY pull request need
   assert.match(reasons['#6'], /RISKY pull request needs a verified or launcher-attested G2 route stamp \(unverified\)/);
   assert.match(reasons['#7'], /RISKY pull request needs a verified or launcher-attested G2 route stamp \(missing\)/);
   assert.match(reasons['#8'], /RISKY pull request needs a verified or launcher-attested G1 route stamp \(missing\)/);
+  assert.match(reasons['#14'], /its page does not show its G1 route stamp as text: write the Route: line on a line of its own/);
   assert.match(reasons['#10'], /2 route stamp lines/);
   assert.match(reasons['#11'], /G1 route stamp is off the stack-registry pin: .*override=rec-990/);
   assert.match(reasons['#13'], /G1 route stamp is off the stack-registry pin: .*override=cmsg_FAKE123/);
