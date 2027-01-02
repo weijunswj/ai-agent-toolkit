@@ -26,6 +26,7 @@ const childProcess = require('node:child_process');
 const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const path = require('node:path');
+const { fileURLToPath } = require('node:url');
 
 const RECORD_VARIABLE = 'TOOLKIT_TEST_EDITOR_RECORD';
 if (!process.env[RECORD_VARIABLE]) throw new Error(`toolkit-test-editor-preload.cjs needs ${RECORD_VARIABLE}; load it through toolkit-test-temp-guard.cjs.`);
@@ -92,14 +93,34 @@ for (const name of ['spawnSync', 'execFileSync']) {
 // The temp guard names the real user-level instruction and helper preset files; a test must never write them.
 const protectedFiles = new Set(JSON.parse(process.env.TOOLKIT_TEST_PROTECTED_FILES || '[]')
   .map(file => path.resolve(file).toLowerCase()));
-function refuseProtected(target) {
+// A path may be given as a URL or as bytes too.
+const pathOf = target => (target instanceof URL ? fileURLToPath(target) : Buffer.isBuffer(target) ? target.toString() : target);
+function refuseProtected(given) {
+  const target = pathOf(given);
   if (typeof target === 'string' && protectedFiles.has(path.resolve(target).toLowerCase())) {
     throw new Error(`Toolkit test guard refused a write to the real user file ${target}; isolate the test's home.`);
   }
 }
 const reports = process.env.TOOLKIT_TEST_REAL_REPORTS; const { appendFileSync } = fs;
-function noteReport(target) {
+function noteReport(given) {
+  const target = pathOf(given);
   if (reports && typeof target === 'string' && path.resolve(path.dirname(target)).toLowerCase() === path.resolve(reports).toLowerCase()) appendFileSync(process.env[RECORD_VARIABLE], `${JSON.stringify({ pid: process.pid, report: path.basename(target) })}\n`);
+}
+// What is copied or moved to `to`: a report, or a folder that the real one is or lies in, with each report it brings.
+function noteMoved(from, to) {
+  const inside = reports && typeof pathOf(to) === 'string' ? path.relative(pathOf(to), reports) : '..';
+  if (inside.startsWith('..') || path.isAbsolute(inside)) { noteReport(to); return; }
+  let brought = []; try { brought = fs.readdirSync(path.join(pathOf(from), inside)); } catch { /* it brings no report, or the copy itself fails */ }
+  for (const name of brought) noteReport(path.join(reports, name));
+}
+// A file that is opened is made or written only with a flag that says so.
+const isWriting = (flags = 'r') => (typeof flags === 'number' ? (flags & (fs.constants.O_WRONLY | fs.constants.O_RDWR | fs.constants.O_CREAT)) !== 0 : /[wa+]/.test(String(flags)));
+for (const [owner, name] of [[fs, 'openSync'], [fs, 'open'], [fs.promises, 'open']]) {
+  const original = owner[name];
+  owner[name] = function guardedOpen(target, flags, ...rest) {
+    if (isWriting(typeof flags === 'function' ? undefined : flags)) { refuseProtected(target); noteReport(target); }
+    return original.call(this, target, flags, ...rest);
+  };
 }
 for (const [owner, name] of [...['writeFileSync', 'appendFileSync', 'rmSync', 'unlinkSync', 'writeFile', 'appendFile', 'createWriteStream'].map(name => [fs, name]), ...['writeFile', 'appendFile'].map(name => [fs.promises, name])]) {
   const original = owner[name];
@@ -108,10 +129,10 @@ for (const [owner, name] of [...['writeFileSync', 'appendFileSync', 'rmSync', 'u
     return original.call(this, target, ...rest);
   };
 }
-for (const [owner, name] of [...['renameSync', 'copyFileSync', 'cpSync', 'rename', 'copyFile', 'cp'].map(name => [fs, name]), ...['rename', 'copyFile', 'cp'].map(name => [fs.promises, name])]) {
+for (const [owner, name] of [fs, fs.promises].flatMap(owner => ['rename', 'copyFile', 'cp', 'link', 'symlink'].flatMap(name => [name, `${name}Sync`]).filter(name => owner[name]).map(name => [owner, name]))) {
   const original = owner[name];
   owner[name] = function guardedMove(from, to, ...rest) {
-    refuseProtected(to); noteReport(to);
+    refuseProtected(to); noteMoved(from, to);
     return original.call(this, from, to, ...rest);
   };
 }

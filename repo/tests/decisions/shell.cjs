@@ -17,11 +17,22 @@ const HOLD = {
   check: 'merge hold', file: 'repo/scripts/toolkit-merge-hold.cjs', settings: ['Bash'], also: SETTINGS.slice(1),
   open() { const support = require(SUPPORT); context ??= support.context({ after() {} }); return (text, names) => support.held(context, text.replaceAll('X', commandOf(support, this)), names.map(name => support.READERS[SETTINGS.indexOf(name)])); },
 };
+// The same checks where the act may run: an approval is on record in the chat (`approval`, '' for none), or the issue may be closed.
+const approving = new Map(); // one repository for each approval
+const APPROVED = { ...HOLD, open() { const support = require(SUPPORT); const { approval } = this; if (!approving.has(approval)) approving.set(approval, support.approving({ after() {} }, approval)); return (text, names) => support.held(approving.get(approval), text.replaceAll('X', commandOf(support, this)), names.map(name => support.READERS[SETTINGS.indexOf(name)])); } };
+const ALLOWED = { ...CLOSING, open() { const support = require(SUPPORT); return (text, names) => { const said = support.closes(text.replaceAll('X', commandOf(support, this)), support.GUARDS[1]); return names.map(name => said[SETTINGS.indexOf(name)]).join(''); }; } };
+// Main's is asked in each shell tool too: for a merge that runs unless the line moves, as each tool reads a move in its own way.
+const EACH = { ...APPROVED, settings: SETTINGS, also: [] };
 // [the kind, the command that stands for X, how many texts, the checks: first the one whose kind it is]. The first six commands are
-// those of the checks' own tests. The rest are asked the cases alone: the same done by another route, and what a check refuses in a way of its own.
+// those of the checks' own tests. The next six name no repository. The rest are asked the cases alone: the same done by another route, and what a check refuses in a way of its own.
 const KINDS = [
   ['an issue closed', { stop: 'CLOSE' }, 20000, [CLOSING, HOLD]], ['closing words in a pull request', { stop: 'CLOSING_WORDS' }, 10000, [CLOSING, HOLD]], ['an issue closed through the API', { stop: 'CLOSE_API' }, 10000, [CLOSING, HOLD]],
   ['a session started', { stop: 'LAUNCH' }, 5000, [HOLD, CLOSING]], ['a push to main', { stop: 'PUSH' }, 2500, [HOLD, CLOSING]], ['a pull request merged', { stop: 'MERGE' }, 2500, [HOLD, CLOSING]],
+  // A move before one of these decides where it lands. `runs`: what stops the line is the
+  // move alone.
+  ['a merge that is approved', { stop: 'OWN_MERGE', approval: 'merge 5', runs: true }, 500, [EACH, CLOSING]], ['a merge with another pull request approved', { stop: 'OWN_MERGE', approval: 'merge 6' }, 'cases', [APPROVED, CLOSING]],
+  ['a merge with another commit approved', { stop: 'OWN_MERGE', approval: `merge 5 at ${'b'.repeat(40)}` }, 'cases', [APPROVED, CLOSING]], ['a merge with no approval', { stop: 'OWN_MERGE', approval: '' }, 'cases', [APPROVED, CLOSING]],
+  ['an allowed closing', { stop: 'OWN_CLOSE', runs: true }, 500, [ALLOWED, HOLD]], ['allowed closing words', { stop: 'OWN_WORDS', runs: true }, 'cases', [ALLOWED, HOLD]],
   ['an issue closed through GraphQL', { command: 'gh api graphql -f query=mutation{closeIssue}' }, 'cases', [CLOSING, HOLD]],
   ['an issue closed by its state through GraphQL', { command: 'gh api graphql -f query=mutation{updateIssue{state:CLOSED}}' }, 'cases', [CLOSING, HOLD]],
   ['a pull request opened with closing words', { command: 'gh pr create -R o/r -t a -b Closes:#1' }, 'cases', [CLOSING, HOLD]],
@@ -39,7 +50,7 @@ const KINDS = [
 
 module.exports = {
   name: 'shell commands',
-  cases: { 'repo/tests/toolkit-shell-spellings.test.cjs': ['PLACES'], 'repo/tests/toolkit-shell-oddtext.test.cjs': ['PLACES', 'IN_BRACES', 'EVERYDAY'] },
+  cases: { 'repo/tests/toolkit-shell-spellings.test.cjs': ['PLACES'], 'repo/tests/toolkit-shell-oddtext.test.cjs': ['PLACES', 'IN_BRACES', 'EVERYDAY'], 'repo/tests/toolkit-shell-moves.test.cjs': ['MOVES', 'STAYS'] },
   // What asks the checks, put beside main's scripts so that main is asked the same questions. A change of one of these files is a
   // changed question, so only what is needed stands here.
   asks: [], // what this table loads is found by itself: name only what its text does not show, such as a data file that is read
@@ -56,7 +67,7 @@ module.exports = {
   },
   readers: KINDS.flatMap(([kind, asked, texts, checks]) => checks.map(({ check, ...how }) => ({ name: `${check}, ${kind}`, kind, texts, ...asked, ...how }))),
   unasked: [
-    "a text that main's merge hold alone stops, in another shell tool than Claude's Bash",
+    "a text that main's merge hold alone stops, in another shell tool than Claude's Bash, but for a merge that is approved",
     "a command that reaches Toolkit's own folder, as what is stopped there depends on where the folder lies on the computer that is asked",
     'a pull request edited or opened through GraphQL: read as the close through GraphQL is, by one list of names',
     'a pull request opened through the API with closing words: read as the closing words sent through the API are',
