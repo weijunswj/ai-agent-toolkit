@@ -231,16 +231,16 @@ function mayAsk(line, kind) {
 
 // Whether words given as the owner's (or as why something of theirs is closed) are a blank Toolkit printed for them, such as
 // "<the owner's words>": all of the text is blanks, one that asks for words or an answer is still in it, or it is that
-// blank's text without its brackets. The failure this prevents: a printed command run as it stood saved Toolkit's own
-// number as the owner's, with the blank as what they said (PR 2402 review, December 2026).
+// blank's text without its brackets, once or more with no other word. The failure this prevents: a printed command run as
+// it stood saved Toolkit's own number as the owner's, with the blank as what they said (PR 2402 review, December 2026).
 const BLANKS = /<[^<>]*>/g;
 const ASKS_FOR_WORDS = /\b(?:words?|answers?|reply|said)\b/i;
-const BLANK_TEXT = /^(?:(?:the owner's|their|your)(?: own)? (?:words|answer|reply)(?:,? in their words)?(?: about \w+)?|(?:the )?(?:words|answer)|what (?:they|the owner) said)$/i;
+const BLANK_TEXT = /\b(?:(?:the owner's|their|your)(?: own)? (?:words|answer|reply)(?:,? in their words)?(?: about (?:th\w+ )?\w+)?|(?:the )?(?:words|answer)|what (?:they|the owner) said(?: about th\w+(?: \w+)?)?(?:,? in their(?: w\w*)?)?|in their words)\b/gi;
 function isBlank(words) {
-  const text = String(words ?? '').normalize('NFKC').replace(/[\u2018\u2019\u0060]/g, '\'').replace(/\s+/g, ' ').trim();
+  const text = String(words ?? '').normalize('NFKC').replace(/[\u2018\u2019\u02bc\u0060]/g, '\'').replace(/\s+/g, ' ').trim();
   const blanks = text.match(BLANKS) || [];
   if (blanks.length && !/[\p{L}\p{N}]/u.test(text.replace(BLANKS, ' '))) return true;
-  return blanks.some(blank => ASKS_FOR_WORDS.test(blank)) || BLANK_TEXT.test(text.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ''));
+  return blanks.some(blank => ASKS_FOR_WORDS.test(blank)) || (/[\p{L}\p{N}]/u.test(text) && !/[\p{L}\p{N}]/u.test(text.replace(BLANK_TEXT, ' ')));
 }
 
 const orders = text => ORDERS.test(text);

@@ -35,10 +35,11 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const state = require('./programme-state.cjs');
+const { storedFile } = require('./programme-reads.cjs');
 const { isArchiveComment } = require('./decision-tags.cjs');
 const { INDEX_COMMENT_MARKER } = require('./decision-trace-audit.cjs');
 const { FACTS } = require('./closing-comments.cjs');
-const { LANES_UNSAID, OWNER_CODES, takeoverAsks, takeoverCommands, formatAsks } = require('./programme-takeover-asks.cjs');
+const { ACCOUNT_UNREAD, LANES_UNSAID, OWNER_CODES, takeoverAsks, takeoverCommands, formatAsks } = require('./programme-takeover-asks.cjs');
 const takeoverWork = require('./programme-takeover-work.cjs');
 const takeoverSteps = require('./programme-takeover-steps.cjs');
 const { readersReady } = require('./programme-readers.cjs');
@@ -146,7 +147,9 @@ function takeoverInput(args) {
   const surface = recordText('--surface', args.surface);
   if (surface.includes(';')) throw usage('--surface may not hold a semicolon: the record separates its parts with them.');
   const ownerStop = args['owner-stop'] === undefined ? null : ownerWords('--owner-stop', recordText('--owner-stop', args['owner-stop'])).replace(/"/g, '\'');
-  return { session: args.session, surface, next: recordText('--next', args.next).replace(/(?<![.;])[.;]+$/, ''), ownerStop, lanes: lanesGiven(args), chat: chatCopy(args['session-copy']), copy: args['session-copy'] ?? null, prefix: args.prefix ?? null };
+  const ownerAccount = args['owner-account'] === undefined ? null : ownerWords('--owner-account', recordText('--owner-account', args['owner-account'])).replace(/"/g, '\'');
+  if (ownerAccount && !ownerStop) throw usage('--owner-account goes with --owner-stop: the owner says that the old controller stopped, and that this account may take over. Nothing was read or written.');
+  return { session: args.session, surface, next: recordText('--next', args.next).replace(/(?<![.;])[.;]+$/, ''), ownerStop, ownerAccount, lanes: lanesGiven(args), chat: chatCopy(args['session-copy']), copy: args['session-copy'] ?? null, prefix: args.prefix ?? null };
 }
 
 // The owner's answer about lanes: { count, said }, or null when the line names none. The number never goes without their
@@ -267,6 +270,19 @@ function readOnce(get, path) {
     return { status: 0, json: null };
   }
 }
+// A gh call that ran out of time, as a takeover says it. The shared transport keeps its own words: a hook tells a time-out by them.
+const lateWords = text => text.replace(/gh could not run: .*?ETIMEDOUT/g, 'gh ran out of time before an answer came (a busy computer or a slow network)');
+// A read that failed, where the words name no next step. One refused for what it asks (401, 404, a 403 that says why) fails again; a 403 may be GitHub's limit.
+const FAILED_READ = /^(?:Reading|Listing) .* failed \(|could not be read \(|gh returned no HTTP status|gh ran out of time/;
+function saidPlainly(run) {
+  try { return run(); } catch (error) {
+    const said = lateWords(String(error.message));
+    const again = FAILED_READ.test(said) && !/\bagain\b|\bChoose a\b/.test(said) && !/(?:failed|be read) \((?:HTTP )?(?:40[14]\)|403\): (?!.*rate limit))/i.test(said);
+    error.message = again ? `${said.replace(/\.$/, '')}. Run the same command again.` : said;
+    throw error;
+  }
+}
+const NO_BRANCH = 'not read (no default branch was read)';
 const unread = status => (status === 200 ? 'an incomplete answer' : status ? `HTTP ${status}` : 'no answer');
 const fileText = answer => (answer.status === 200 && answer.json?.encoding === 'base64' ? Buffer.from(String(answer.json.content), 'base64').toString('utf8') : null);
 
@@ -276,6 +292,7 @@ const fileText = answer => (answer.status === 200 && answer.json?.encoding === '
 function sweepOf(get, repository, branch, main) {
   const workflows = require('../../../repo/scripts/toolkit-cloud-workflows.cjs');
   if (same(repository, workflows.TOOLKIT_REPOSITORY)) return { state: 'own', text: 'runs this repository\'s own commit' };
+  if (!branch) return { state: 'unread', text: NO_BRANCH, unread: 'the sweep' };
   const { id, file, source: template } = workflows.DEFAULT_CLOUD_WORKFLOWS.find(row => row.id === 'programme-sweep');
   const answer = readOnce(get, `repos/${repository}/contents/${file}?ref=${encodeURIComponent(branch)}`);
   const text = fileText(answer);
@@ -337,7 +354,7 @@ function versionsOf({ get, main, chat = null, repository = null, branch = 'main'
 // toolkit-controller-settings.cjs localFile), read without writing: { state, text, store } where
 // `store` is the copy an older Toolkit kept in the evidence store ({ text, sha }), read only while this
 // computer has no file. `local` is { repositoryId, registryOptions }, or null where this run names no
-// folder for them (a test that brings its own GitHub). A fact the controller acts on, never a hold. The
+// folder for them (a test that brings its own GitHub). `unused` names a copy there that is of no use, and why. A fact the controller acts on, never a hold. The
 // text names no device or folder. It holds the owner's lane number, so the done line leaves it out.
 function settingsOf(get, binding, local) {
   const settings = require('../../../repo/scripts/toolkit-controller-settings.cjs');
@@ -368,23 +385,29 @@ function settingsOf(get, binding, local) {
   // None on this computer yet: the takeover makes it, from the store's copy where an older Toolkit kept one.
   const store = binding.store || {};
   let copy = null;
+  let useless = null;
   if (store.kind === 'github' && store.repository) {
     let stored;
     // A read that failed says nothing of a copy: a file made from the default now would be kept from then on (#2366 row 152).
-    try { stored = state.storedFile(() => get(`repos/${store.repository}/contents/${settings.storePath(binding.repository)}?ref=${encodeURIComponent(store.branch || 'main')}`), 'the controller settings in the evidence store'); } catch (error) {
+    try { stored = storedFile(() => get(`repos/${store.repository}/contents/${settings.storePath(binding.repository)}?ref=${encodeURIComponent(store.branch || 'main')}`), 'the controller settings in the evidence store'); } catch (error) {
       if (!error.code) throw error;
-      const why = error.message.replace(/\.$/, '');
+      const why = lateWords(error.message).replace(/\.$/, '');
       return { state: 'copy-unread', text: `there are none on this computer yet, and whether the evidence store holds the owner's own could not be read, so none are made here. ${why}${why.endsWith(' again') ? '' : '; run the same command again'}`, store: null };
     }
-    if (stored.text !== null) {
+    if (stored.text) {
       try {
         const value = settings.readSettings(Buffer.from(stored.text, 'utf8'), profiles);
         if (same(value.repository, binding.repository)) copy = { text: stored.text, sha: stored.sha, value };
-      } catch (error) { if (error.code !== 'SETTINGS_INVALID') throw error; }
-    }
+        else useless = `it is for ${value.repository}, not this repository`;
+      } catch (error) {
+        if (error.code !== 'SETTINGS_INVALID') throw error;
+        useless = error.message.replace(/^The controller settings file/, 'it').replace(/\.$/, '');
+      }
+    } else if (stored.status === 200) useless = stored.text === null ? 'it is over 1 MB, so GitHub gave no text of it' : 'it is empty';
   }
+  const unused = useless && `the evidence store holds a copy of them at ${settings.storePath(binding.repository)} that was not used: ${useless}; it was left as it is`;
   return { state: 'none', text: copy ? `none on this computer yet; the takeover moves the evidence store's copy here (${describe(copy.value)})`
-    : `none on this computer yet; the takeover makes them from Toolkit's default (${describe(null)})`, store: copy };
+    : `none on this computer yet; the takeover makes them from Toolkit's default (${describe(null)})${unused ? `; ${unused}` : ''}`, store: copy, ...(unused ? { unused } : {}) };
 }
 
 // The app this takeover runs in, which the stack profile follows (INT-TK421-1513): the one the settings
@@ -407,11 +430,12 @@ function settleSettings(fact, { local, binding, transport, environment = process
   }
   const said = settings.stated({ settings: made.settings, app: appOf(local) });
   const describe = said.text;
-  const then = said.ask ? `; ${said.ask}` : '';
+  const unused = fact.unused ? { unused: fact.unused } : {};
+  const then = `${fact.unused ? `; ${fact.unused}` : ''}${said.ask ? `; ${said.ask}` : ''}`;
   const lanes = settings.lanesFrom(made.settings);
   // A file that appeared since the dry run (made is null) is used as it is; the store copy stays.
-  if (made.made === null) return { lanes, state: 'set', text: `${describe} (this computer, already there${fact.store ? `; the evidence store's copy at ${settings.storePath(binding.repository)} was left in place` : ''})${then}`, store: null };
-  if (made.made !== 'store') return { lanes, state: 'set', text: `${describe} (this computer, made from Toolkit's default)${then}`, store: null };
+  if (made.made === null) return { lanes, state: 'set', text: `${describe} (this computer, already there${fact.store ? `; the evidence store's copy at ${settings.storePath(binding.repository)} was left in place` : ''})${then}`, store: null, ...unused };
+  if (made.made !== 'store') return { lanes, state: 'set', text: `${describe} (this computer, made from Toolkit's default)${then}`, store: null, ...unused };
   // The store copy goes only now that this computer's file holds its values, so it is never the sole copy.
   const store = binding.store;
   const where = `repos/${store.repository}/contents/${settings.storePath(binding.repository).split('/').map(encodeURIComponent).join('/')}`;
@@ -420,7 +444,7 @@ function settleSettings(fact, { local, binding, transport, environment = process
     const answer = transport.request('DELETE', where, { message: 'controller settings: moved to the controller\'s computer', sha: fact.store.sha, branch: store.branch || 'main' });
     removed = answer.status === 200 && transport.request('GET', `${where}?ref=${encodeURIComponent(store.branch || 'main')}`).status === 404;
   } catch (error) { if (!error.code) throw error; }
-  return { lanes, state: 'set', text: `${describe} (this computer, moved from the evidence store${removed ? ', whose copy was removed' : `; remove its copy at ${settings.storePath(binding.repository)} with toolkit-store.cjs`})${then}`, store: null };
+  return { lanes, state: 'set', text: `${describe} (this computer, moved from the evidence store${removed ? ', whose copy was removed' : `; nothing shows that its copy at ${settings.storePath(binding.repository)} is gone: if it is still there, remove it with toolkit-store.cjs`})${then}`, store: null };
 }
 
 // The owner's lane number, saved with their words on this computer before anything is claimed: the settings fact with it, or
@@ -434,7 +458,8 @@ function saveLanes(fact, { local, binding, transport, environment, lanes }) {
   catch (error) { if (!error.code) throw error; refuse(error.message); }
   const now = settingsOf(where => transport.request('GET', where), binding, local);
   // How the file got here stays said, a store copy left behind included.
-  return { ...now, text: now.text.replace('(this computer)', () => /\(this computer[^()]*\)/.exec(made.text)?.[0] ?? '(this computer)') };
+  const text = now.text.replace('(this computer)', () => /\(this computer[^()]*\)/.exec(made.text)?.[0] ?? '(this computer)');
+  return { ...now, text: made.unused ? `${text}; ${made.unused}` : text, ...(made.unused ? { unused: made.unused } : {}) };
 }
 
 // The settings fact once a live lanes value outside 1 to 9 is rewritten (ControllerSettings.fixDrift), with the
@@ -495,7 +520,7 @@ class TakeoverRun {
     const rows = [];
     for (let page = 1; page <= pages; page += 1) {
       const response = this.get(`${path}${path.includes('?') ? '&' : '?'}per_page=${PAGE}&page=${page}`);
-      if (response.status !== 200 || !Array.isArray(response.json)) throw new ProgrammeError('GH_FAILED', `Reading ${path.split('?')[0]} failed (HTTP ${response.status}).`, { status: response.status });
+      if (response.status !== 200 || !Array.isArray(response.json)) throw new ProgrammeError('GH_FAILED', `Reading ${path.split('?')[0]} failed (${unread(response.status)}). Run the same command again.`, { status: response.status });
       rows.push(...response.json);
       if (page < ALL_PAGES && lastPage(response)) return { rows, floor: null };
       if (enough(rows)) break;
@@ -510,14 +535,15 @@ class TakeoverRun {
     try { return { name, read: true, ...reader() }; }
     catch (error) {
       if (!error.code) throw error;
-      return { name, read: false, newest: null, floor: null, reason: error.details?.status ? `HTTP ${error.details.status}` : error.code };
+      return { name, read: false, newest: null, floor: null, reason: error.details?.timed_out ? 'it ran out of time' : error.details?.status ? unread(error.details.status) : error.code };
     }
   }
 
   stateCommits() {
     let newest = null;
     let floor = null;
-    let author = null;
+    let holder;
+    const accounts = [];
     let head = null;
     for (const place of this.store.historyPlaces()) {
       const path = file => `repos/${place.repository}/commits?sha=${encodeURIComponent(place.branch)}&path=${encodeURIComponent(file)}`;
@@ -540,10 +566,12 @@ class TakeoverRun {
         const entry = { key: row.sha, at: row.commit.committer.date, what: `state commit ${short(row.sha)}`, url: `https://github.com/${place.repository}/commit/${row.sha}` };
         if (!newest || ms(entry.at) > ms(newest.at)) newest = entry;
       } else if (at && (!floor || ms(at) > ms(floor))) floor = at;
-      // Only the holder writes state documents, so this is the old controller's account.
-      author = author || rows.find(entry => own(entry) && STATE_COMMIT.test(firstLine(entry.commit?.message)) && entry.author?.login)?.author.login || null;
+      const states = rows.filter(entry => own(entry) && STATE_COMMIT.test(firstLine(entry.commit?.message)));
+      // Only the holder writes state documents, so the last one's account is the last holder's, and so is the newest one named since its record: facts() tells that by the time.
+      if (holder === undefined && states.length) holder = states[0].author?.login || null;
+      accounts.push(...states.map(entry => ({ login: entry.author?.login, at: entry.commit.committer?.date })));
     }
-    return { newest, floor, author, head };
+    return { newest, floor, holder: holder ?? null, accounts, head };
   }
 
   // The repository's comments, newest first. The same read shows the numbers in use.
@@ -594,9 +622,12 @@ class TakeoverRun {
 
   // Whether the stop stands at `at` (GitHub's time of the record, or now before there is one).
   stopHold(stop, at) {
+    if (stop.nameless && !this.input.ownerAccount) {
+      return new ProgrammeError(ACCOUNT_UNREAD, `Nothing says which account the old controller writes as: ${stop.nameless}. Its comments and merges are read only for the account this runs as, ${stop.login}, so nothing shows that it stopped. Nothing was claimed. ${stop.failed ? 'Run the same command again first: a read that failed often works then. If it stays so, ' : 'A second run finds no more: '}ask the owner whether it stopped and ${stop.login} may take over, and pass their own words with --owner-stop and --owner-account.`);
+    }
     if (this.input.ownerStop) return null;
     if (stop.unread.length) {
-      return new ProgrammeError('STOP_UNREADABLE', `The old controller's last write could not be read from: ${stop.unread.join(', ')}. That is no proof that it stopped. Run takeover again, or pass the owner's own words that it stopped with --owner-stop.`);
+      return new ProgrammeError('STOP_UNREADABLE', `The old controller's last write could not be read from: ${stop.unread.join(', ')}. That is no proof that it stopped. Run takeover again first; if it stays so, pass the owner's own words that it stopped with --owner-stop.`);
     }
     if (stop.since && !(at - ms(stop.since) >= QUIET_MS)) {
       const what = stop.last && stop.last.at === stop.since ? `the old controller's last own write is ${stop.last.what} at ${stop.last.at} (${stop.last.url})` : `its writes could be read back only to ${stop.since}`;
@@ -628,19 +659,24 @@ class TakeoverRun {
   commentUrl(row) { return row.html_url || `https://github.com/${this.repository}/issues/${this.parent}#issuecomment-${row.id}`; }
 
   // The old holder's own takeover record: who posted it, and its name, only when that record already
-  // names it in public.
+  // names it in public. `why` says why it names no account, `unread` that it was not read, `failed` that a second read may be.
   heldRecord(parentDoc) {
     const taken = Array.isArray(parentDoc.private?.takeovers) ? parentDoc.private.takeovers.at(-1) : null;
     const holder = parentDoc.fence.holder_session;
-    if (!taken?.comment_id || !holder) return { name: null, author: null };
+    if (!taken?.comment_id || !holder) return { name: null, author: null, why: 'it left no takeover record' };
     const comment = this.get(`repos/${this.repository}/issues/comments/${taken.comment_id}`);
-    if (comment.status !== 200) return { name: null, author: null };
+    const record = `its takeover record (comment ${taken.comment_id})`;
+    if (comment.status !== 200 || !comment.json?.id) {
+      const why = `${record} was not read (${comment.status === 404 ? 'it is gone' : unread(comment.status)})`;
+      return { name: null, author: null, why, unread: why, failed: comment.status !== 404 };
+    }
     const named = new RegExp(`(?<![A-Za-z0-9._-])${escapeRegExp(holder)}(?![A-Za-z0-9_-])`).test(String(comment.json?.body || ''));
-    return { name: named && !privateText(holder) ? holder : null, author: comment.json?.user?.login || null };
+    return { name: named && !privateText(holder) ? holder : null, author: comment.json.user?.login || null, at: comment.json.created_at, why: `${record} names no account` };
   }
 
   // The latest cloud sweep run on the default branch: a fact to report, never a hold.
   sweep(branch) {
+    if (!branch) return { status: NO_BRANCH };
     try {
       const response = this.get(`repos/${this.repository}/actions/workflows/toolkit-programme-sweep.yml/runs?branch=${encodeURIComponent(branch)}&per_page=1`);
       if (response.status === 404) return { status: 'no cloud sweep here' };
@@ -671,17 +707,19 @@ class TakeoverRun {
     const login = user.status === 200 ? String(user.json?.login || '') : '';
     const repo = this.get(`repos/${this.repository}`);
     const access = repo.json?.permissions || {};
-    const permission = access.admin ? 'admin' : access.maintain ? 'maintain' : access.push ? 'push' : 'read';
-    const branch = repo.json?.default_branch || 'main';
+    // An answer that leaves out the default branch is not a whole one: no other branch is taken in its place.
+    const branch = (repo.status === 200 && typeof repo.json?.default_branch === 'string' && repo.json.default_branch.trim()) || null;
+    const known = branch !== null && ['admin', 'maintain', 'push'].some(right => typeof access[right] === 'boolean');
+    const permission = !known ? 'not read' : access.admin ? 'admin' : access.maintain ? 'maintain' : access.push ? 'push' : 'read';
     const get = path => this.get(path);
     const toolkit = readToolkit(get);
-    const facts = { login, permission, branch, holds, stop: null, oldName: null, fence: null, attention: null, appointment: false, toolkit, sweep: this.sweep(branch), settings: settingsOf(get, this.binding, this.settingsHome),
+    const facts = { login, permission, branch, holds, stop: null, oldName: null, oldUnread: null, fence: null, attention: null, appointment: false, toolkit, sweep: this.sweep(branch), settings: settingsOf(get, this.binding, this.settingsHome),
       versions: versionsOf({ get, main: toolkit.main, chat: this.input.chat, repository: this.repository, branch, git: this.git }) };
     if (this.writer.prefix !== this.prefix) hold('ROLE_REFUSED', `A lane controller (${this.writer.prefix}) never holds the parent document.`);
-    if (!login || permission === 'read') {
-      hold('ACCOUNT_MISMATCH', login ? `The signed-in account ${login} cannot write to ${this.repository}, so it cannot take over as controller. Sign in with the repository's own account.` : 'The signed-in GitHub account could not be read.');
-    }
-    if (!facts.toolkit.main || !facts.toolkit.controller_blob) hold('TOOLKIT_UNREADABLE', `Toolkit main or its CONTROLLER.md could not be read (${facts.toolkit.reason}), so the record cannot name what this controller is bound to.`);
+    if (!login) hold('ACCOUNT_MISMATCH', `The signed-in GitHub account could not be read (${unread(user.status)}). Run the same command again; if it stays so, look at gh auth status.`);
+    else if (permission === 'read') hold('ACCOUNT_MISMATCH', `The signed-in account ${login} cannot write to ${this.repository}, so it cannot take over as controller. Sign in with the repository's own account.`);
+    if (!known) hold('RIGHTS_UNREAD', `Whether the signed-in account can write to ${this.repository} was not read (${unread(repo.status)}). That says nothing of its rights: run the same command again.`);
+    if (!facts.toolkit.main || !facts.toolkit.controller_blob) hold('TOOLKIT_UNREADABLE', `Toolkit main or its CONTROLLER.md could not be read (${facts.toolkit.reason}), so the record cannot name what this controller is bound to. Run the same command again.`);
     const { doc } = this.store.read('parent', this.parent);
     if (!doc) {
       hold('STATE_MISSING', `No parent state for #${this.parent} yet: run toolkit governance in the repository to finish setup.`);
@@ -692,6 +730,7 @@ class TakeoverRun {
     facts.fence = { ...doc.fence };
     // A parent nobody holds, or only setup holds, is appointed without a stop proof.
     facts.appointment = !doc.fence.holder_session || doc.fence.holder_session === state.SETUP_HOLDER;
+    if (!facts.appointment) facts.oldUnread = 'its takeover record was not looked up';
     const retired = Array.isArray(doc.private?.retired_holders) ? doc.private.retired_holders : [];
     if (state.isHolder(doc, this.writer)) {
       const taken = Array.isArray(doc.private?.takeovers) ? doc.private.takeovers.at(-1) : null;
@@ -702,17 +741,24 @@ class TakeoverRun {
     if (holds.length) return facts;
     if (facts.appointment) { holds.push(...this.laneHold(facts.settings)); return facts; }
     const held = this.heldRecord(doc);
-    facts.oldName = held.name;
+    Object.assign(facts, { oldName: held.name, oldUnread: held.unread || null });
     facts.stop = this.readStop(facts);
-    const other = [held.author, facts.stop.sources[0].author].find(account => account && !same(account, login));
+    const [commits] = facts.stop.sources;
+    // The newest account that wrote since the record counts; without a time on both sides, or in the same second, it holds and names nobody.
+    const since = (commits.accounts || []).find(({ login: name, at }) => name && !(ms(at) < ms(held.at)));
+    const other = [held.author, commits.holder || since?.login].find(account => account && !same(account, login));
     if (other) {
-      hold('ACCOUNT_MISMATCH', `The controller that holds #${this.parent} writes as ${other}, and this command runs as ${login}. Its comments and merges are read only for the account it runs as, so nothing would show that controller stopped. Sign in as ${other}.`);
+      hold('ACCOUNT_MISMATCH', `The controller that holds #${this.parent} writes as ${other}, and this command runs as ${login}. Its comments and merges are read only for the account it runs as, so nothing would show that controller stopped. Sign in as ${other}.${held.at || commits.holder ? '' : ` But ${held.why}, so ${other} may be of the controller before it${held.failed ? ': run the same command again first' : ''}.`}`);
       return facts;
     }
+    if (!held.author && !commits.holder && !(ms(since?.at) > ms(held.at))) Object.assign(facts.stop, { login, failed: held.failed || !commits.read, nameless: `${held.why}, and ${commits.read ? 'the state commits read do not name it' : `the state commits were not read (${commits.reason})`}` });
     const refused = this.stopHold(facts.stop, this.clock());
     holds.push(...(refused ? [refused] : []), ...this.laneHold(facts.settings));
     return facts;
   }
+
+  // What the record says of a last holder whose account nothing named: that, and the owner's words.
+  accountWords({ stop }) { return stop?.nameless ? `its account was not read, and the owner said "${this.input.ownerAccount}"; ` : ''; }
 
   // The stop proof as the record says it.
   oldWriter(facts) {
@@ -720,8 +766,8 @@ class TakeoverRun {
     const { last, since, unread } = facts.stop;
     const name = facts.oldName ? `old writer ${facts.oldName}` : 'old writer';
     const seen = last && last.at === since ? `its last own write is ${last.what} at ${last.at}` : since ? `no own write of it since ${since}` : 'no own write of it found';
-    const said = this.input.ownerStop ? `the owner said "${this.input.ownerStop}"; ` : '';
-    return `${name} stopped: ${said}${seen}${this.input.ownerStop ? '' : `, ${QUIET_MS / 60000} minutes or more before this record`}${unread.length ? `; not read: ${unread.map(entry => entry.replace(/ \(.*$/, '')).join(', ')}` : ''}`;
+    const said = this.input.ownerStop ? `the owner said "${this.input.ownerStop}"; ${this.accountWords(facts)}` : '';
+    return `${name} stopped: ${said}${seen}${this.input.ownerStop ? '' : `, ${QUIET_MS / 60000} minutes or more before this record`}${facts.oldUnread ? `; ${facts.oldUnread}` : ''}${unread.length ? `; not read: ${unread.map(entry => entry.replace(/ \(.*$/, '')).join(', ')}` : ''}`;
   }
 
   // ---- the record ---------------------------------------------------------------------------
@@ -809,7 +855,7 @@ class TakeoverRun {
       return record && !record.unused && record.controller === this.writer.session && record.from === facts.fence.epoch && record.to === record.from + 1;
     });
     const fresh = row => facts.appointment || (this.input.ownerStop
-      ? firstLine(row.body).includes(`the owner said "${this.input.ownerStop}"`) && !(facts.stop.last && ms(facts.stop.last.at) >= ms(row.created_at))
+      ? firstLine(row.body).includes(`the owner said "${this.input.ownerStop}"; ${this.accountWords(facts)}`) && !(facts.stop.last && ms(facts.stop.last.at) >= ms(row.created_at))
       : this.stopHold(facts.stop, ms(row.created_at)) === null);
     // One with other text in it can never be verified, so it is an older record from here on.
     const found = mine.find(row => String(row.body).trim() === firstLine(row.body).trim() && fresh(row)) || null;
@@ -1044,7 +1090,7 @@ class TakeoverRun {
       governance: { state: 'ENABLED' }, account: { login: facts.login || null, permission: facts.permission },
       toolkit: { main: facts.toolkit.main, controller_blob: facts.toolkit.controller_blob }, versions: facts.versions, sweep: facts.sweep, settings: facts.settings ? { state: facts.settings.state, text: facts.settings.text } : null, attention: facts.attention,
       notes: new (require('../../../repo/scripts/toolkit-controller-notes-file.cjs').ControllerNotes)(this.binding.store).line(this.transport, ms(this.now())),
-      parent: { issue: this.parent, epoch: fence?.epoch ?? null, held: Boolean(fence?.holder_session), holder_prefix: fence?.holder_prefix ?? null, holder: facts.oldName,
+      parent: { issue: this.parent, epoch: fence?.epoch ?? null, held: Boolean(fence?.holder_session), holder_prefix: fence?.holder_prefix ?? null, holder: facts.oldName, holder_unread: facts.oldUnread,
         next_epoch: fence ? fence.epoch + 1 : null },
       stop: !fence || facts.appointment ? null : { proven: Boolean(stop) && !this.stopHold(stop, this.clock()), by: this.input.ownerStop ? 'owner' : 'quiet',
         last_write: stop?.last || null, quiet_at: stop?.since ? iso(ms(stop.since) + QUIET_MS) : null, sources: stop?.sources.map(({ name, read, reason }) => ({ name, read, ...(reason ? { reason } : {}) })) || [] },
@@ -1061,7 +1107,7 @@ class TakeoverRun {
     result.owed = takeoverWork.owedLines(result.work, { controller: this.writer.session, commands, seen: readersReady(this.binding), table: result.table?.controller || [] });
     result.steps = { ...takeoverSteps.takeoverOf(doc), lines: takeoverSteps.openLines(doc, commands) };
     const empty = this.emptySteps(result, doc).filter(id => result.steps.open.includes(id));
-    result.steps.ready_made = empty.length ? commands.write(`takeover-steps --done ${empty.join(',')} --reason "the takeover read it as empty"`) : null;
+    result.steps.ready_made = empty.length ? commands.write(`takeover-steps --done ${empty.join(',')}`) : null;
   }
 
   // The steps this run has just read as empty, in order: never one it could not read, and never one the controller reads
@@ -1089,7 +1135,7 @@ class TakeoverRun {
       catch (error) {
         if (!error.code) throw error;
         result.ready = false;
-        result.holds.push({ code: error.code, detail: error.message });
+        result.holds.push({ code: error.code, detail: lateWords(error.message) });
       }
       if (result.record && !facts.appointment) {
         const unused = this.comments.find(row => { const record = this.onParent(row) && parseRecord(row.body, this.prefix); return record && !record.unused && record.controller === this.writer.session && record.from === facts.fence.epoch; });
@@ -1131,7 +1177,7 @@ class TakeoverRun {
     result.record = { record_id: record.record_id, line: record.line, comment_id: record.id, url: record.url, created_at: record.created_at, author: record.login, resumed: record.resumed, ...(record.renumbered_from ? { renumbered_from: record.renumbered_from } : {}) };
     result.claim = { commit: sent.landed.commit, acting: { prefix: this.writer.prefix, session: this.writer.session } };
     facts.settings = settleSettings(facts.settings, { local: this.settingsHome, binding: this.binding, transport: this.transport, environment: this.here.environment || process.env });
-    result.settings = { state: facts.settings.state, text: facts.settings.text };
+    result.settings = { state: facts.settings.state, text: facts.settings.text, ...(facts.settings.unused ? { unused: facts.settings.unused } : {}) };
     // Read after the claim, so a gate the old controller assigned in its last minutes is listed too.
     this.owe(result, back, facts, { claimed: true });
     result.steps.left = takeoverSteps.leftText(facts.doc);
@@ -1145,7 +1191,8 @@ class TakeoverRun {
   // owner's lane number is not in it; the report's own settings line has every value.
   doneLine(facts, result) {
     const handover = require('./programme-handover.cjs').handoverUrl(this.binding.store, this.parent);
-    return [`Takeover claimed, not done yet: ${this.writer.session} holds #${this.parent} at epoch ${result.parent.epoch} (was ${facts.fence.epoch}${facts.oldName ? `, ${facts.oldName}` : ''})`,
+    const sources = (result.stop?.sources || []).filter(entry => !entry.read).map(entry => entry.name);
+    return [`Takeover claimed, not done yet: ${this.writer.session} holds #${this.parent} at epoch ${result.parent.epoch} (was ${facts.fence.epoch}${facts.oldName ? `, ${facts.oldName}` : ''}${facts.oldUnread ? `; ${facts.oldUnread}` : ''}${sources.length ? `; not read: ${sources.join(', ')}` : ''})`,
       `record ${result.record.record_id} ${result.record.url}`, `Toolkit main ${short(facts.toolkit.main)}, Controller blob ${short(facts.toolkit.controller_blob)}`,
       facts.versions.line, `latest sweep run: ${facts.sweep.status}`, `controller settings: ${['unread', 'unreadable'].includes(facts.settings.state) ? facts.settings.text : 'kept on this computer only'}`,
       takeoverWork.gatesLine(result.work), takeoverWork.slotsLine(result.work, { lanes: false }), takeoverWork.numbersLine(result.work), `open steps: ${result.steps.open.join(', ')}`, `handover file ${handover}`, `next: ${this.input.next}`].join('; ') + '.';
@@ -1158,10 +1205,10 @@ function readToolkit(get) {
   try {
     const head = get(`repos/${TOOLKIT_REPOSITORY}/commits/main`);
     const main = /^[0-9a-f]{40}$/.test(head.json?.sha || '') && head.status === 200 ? head.json.sha : null;
-    if (!main) return { main: null, controller_blob: null, reason: `HTTP ${head.status}` };
+    if (!main) return { main: null, controller_blob: null, reason: unread(head.status) };
     const file = get(`repos/${TOOLKIT_REPOSITORY}/contents/repo/CONTROLLER.md?ref=${main}`);
     const blob = /^[0-9a-f]{40}$/.test(file.json?.sha || '') && file.status === 200 ? file.json.sha : null;
-    return { main, controller_blob: blob, ...(blob ? {} : { reason: `HTTP ${file.status}` }) };
+    return { main, controller_blob: blob, ...(blob ? {} : { reason: unread(file.status) }) };
   } catch (error) {
     if (!error.code) throw error;
     return { main: null, controller_blob: null, reason: error.code };
@@ -1173,7 +1220,7 @@ function readToolkit(get) {
 // The programme a takeover acts on, or, for a dry run where governance or the store keeps it shut, why.
 function openTakeover(args, deps, openContext) {
   const input = takeoverInput(args);
-  try { return { ...openContext(args, deps), input }; }
+  try { return { ...saidPlainly(() => openContext(args, deps)), input }; }
   catch (error) {
     // A session that cannot reach the store (a cloud one, often) claims nothing and says where to go on.
     const unreachable = /is not reachable from this cloud session|it could not be read \((?:401|403|404)\)/.test(error.message);
@@ -1202,7 +1249,7 @@ function takeover(args, context, { attention, git, here, gateRecords, governance
   if (context.closed) return closedReport(context, git, governance);
   const run = new TakeoverRun({ store: context.store, transport: context.transport, binding: context.binding, repository: context.repository, writer: context.writer, input: context.input, now: context.now, git, attention,
     settingsHome: context.settingsHome || null, here, gateRecords, chats: context.chatSigns || null, repoRoot: context.repoRoot || null, governance, tell });
-  return args.apply ? run.apply() : run.dryRun();
+  return saidPlainly(() => (args.apply ? run.apply() : run.dryRun()));
 }
 
 // The open gate chats, free lanes, queue numbers and unchecked rows of a dry run.
@@ -1247,9 +1294,11 @@ function formatTakeover(result) {
   const { parent, stop, record } = result;
   const owed = `${result.notes ? `${result.notes}\n` : ''}${stepText(result.steps)}${result.owed?.length ? `Owed now, in the same order:\n${result.owed.map(line => `- ${line}`).join('\n')}\n` : ''}${result.work ? `${result.work.rows.join('\n')}\n` : ''}${result.steps?.ready_made ? `Read as empty just now, so mark them: ${result.steps.ready_made}\n` : ''}`;
   const table = tableLines(result.table).map(line => `${line}\n`).join('');
-  if (result.done_line) return `${result.done_line}\n${owed}${result.next_action}\n${table}`;
+  // Not in the done line, which may be posted: a copy may name another repository.
+  if (result.done_line) return `${result.done_line}\n${result.settings?.unused ? `Controller settings: ${result.settings.text.includes('made from Toolkit\'s default') ? 'made from Toolkit\'s default; ' : ''}${result.settings.unused}.\n` : ''}${owed}${result.next_action}\n${table}`;
   if (result.owed) return `${result.holds.map(entry => `${entry.code}: ${entry.detail}`).join('\n')}\nNothing was written. Parent #${parent.issue} is at epoch ${parent.epoch}; ${takeoverWork.gatesLine(result.work)}; ${takeoverWork.slotsLine(result.work)}.\n${owed}${table}`;
-  const lines = [`Takeover dry run${result.repository ? ` of ${result.repository.name} (default branch ${result.repository.default_branch})` : ''}: ${result.ready ? 'ready' : 'not ready'}. Nothing was written.`,
+  const missed = (stop?.sources || []).filter(entry => !entry.read).map(entry => `${entry.name} (${entry.reason})`);
+  const lines = [`Takeover dry run${result.repository ? ` of ${result.repository.name} (default branch ${result.repository.default_branch ?? 'not read'})` : ''}: ${result.ready ? 'ready' : 'not ready'}. Nothing was written.`,
     `Governance: ${result.governance.state}`, ...tableLines(result.table),
     ...(result.account ? [`Account: ${result.account.login || 'not read'} (${result.account.permission})`] : []),
     `Toolkit main ${result.toolkit.main || 'not read'}; CONTROLLER.md blob ${result.toolkit.controller_blob || 'not read'}`,
@@ -1257,12 +1306,12 @@ function formatTakeover(result) {
     ...(result.notes ? [result.notes] : []),
     ...(result.settings ? [`Controller settings: ${result.settings.text}`] : []),
     ...(result.sweep ? [`Latest sweep run: ${result.sweep.status}${result.sweep.url ? ` (${result.sweep.url})` : ''}`] : []),
-    ...(parent?.epoch === null || !parent ? [] : [`Parent #${parent.issue}: epoch ${parent.epoch}, ${parent.held ? `held by ${parent.holder || `a ${parent.holder_prefix} controller no earlier record names`}` : 'held by nobody'}; a takeover makes it epoch ${parent.next_epoch}`]),
+    ...(parent?.epoch === null || !parent ? [] : [`Parent #${parent.issue}: epoch ${parent.epoch}, ${parent.held ? `held by ${parent.holder || `a ${parent.holder_prefix} controller${parent.holder_unread ? `; ${parent.holder_unread}` : ' no earlier record names'}`}` : 'held by nobody'}; a takeover makes it epoch ${parent.next_epoch}`]),
     ...(stop?.last_write ? [`Old controller's last own write: ${stop.last_write.what} at ${stop.last_write.at} (${stop.last_write.url})`] : []),
-    ...(stop ? [`Stop: ${stop.proven ? `proven (${stop.by === 'owner' ? 'the owner\'s words' : 'quiet for 10 minutes'})` : `not proven yet${stop.quiet_at ? `; quiet for 10 minutes at ${stop.quiet_at}` : ''}`}`] : []),
+    ...(stop ? [`Stop: ${stop.proven ? `proven (${stop.by === 'owner' ? 'the owner\'s words' : 'quiet for 10 minutes'})` : `not proven yet${stop.quiet_at ? `; quiet for 10 minutes at ${stop.quiet_at}` : ''}`}${missed.length ? `; not read: ${missed.join(', ')}` : ''}`] : []),
     ...workLines(result.work),
     ...result.holds.map(entry => `Hold ${entry.code}: ${entry.detail}`),
-    ...formatAsks(result.asks),
+    ...formatAsks(result.asks, Boolean(result.work?.unread.gates)),
     ...(record ? ['', `Record (${record.carrier}${record.unused ? `; an unused one is already there: ${record.unused.url}` : ''}):`, record.line] : [])];
   return `${lines.join('\n')}\n`;
 }

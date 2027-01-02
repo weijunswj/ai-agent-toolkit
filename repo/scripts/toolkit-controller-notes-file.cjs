@@ -26,7 +26,7 @@ const MERGE_YES = [
 ];
 const saysMergeYes = text => MERGE_YES.some(([what, leave]) => what.test(text) && leave.test(text));
 const NOT_CARRIED = '(no merge approval carries over: ask again)';
-const SAID_ALREADY = 'does not carry over: ask again at each merge';
+const SAID_ALREADY = 'does not carry over: ask again at each merge that needs the owner\'s OK';
 
 const age = ms => `${attention().ageText(Math.max(0, ms))} ago`;
 

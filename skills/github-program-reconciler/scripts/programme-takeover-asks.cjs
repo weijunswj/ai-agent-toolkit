@@ -13,7 +13,8 @@ const path = require('node:path');
 const quotedPath = at => { try { return require('../../../repo/scripts/toolkit-printed-path.cjs').quotedPath(at); } catch { return `"${at}"`; } };
 
 // The holds the owner's word can lift. With any other hold a takeover cannot go on, so nothing is asked.
-const STOP_CODES = new Set(['OLD_WRITER_ACTIVE', 'STOP_UNREADABLE']);
+const ACCOUNT_UNREAD = 'ACCOUNT_UNREAD';
+const STOP_CODES = new Set(['OLD_WRITER_ACTIVE', 'STOP_UNREADABLE', ACCOUNT_UNREAD]);
 const LANES_UNSAID = 'LANES_UNSAID';
 const OWNER_CODES = new Set([...STOP_CODES, LANES_UNSAID]);
 
@@ -38,15 +39,22 @@ function takeoverCommands({ input, repoRoot }) {
 // words already given kept. `count` is the lane number an option stands for, or its placeholder.
 function applyLine({ holds, input, commands, count = '<number>' }) {
   const stopped = input.ownerStop ? argument(input.ownerStop) : holds.some(code => STOP_CODES.has(code)) ? '"<the owner\'s answer, in their words>"' : null;
+  const account = input.ownerAccount ? argument(input.ownerAccount) : holds.includes(ACCOUNT_UNREAD) ? '"<what they said about this account, in their words>"' : null;
   const lanes = input.lanes ? { count: input.lanes.count, said: argument(input.lanes.said) } : holds.includes(LANES_UNSAID) ? { count, said: '"<their words about lanes>"' } : null;
-  return commands.write(`takeover --surface ${argument(input.surface)} --next ${argument(input.next)}${input.copy ? ` --session-copy ${folder(input.copy)}` : ''}${stopped ? ` --owner-stop ${stopped}` : ''}${lanes ? ` --live-lanes ${lanes.count} --lanes-said ${lanes.said}` : ''} --apply`);
+  return commands.write(`takeover --surface ${argument(input.surface)} --next ${argument(input.next)}${input.copy ? ` --session-copy ${folder(input.copy)}` : ''}${stopped ? ` --owner-stop ${stopped}` : ''}${account ? ` --owner-account ${account}` : ''}${lanes ? ` --live-lanes ${lanes.count} --lanes-said ${lanes.said}` : ''} --apply`);
 }
 
 function stopAsk({ holds, stop, oldName, quietAt, input, commands }) {
   if (!holds.some(code => STOP_CODES.has(code))) return null;
   const apply = applyLine({ holds, input, commands });
   const known = [oldName, stop?.last ? `last write ${stop.last.at}` : null].filter(Boolean);
-  return { id: 'old-controller-stopped', question: `Has the old controller${known.length ? ` (${known.join(', ')})` : ''} stopped?`,
+  // Waiting does not help here: a second read may, where one failed, and only the owner knows an account nothing names.
+  if (holds.includes(ACCOUNT_UNREAD)) {
+    return { id: 'old-controller-stopped', again: Boolean(stop.failed), question: `Nothing says which account the old controller${known.length ? ` (${known.join(', ')})` : ''} writes as. Has it stopped, and may ${stop.login} take over?`,
+      options: [{ label: 'Yes, it has stopped, and this account takes over', then: `run ${apply}` },
+        { label: 'No, or not sure: change nothing', then: `only their own words${stop.failed ? ', or a run that reads the account,' : ''} lift this hold` }] };
+  }
+  return { id: 'old-controller-stopped', again: holds.includes('STOP_UNREADABLE'), question: `Has the old controller${known.length ? ` (${known.join(', ')})` : ''} stopped?`,
     options: [{ label: 'Yes, it has stopped: take over now', then: `run ${apply}` },
       { label: `No, or not sure: wait${quietAt ? ` until ${quietAt}` : ''}`, then: `run this dry run again ${quietAt ? `at ${quietAt}` : 'later'}; it is ready once the old controller has been quiet for 10 minutes` }] };
 }
@@ -83,10 +91,11 @@ function takeoverAsks({ holds, stop, oldName, quietAt, input, parent, gates, arc
   return [stopAsk({ holds, stop, oldName, quietAt, input, commands }), lanesAsk({ holds, input, commands }), gatesAsk({ gates, input, commands }), archiveAsk({ archiveAllowed, parent })].filter(Boolean);
 }
 
-function formatAsks(asks) {
+function formatAsks(asks, unread = false) {
   if (!asks.length) return [];
-  return ['', `Ask the owner now, ${asks.length === 1 ? 'one card' : `${asks.length} questions together`}, before any wait:`,
+  // The same order as the hold above it: a failed read is made again before anyone is asked about what it would show.
+  return ['', `${unread || asks.some(ask => ask.again) ? 'Run this dry run again first, as a read failed. If it stays so, ask the owner' : 'Ask the owner now'}, ${asks.length === 1 ? 'one card' : `${asks.length} questions together`}, before any wait:`,
     ...asks.flatMap((ask, index) => [`${index + 1}. ${ask.question}`, ...ask.options.map((option, at) => `   ${'ABC'[at]}. ${option.label} -> ${option.then}`)])];
 }
 
-module.exports = Object.freeze({ LANES_UNSAID, OWNER_CODES, formatAsks, takeoverAsks, takeoverCommands });
+module.exports = Object.freeze({ ACCOUNT_UNREAD, LANES_UNSAID, OWNER_CODES, formatAsks, takeoverAsks, takeoverCommands });

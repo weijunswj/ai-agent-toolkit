@@ -32,6 +32,8 @@ test('the pre-flight refuses anything that is not the private, writable bound st
     ['no write access', () => { w.github.permissions.push = false; }, () => { w.github.permissions.push = true; }, /cannot write to the evidence store/],
     ['a bound branch that is not the default', () => { w.github.default_branch = 'trunk'; }, () => { w.github.default_branch = 'main'; }, /not the store's default branch/],
     ['another repository on GitHub', () => { w.github.full_name = 'Owner/Other'; }, () => { w.github.full_name = 'Owner/Store'; }, /names a different repository/],
+    // Each part an answer that was cut off may lack: a failed read, never a fact about the store.
+    ...['full_name', 'private', 'permissions', 'default_branch'].map(part => { const kept = w.github[part]; return [`an answer without ${part}`, () => { delete w.github[part]; }, () => { w.github[part] = kept; }, /^the store could not be checked on GitHub as private and writable: the answer came back incomplete\.$/]; }),
   ];
   for (const [label, set, unset, said] of cases) {
     set();

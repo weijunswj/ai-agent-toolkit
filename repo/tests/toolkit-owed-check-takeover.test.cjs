@@ -67,7 +67,7 @@ test('red-first: the chat that took over is stopped with one entry for all open 
 test('the entry names the command that lists the steps and the two that mark them, and no wait puts it off', t => {
   const fx = chat(t).claims().keeps().net([]);
   const { reason } = fx.raw().output;
-  assert.match(reason, /List them with node "[^"]+programme\.cjs" takeover-steps, settle each in that order, and mark them with node "[^"]+programme\.cjs" takeover-steps --done <ids> --controller --session <your writer name>, or .*--skip <ids> --reason "<why>"/);
+  assert.match(reason, /List them with node "[^"]+programme\.cjs" takeover-steps, settle each in that order, and mark them with node "[^"]+programme\.cjs" takeover-steps --done <ids> --controller --session <your writer name>, or .*--skip <id> --reason "<why>"/);
   assert.doesNotMatch(reason.split('\n').find(line => line.startsWith('- takeover claimed')), /\(ref /, 'it has no wait ref');
 });
 
