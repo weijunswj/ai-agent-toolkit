@@ -145,11 +145,11 @@ class LaneLimit {
     return { board, cycles, waits: waits.filter(({ moves }) => moves !== 'line'), claims: facts => this.#claims(parentDoc, board.docs, count, facts), note: unread ? marksUnread(unread) : null };
   }
 
-  // The lanes of `docs` as the turn end's file keeps them (programme-attention-cache.cjs lanes): the `cycles` that hold one and the members that
-  // share their train's, and every open pull request a task knows (`prs`), so it can count this computer's landing notes beside them.
+  // The lanes of `docs` as the turn end's file keeps them (programme-attention-cache.cjs lanes): the `cycles` that hold one and those whose landing
+  // would add none (`shares`), and every open pull request a task knows (`prs`), so it can count this computer's landing notes beside them.
   static kept(parentDoc, docs, facts) {
-    const held = [...state.liveCycles(parentDoc, docs, facts), ...state.waitingCycles(parentDoc, docs, facts).filter(({ shares: aboard }) => aboard)];
-    return { cycles: held.map(({ issue, pr, assignment, shares: aboard }) => ({ issue, pr, assignment, ...(aboard ? { shares: true } : {}) })), prs: [...new Set([...docs.values()].flatMap(doc => (doc ? [...state.jobsOf(doc).open] : [])))].sort((a, b) => a - b) };
+    const held = [...state.liveCycles(parentDoc, docs, facts), ...state.waitingCycles(parentDoc, docs, facts).filter(({ pr }) => state.landingHolds(parentDoc, docs, facts, [pr]))];
+    return { cycles: held.map(({ issue, pr, assignment, moves }) => ({ issue, pr, assignment, ...(moves ? {} : { shares: true }) })), prs: [...new Set([...docs.values()].flatMap(doc => (doc ? [...state.jobsOf(doc).open] : [])))].sort((a, b) => a - b) };
   }
 
   // The open pull requests and their G2 verdicts read live, as the sweep's board reads them.
