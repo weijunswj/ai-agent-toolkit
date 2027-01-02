@@ -15,6 +15,7 @@
 const { IssueClosureGuard, ownerTestResult, ownerTestSettled, uatSettles } = require('./issue-closure.cjs');
 const { unlessUnread } = require('./writer-standing.cjs');
 const { PullReads } = require('./programme-job-heads.cjs');
+const { ghFailure } = require('./programme-reads.cjs');
 
 const NOT_KNOWN = null;
 // The sign-off cell's words for a task that `of` answers for: `undefined` where it owes no test.
@@ -64,7 +65,7 @@ class OwedTests {
   static now({ state, reader, parent, docs }) {
     const uatState = state.uatLineReader();
     if (!uatState) return null;
-    const pulls = new PullReads({ transport: reader.transport, repository: reader.repository, failure: state.ghFailure });
+    const pulls = new PullReads({ transport: reader.transport, repository: reader.repository, failure: ghFailure });
     const prBody = pr => { const page = pulls.page(pr.number); return page && (page.body || ''); };
     const tests = new OwedTests({ uatState, prBody, takenBack: OwedTests.takenBackBy(reader.transport, reader.repository), comments: issue => reader.comments(issue), links: issues => reader.issuePullRequestLinks(issues, () => {}),
       extra: ask => { try { return ask(); } catch (error) { if (!error.code) throw error; return null; } } });

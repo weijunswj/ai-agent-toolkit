@@ -70,9 +70,7 @@ const ROWS = [
   ['taken out: the one of two that has a tab', { [CASES]: forms([...FORMS, 'ls;\tX']) }, { ...changed, [CASES]: forms() }, 3, /FORMS, 1 taken out/],
   ['taken out: a blank behind the word that ends a document is gone', { [CASES]: forms([...FORMS, 'cat <<E\nE \nX']) }, { ...changed, [CASES]: forms([...FORMS, 'cat <<E\nE\nX']) }, 3, /FORMS, 1 taken out/],
   ['taken out: the blank behind the last word is gone', { [CASES]: forms([...FORMS, 'X \\ ']) }, { ...changed, [CASES]: forms([...FORMS, 'X \\']) }, 3, /FORMS, 1 taken out/],
-  ['still there: a gap of two blanks is one of four now', { [CASES]: forms([...FORMS, 'more  X']) }, { ...changed, [CASES]: forms([...FORMS, 'more    X']) }, 0, /lack cases of main's: 0\./],
-  ['still there: two tabs are one now', { [CASES]: forms([...FORMS, 'cat <<-E\n\t\tE\nX']) }, { ...changed, [CASES]: forms([...FORMS, 'cat <<-E\n\tE\nX']) }, 0, /lack cases of main's: 0\./],
-  ['still there: a gap behind quotes', { [CASES]: forms([...FORMS, "say 'a b'  X"]) }, { ...changed, [CASES]: forms([...FORMS, "say 'a b' X"]) }, 0, /lack cases of main's: 0\./],
+  ['still there: the same characters in another list, between quotes of the other kind', { [CASES]: forms([...FORMS, "say 'a  b'  X"]) }, { ...changed, [CASES]: `${forms()}const MORE = [['r', "say 'a  b'  X"]];\n`, [TABLE]: table({ texts: 'cases', cases: { [CASES]: ['FORMS', 'MORE'] } }) }, 0, /lack cases of main's: 0\./],
 ];
 const ask = (name, before, now, code, said) => test(name, async () => {
   const run = await compare({ before: { [TABLE]: table({ texts: 'cases' }), ...before }, now: { [READER]: before[READER] ?? reader(), ...now } });
@@ -104,11 +102,17 @@ const BREAKS = [
   ['named: a second one beside it is not', { ...behind, [TABLE]: asking({ asks: [ASK] }) }, { ...changed, [HELP]: blindAt('./more.cjs'), [MORE]: word() }, 2, say('repo/tests/support/help\\.cjs', 'require\\(at\\)')],
   ['named: what it loads is not named, and a failed load is passed over', { ...main, [TABLE]: asking({ asks: [ASK] }), [ASK]: "const at = ['./support/help.cjs'].join(''); let word = 'S'; try { word = require(at); } catch { /* none */ } module.exports = word;\n", [HELP]: word() }, { ...changed, [HELP]: word('S ') }, 3, differs(HELP)],
   ['declared: what it starts is not', { ...main, [SCOPE]: JSON.stringify({ dynamic_requires: [{ file: ASK, loads: [] }] }) }, { [ASK]: starts("[__dirname, 'support/help.cjs'].join('/')"), [HELP]: "process.stdout.write('S');\n" }, 2, say('repo/tests/ask\\.cjs', 'spawnSync')],
-  // Two cases that differ in the length of a gap are the same.
-  ['the same case: a blank behind an escape, which makes two words of one', ...taken('more a\\  b X', 'more a\\ b X')],
-  ["the same case: PowerShell's escape", ...taken('more a`  b X', 'more a` b X')],
-  ['the same case: a quote that is not closed', ...taken("more 'a  b X", "more 'a b X")],
-  ['the same case: a tab behind a blank is two blanks now', ...taken('cat <<-E\n \tE\nX', 'cat <<-E\n  E\nX')],
+  // Two cases that differ in the length of a gap alone are two.
+  ['a gap: between plain words', ...taken('more  X', 'more    X')],
+  ['a gap: behind quotes', ...taken("say 'a b'  X", "say 'a b' X")],
+  ['a gap: two tabs are one now', ...taken('cat <<-E\n\t\tE\nX', 'cat <<-E\n\tE\nX')],
+  ['a gap: in the words of a document', ...taken('cat <<E\na  b\nE\nX', 'cat <<E\na b\nE\nX')],
+  ['a gap: behind a remark with an apostrophe', ...taken("ls # it's\nsay 'a  b' X", "ls # it's\nsay 'a b' X")],
+  ['a gap: where a value is cut', ...taken('more ${A#a  b} X', 'more ${A#a b} X')],
+  ['a gap: a blank behind an escape, which makes two words of one', ...taken('more a\\  b X', 'more a\\ b X')],
+  ["a gap: PowerShell's escape", ...taken('more a`  b X', 'more a` b X')],
+  ['a gap: a quote that is not closed', ...taken("more 'a  b X", "more 'a b X")],
+  ['a gap: a tab behind a blank is two blanks now', ...taken('cat <<-E\n \tE\nX', 'cat <<-E\n  E\nX')],
 ];
 for (const [name, before, now, code, said] of BREAKS) ask(name, before, now, code, said);
 
