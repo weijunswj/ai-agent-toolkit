@@ -43,7 +43,9 @@ const readsInput = word => /^(?:-.*|\+[A-Za-z]+)$/.test(word) || inputFile(word)
 // What names it to bash, after which every word is an argument of the script: -s, or the file of an input.
 const saysInput = word => /^-[A-Za-z]*s[A-Za-z]*$/.test(word) || inputFile(word);
 const POSIX_NAME = /^(?:r?bash|sh|zsh|d?ash|ksh|fish)$/; const POWERSHELL = /^(?:pwsh|powershell)$/;
-const CMD_OPTION = /^(?:\/{1,2}[a-z](?::[^\s/]*)?)+$/i;
+// How readsStdin (below) tells an option's value and cmd's options. It stands apart from shellParts on purpose: where one of the two misreads a word, the
+// other still holds the line, so a wrong word costs a check too many and frees no text.
+const ASKED = { posix: /^(?:[-+][A-Za-z]*[oO]|--rcfile|--init-file)$/, other: /^-(?:ep|ex(?:ec|ecutionpolicy)?|w(?:indowstyle)?|(?:in|out)putformat|version)$/i, cmd: /^(?:\/{1,2}[a-z](?::[^\s/]*)?)+$/i, script: /^(?:\/{1,2}[a-z](?::[^\s/]*)?)*\/{1,2}[ckr]/i };
 // What stands where among the words of a shell, for every reader of them: its kind, the option whose value is its script, that script (the word behind
 // the option, or behind a POSIX shell's further options), what is glued to the option, and the first word that is no option, no option's value and no
 // redirection: its script's file, or a - for its input. -1 stands for none. cmd runs a command and reads no input only with /c, /k or /r, glued
@@ -126,10 +128,14 @@ function readsStdin([given = '', ...rest]) {
   if (!SHELLS.test(shell) && !shell.startsWith('-')) return false;
   const name = lastPart(shell).replace(/\.exe$/, '');
   if (ONLY_POWERSHELL.test(name)) return [words.slice(1), expressionWords(words)].some(said => said.every(readsInput));
-  const all = shell.startsWith('-') ? ['pwsh', ...words] : words; const { kind, option, script, glued, file } = shellParts(all);
-  if (kind === 'cmd') return option < 0 || (!glued && all.slice(script).every(word => readsInput(word) || CMD_OPTION.test(word)));
-  const end = all.findIndex((word, at) => at === file || HEREDOC.test(word)); // a document is told by what asks: it may be the input, or stand beside it
-  return end < 0 || (kind === 'posix' ? all.slice(1, end + 1).some(saysInput) : all.slice(end).every(readsInput));
+  if (name === 'cmd' && !words.slice(1).some(word => ASKED.script.test(word))) return true;
+  const posix = POSIX_NAME.test(name);
+  for (let at = shell.startsWith('-') ? 0 : 1; at < words.length; at += 1) {
+    if (posix && saysInput(words[at])) return true;
+    if ((posix ? ASKED.posix : ASKED.other).test(words[at])) at += 1;
+    else if (!readsInput(words[at]) && !(name === 'cmd' && ASKED.cmd.test(words[at]))) return false;
+  }
+  return true;
 }
 const MOST_TEXT = 4; const LEAST_TEXT = 1024 * 1024; // each text a shell may be given is read as a script, so a limit keeps that in time
 const TEXT_LIMIT = 'Toolkit ran out of time for this command, so it was refused: it holds more text that a shell in it may be given than can be read in one go. Save the text to a file in a call of its own, or split the command.';
@@ -173,7 +179,7 @@ const WHOLE = /(?<=^|[;&|\n'])[ \t]*"\$@"(?=[ \t]*(?:$|[;&|\n']))|\bset --(?: "\
 const VALUE = /^["'`]?(?:\$[\w{("'@*#]|`)|__subst__/; const SETTING = /^[A-Za-z_]\w*\+?=/;
 const SSH_VALUES = [...'BbcDEeFIiJLlmOopQRSWw'].map(letter => `-${letter}`); const RUNS_INPUT = /^(?:parallel|at|batch|crontab|script|chroot|unshare|nsenter|newgrp)$/; // ssh's options whose value is the next word; what runs its input or starts a shell
 const isPlain = (word, at, words) => (!REDIRECTION.test(word) || (/\s/.test(word) && !/^\d*<</.test(word))) && !TAKES_FILE.test(words[at - 1]); const plainWords = words => words.filter(isPlain); // a quoted text that starts with a sign stays; next, whether a pipe, a group or a loop gives input to what may run it (a pattern behind =~ holds none)
-const feeds = text => /[<>]\(|\bdone\s{0,9}\d*</.test(text) || [...text.replace(/=~\s*\S+/g, '').matchAll(/(?<!\|)\|(?!\|)&?\s*([^\s;|&]*)/g)].some(([, word]) => /^(?:for|select|case)$/.test(word) || !(word === 'tee' || onlyText(programOf(word)))) || text.replace(/=~\s*\S+|'[^']*'|"[^"]*"/g, '').split(/[;\n]/).some(part => /^[^|]*(?:\|\|[^|]*)*\|(?!\|)[^]*(?:\(|(?<!\$)\{)/.test(part));
+const feeds = text => /[<>]\(|\bdone\s{0,9}\d*</.test(text) || [...text.replace(/=~\s*\S+/g, '').matchAll(/(?<!\|)\|(?!\|)&?\s*([^\s;|&]*)/g)].some(([, word]) => /^(?:for|select|case|start)$/.test(word) || !(word === 'tee' || onlyText(programOf(word)))) || text.replace(/=~\s*\S+|'[^']*'|"[^"]*"/g, '').split(/[;\n]/).some(part => /^[^|]*(?:\|\|[^|]*)*\|(?!\|)[^]*(?:\(|(?<!\$)\{)/.test(part));
 // Whether a program of a command that starts another one (env, nohup) stands before its own.
 const isWrapped = (said, words) => said.slice(0, said.length - words.length).some(word => Object.hasOwn(RUNNERS, programOf(word)));
 const RUNS_FIRST = /^[^]*?(?:[;&|({\n]|\b(?:do|then|else|if|while|until))\s{0,9}(?=\$)/; // what stands before a value that a script runs
@@ -243,7 +249,7 @@ class HandedTexts {
   #scriptUnseen(words, live, { group, psLike, powershell, behind }) {
     const shell = programOf(words[0]);
     if (ONLY_POWERSHELL.test(shell) && this.#inBash && psLike === false) return false;
-    const given = plainWords(words).slice(1).filter(word => !HEREDOC.test(word));
+    const given = plainWords(words).slice(1).filter(word => !HEREDOC.test(word)); if (this.#isBroughtTo(words) && readsStdin([words[0], ...given])) return true;
     if (behind && !POSIX_NAME.test(shell) && this.#isBroughtTo(words) && given.some(word => SHELLS.test(word) || /\||\$input\b/i.test(word))) return true;
     if (shell === 'eval' || ONLY_POWERSHELL.test(shell)) {
       const own = expressionWords(words); const lead = words.length - own.length; const plain = expressionWords([shell, ...given]).length;
