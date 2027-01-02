@@ -46,8 +46,8 @@ const PLACES = {
     'two pages read before that still show it running': [0, all(opened(140), reads(A, 140), reads(C, 140), merges(140), reads(B, 140)), '0/1/starts', '0/1/starts'],
     'its checks were not read by the page that still shows it open': [0, all(opened(140), unread(A, 140), merges(140), reads(B, 140)), '0/1/starts', '0/1/starts'],
     'a builder at work on the next one, which the page that says it landed lists': [1, all(opened(140), reads(A, 140), merges(140), works(B), opened(142, [B]), reads(B, 140, 142)), '1/2/waits', '1/2/waits'],
-    'a step of its landing was let through, which is over too': [0, all(opened(140), reads(A, 140), w => assert.equal(S.step(w, 140), 'goes on'), merges(140), reads(B, 140))],
-    'the same, and a step of another one': [1, all(opened(140), reads(A, 140), S.update(150), w => assert.equal(S.step(w, 140), 'goes on'), w => assert.equal(S.step(w, 150), 'goes on'), merges(140), reads(B, 140))],
+    'a step of its landing was let through, which is over too': [0, all(opened(140), reads(A, 140), w => assert.equal(S.step(w, 140), 'goes on'), merges(140), reads(B, 140)), '0/1/starts', '0/1/starts'],
+    'the same, and a step of another one': [1, all(opened(140), reads(A, 140), S.update(150), w => assert.equal(S.step(w, 140), 'goes on'), w => assert.equal(S.step(w, 150), 'goes on'), merges(140), reads(B, 140)), '0/1/waits', '1/2/waits'],
     'its landing was under way by the page read before': [0, all(lands, merges(140), reads(A, 140)), '0/1/starts', '0/1/starts'],
   },
   'a page that knows a newer head was read later, and the other says nothing of it any more': {
@@ -84,7 +84,7 @@ const PLACES = {
   'its landing is under way where any page says so': {
     'another page, read since, shows it done': [1, all(lands, reads(A, 140))],
     'another page, read before, shows it done too, and a second landing runs beside it': [2, all(built(B, 140), w => w.passed(B, 140), reads(A, 140), S.pushed(B, 140, { checks: 'GREEN' }), reads(B, 140), built(A, 141, { tracks: 141, others: [140] }), w => w.passed(A, 141), S.pushed(A, 141, { checks: 'GREEN' }), reads(A, 141, 140))],
-    'another page knows a newer head, at which its checks are done': [1, all(lands, pushed(140, 3), reads(A, 140))],
+    'another page knows a newer head, at which its checks are done': [1, all(lands, reads(A, 140), pushed(140, 3), reads(A, 140))],
     'another page, read since, says that it was closed': [late(0, 1), all(lands, shut(140), readsShut(A, 140))],
   },
   'a builder of whose own one is open on any page has made no other': {
@@ -102,6 +102,8 @@ const PLACES = {
     'it runs, and no record names it': [1, all(works(B), opened(140), shut(140), readsShut(B, 140), again(140), reads(A, 140)), '2/2/waits', '2/2/waits'],
     'it was opened before that builder began': [2, all(opened(140), works(B), shut(140), readsShut(B, 140), again(140), reads(A, 140))],
     'the other task\'s builder returned on it': [2, all(works(B), built(A, 140), stops(A), shut(140), readsShut(B, 140), again(140), runs(140), reads(A, 140))],
+    'the other task\'s review returned on it, and no record says who built it': [2, all(works(A), opened(140), reads(A, 140), reads(B, 140), w => go(w, B, 'G2', 'g2-140'), w => w.back(B, 'g2-140', head(140)), stops(B))],
+    'the builder before it returned on it, and GitHub gave no time that it was opened': [2, all(built(B, 140), w => w.passed(B, 140), w => w.reopened(B, 'G1', 'g1-next'), w => w.launched(B, 'g1-next'), runs(140), reads(B, 140))],
     'its page does not have it at all': [2, all(works(B), opened(140), reads(A, 140))],
   },
   'a landing that the record says is under way counts, though no record names that pull request': {
