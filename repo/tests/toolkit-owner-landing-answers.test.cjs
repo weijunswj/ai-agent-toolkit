@@ -74,7 +74,7 @@ const BREAKS = {
   ],
   // The last two are quiet as they were before (row 518): a second act in a bracket of its own, and a way back behind "so".
   'the pieces of a sentence (backsIn, JOINTS)': [
-    [line('CI is green; to undo it, revert that merge.'), false], [line('CI is green, and revert it or commit it.'), true], [line('CI is green \u2014 undo it, merge main \u2014 your go is next.'), true], [line('CI is green: undo it (and merge PR 10).'), false], [line('CI is green, so undo it + release PR 10.'), false],
+    [line('CI is green; to undo it, revert that merge.'), false], [line('CI is green, and revert it or commit it.'), true], ['**Merged PR 9 (#4) as 0123abc4:**\n- It can be undone; release PR 10.', true], [line('CI is green \u2014 undo it, merge main \u2014 your go is next.'), true], [line('CI is green: undo it (and merge PR 10).'), false], [line('CI is green, so undo it + release PR 10.'), false],
   ],
   'a told way back makes a notice (TOLD, hasBack)': [
     [on('Tell me to revert it.'), false], [line('Tell me to revert it and merge PR 10.'), true], [line('Sign the form.\n- Tell me to revert it.'), true], [line('To undo it, tell me to revert PR 9 & release PR 10.'), true], ['PR 9 is open: pay the bill.\n- Tell me to revert it.', true],

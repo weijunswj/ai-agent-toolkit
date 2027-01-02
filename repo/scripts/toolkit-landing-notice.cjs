@@ -53,7 +53,7 @@ function withoutBack(sentence) {
 const backsIn = sentence => [sentence, ...sentence.split(JOINTS)].filter(piece => isBack(piece, ANY_BACK));
 const hasBack = sentence => TOLD.test(sentence) || backsIn(sentence).length > 0;
 // Whether a way back holds a second act: the line is named, whatever the general reader makes of it, for that one is looser.
-const actsToo = line => sentencesOf(plainOf(line)).some(sentence => !isBack(sentence) && backsIn(sentence).some(piece => !isBack(piece)));
+const actsToo = line => sentencesOf(plainOf(line)).some(sentence => backsIn(sentence).some(piece => !isBack(piece)));
 
 // ---- what is harmless ----
 
