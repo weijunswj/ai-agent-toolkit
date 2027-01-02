@@ -8,6 +8,7 @@ const BOT_ACCOUNT = /(?:\[bot\]$|^app\/)/i;
 const isBot = pr => BOT_ACCOUNT.test(String(pr?.author || ''));
 // Read from the body's opening only: release notes a bot quotes may carry the line further down (PR 2225 G2 L3).
 // The open pull request list joins the title and the body into `body`, so a first line that is the title is skipped.
+// It is read as written, not as the page shows it: only a bot's own fixed text counts.
 const opening = pr => {
   const lines = String(pr?.body || '').split('\n');
   return pr?.title && lines[0].trim() === pr.title ? lines.slice(1).join('\n') : lines.join('\n');

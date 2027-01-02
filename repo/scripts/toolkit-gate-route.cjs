@@ -949,6 +949,7 @@ function routeProblem(verdict, body, tier, registry, { scripted = false, wording
   const stamps = [['G2', stampStatus(verdict.route, 'reviewer', registry, wording ? { effort: WORDING_EFFORT } : {})], ['G1', g1]];
   for (const [gate, stamp] of stamps) {
     if (stamp.status === 'off-pin') return `its ${gate} route stamp is off the stack-registry pin: ${stamp.stamp}`;
+    if (tier === 'RISKY' && stamp === g1 && lines.length && !require('../../skills/github-program-reconciler/scripts/github-page.cjs').shownLines(body).some(({ seen, line }) => seen && stampLines(line).length)) return 'its page does not show its G1 route stamp as text: write the Route: line on a line of its own, outside comments, code, quotes and links';
     if (tier === 'RISKY' && stamp.status !== 'on-pin') return `a RISKY pull request needs a verified or launcher-attested ${gate} route stamp (${stamp.status})`;
   }
   return null;

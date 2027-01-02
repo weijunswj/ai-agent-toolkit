@@ -606,7 +606,7 @@ function stowaways(cwd, { repository, defaultBranch, pulls }, base, holders, { l
 // The pull requests a train pull request's body lists as on board (its member table, carried rows
 // included; never the table of those it ejected), or null when `body` is no train body.
 function listedOn(body) {
-  return typeof body === 'string' ? (closure.mergeTrainMembers(body.split(/^### Ejected[ \t]*$/m)[0]) || null) : null;
+  return closure.mergeTrainMembers(body);
 }
 
 function build(cwd, manifest, options) {

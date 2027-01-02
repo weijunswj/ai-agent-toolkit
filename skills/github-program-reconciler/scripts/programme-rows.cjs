@@ -46,10 +46,12 @@ function parseRowsLine(line, { record = false } = {}) {
   return { task, none: false, items };
 }
 
-// The top-level lines of a text that start `Rows` (each to be read as a claim).
+// The top-level lines of a text that start `Rows` (each to be read as a claim), less one that the page does not show as a line of its own (github-page.cjs shownLines).
 function rowsLines(text) {
   const body = layout.withoutBlocks(String(text ?? '').replace(/\r\n?/g, '\n'));
-  return layout.markdownLines(body).lines.filter(line => line.top).map(line => line.text.replace(/[ \t]+$/, '')).filter(line => /^Rows\b/.test(line));
+  const found = layout.markdownLines(body).lines.flatMap(({ top, text: line }, at) => (top && /^Rows\b/.test(line) ? [[line.replace(/[ \t]+$/, ''), at]] : []));
+  const shown = found.length ? require('./github-page.cjs').shownLines(body) : [];
+  return found.filter(([, at]) => shown[at].seen).map(([line]) => line);
 }
 
 // Whether a person sees a `Rows:` line for `task` in a text whatever its marks (bold, italic, struck, backticks, a link, a
@@ -68,6 +70,7 @@ function drawsRowsLine(text, task) {
 
 // The issue numbers a PR body names with a closing word, Completes or Refs, in order, once each. An
 // `owner/repo#n` reference names task n only when it is `repository` (owner/name, any case).
+// Read as written, not as the page shows it: one more task named only asks for one more rows line.
 function namedTasks(body, { repository = null } = {}) {
   const here = String(repository || '').toLowerCase();
   const numbers = [...String(body ?? '').matchAll(NAMED)].flatMap(match => [...match[1].matchAll(REFERENCE)]

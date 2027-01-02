@@ -282,6 +282,7 @@ function readings(text) {
   const written = String(text ?? '').replace(BREAK, '\n'), seen = withoutComments(written.replace(COMMENT_END, ' -->'));
   return [seen.replace(TAG, ' '), seen.replace(TAG, ''), written.replace(TAG, ' ')];
 }
+// Read as written as well as with its comments out, so not as the page shows it: one more word read here only asks more.
 function askedWords(text) {
   const [spaced, joined, whole] = readings(text);
   const found = new Map();

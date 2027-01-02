@@ -10,6 +10,7 @@ const TARGET = '(?:https://github\\.com/[a-z0-9_.-]+/[a-z0-9_.-]+/(?:issues|pull
 const MARKDOWN = `\\[[^\\]\\r\\n]*\\]\\([ \\t]*(${TARGET})[ \\t]*\\)`;
 const REFERENCE = `(?:${MARKDOWN}|(${TARGET}))`;
 
+// Every text is read as written, not as its page shows it: one more word read here only refuses more.
 function closingReferences(text, repository) {
   if (typeof text !== 'string' || !REPOSITORY.test(repository)) throw new Error('Invalid closing-reference input.');
   if (text.length > 1024 * 1024) throw new Error('Closing-reference text exceeds the read bound.');
@@ -85,6 +86,7 @@ function owedUat(body) {
 
 // The pull requests a PR body reverts with GitHub's own words (`Reverts #n` or `Reverts owner/repo#n`
 // for `repository`), as numbers. `whole`: only those on a line of their own, as GitHub writes it, so `Reverts #n (part)` is none.
+// Read as written, not as the page shows it: a revert read here only asks for proof from the files, or takes a claimed row back.
 function revertsOf(body, repository = '', { whole = false } = {}) {
   const own = String(repository).toLowerCase();
   return [...String(body ?? '').matchAll(whole ? /^Reverts (?:([\w.-]+\/[\w.-]+))?#([1-9][0-9]*)[ \t]*\r?$/gim : /^Reverts (?:([\w.-]+\/[\w.-]+))?#([1-9][0-9]*)\b/gim)]

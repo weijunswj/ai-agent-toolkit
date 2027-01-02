@@ -141,6 +141,7 @@ const { landingOrder, numberOf } = require('../../skills/github-program-reconcil
 const { nextBranch, rebuildLine, rebuildOf } = require('./toolkit-merge-train-steps.cjs');
 const quotedWord = at => { try { return require('./toolkit-printed-path.cjs').quotedWord(at); } catch { return `"${at}"`; } };
 const reviewCap = require('../../skills/github-program-reconciler/scripts/review-cap.cjs');
+const { shownLines } = require('../../skills/github-program-reconciler/scripts/github-page.cjs');
 const { carryReader } = require('../../skills/github-program-reconciler/scripts/programme-owner-steps.cjs');
 const resolutionCheck = require('./toolkit-merge-resolution.cjs');
 const { KeptQuestions, KeptReads, OpenPullsRead } = require('./toolkit-landing-reads.cjs');
@@ -470,19 +471,26 @@ function mainRunning(contexts, required, { committedAt = null, now = Date.now(),
 // their UAT, closing and route lines and the programme-state block straight after it. Nothing reads a
 // `Bump:` line any more, but bodies opened before that still hold one there, so it ends the section until
 // none is open.
-const PACK_END = /^(?:#{1,6} |UAT:|Agent UAT:|Bump:|Route:|Tier:|(?:Refs|Closes|Fixes|Resolves) |<!--)/;
+const PACK_END = /^(?:UAT:|Agent UAT:|Bump:|Route:|Tier:|(?:Refs|Closes|Fixes|Resolves) )/;
+const BLOCK = /^AI-AGENT-TOOLKIT:/;
+// A line that names a row or a file, as one under that heading does.
+const PACK_LINE = /^(?:[-*+] )?[*`]*[\w./-]+[*`]*:/;
 
-// The `Pack changes` lines under that heading, up to the next heading or body line that ends it.
-function packChanges(body) {
-  const lines = String(body || '').split(/\r?\n/);
-  const start = lines.findIndex(line => /^#{2,3} Pack changes\s*$/.test(line));
-  if (start < 0) return [];
-  const out = [];
-  for (const line of lines.slice(start + 1)) {
-    if (PACK_END.test(line.trim())) break;
-    if (line.trim()) out.push(line.trim());
+// What a train takes from a member's description, each line only where its page shows it (github-page.cjs shownLines): its closing and task
+// lines, and the `Pack changes` lines under that heading, up to the next one or a line that ends it. `unseen` are the lines
+// that would count if the page showed them, as { line, text }, less those it takes from another place.
+function memberLines(body) {
+  const links = [], pack = [], hidden = [];
+  let inside = false, over = false;
+  for (const [at, { line, seen, head }] of shownLines(body).entries()) {
+    const names = seen ? head === 'pack changes' : /^#{2,3} Pack changes$/.test(line);
+    if (inside && (seen ? head || PACK_END.test(line) : BLOCK.test(line))) { inside = false; over = true; }
+    else if (inside && seen) pack.push(line);
+    else if (seen && names) inside = !over;
+    if (seen && LINK.test(line)) links.push(line);
+    if (!seen && (LINK.test(line) || names || (inside && PACK_LINE.test(line)))) hidden.push({ line: at + 1, text: line, names });
   }
-  return out;
+  return { links, pack, unseen: hidden.filter(({ text, names }) => (names ? !inside && !over : ![...links, ...pack].includes(text))).map(({ line, text }) => ({ line, text })) };
 }
 
 // Why `pull`, else ready, is not: { skip } where another account's review failed it and nothing answered that (owner-ask.cjs failedByOther), with
@@ -543,8 +551,7 @@ function judge(pull, facts, { required, producers, branch, held, tiers, registry
   if (review.skip) return { skip: review.skip, alone: byFiles === 'LIGHT' && !verdict };
   const route = gateRoute.routeProblem(review.verdict, body, review.tier, registry, review.route);
   if (route) return { skip: route };
-  const links = body.split(/\r?\n/).map(line => line.trim()).filter(line => LINK.test(line));
-  const pack = packChanges(body);
+  const { links, pack } = memberLines(body);
   const rows = rowsOf(body, links, facts.repository || null);
   return { member: { pr: pull.number, head, g2: review.g2, tier: review.tier, uat: `UAT: ${uatState.state} (${uatState.detail})`, links, ...(rows.length ? { rows } : {}), ...(pack.length ? { pack_changes: pack } : {}) } };
 }
@@ -1213,6 +1220,8 @@ function find(cwd, options, maxMembers) {
   const asks = ready.filter(member => member.asks).map(member => `#${member.pr} asks the owner: ${member.asks_for.join('; ')}`);
   const empty = survey.kinds.emptyEntries();
   const notes = empty === null ? ['whether each always-ask entry still covers a file could not be read here: run git fetch origin, then find again'] : empty.map(words => `"${words}" on the always-ask list covers no file on the default branch any more, so only its words still ask: propose the list again with its paths corrected`);
+  for (const { number, body } of survey.pulls.filter(pull => ready.some(member => member.pr === pull.number))) {
+    const { unseen } = memberLines(body); if (unseen.length) answer.next = [...answer.next, `#${number}'s page does not show ${unseen.slice(0, 5).map(({ line, text }) => `line ${line} of its description (${JSON.stringify(text.slice(0, 60))})`).join(', ')}${unseen.length > 5 ? ` and ${unseen.length - 5} more` : ''} as text, so the train takes nothing from there. If it should count, write it on a line of its own, outside comments, code, quotes and links, then run find again`]; }
   const mixed = survey.mixedTrains();
   if (mixed.length) answer.next = [...answer.next, ...mixed];
   return { ...answer, ...(asks.length ? { asks } : {}), ...(notes.length ? { list_notes: notes } : {}) };
@@ -1316,4 +1325,4 @@ function landingStep(plan, options, { survey, repository, ready, skipped }) {
     ...(onto ? { onto } : {}), next };
 }
 
-module.exports = { VERDICT, BoardingFailures, branchTaken, carryReader, GitHubFacts, LandingSurvey, LiveFacts, find, listedFailed, liveChecks, mainRunning, missingChecks, MERGES, openForBoarding, openTrains, packChanges, plainRef, refProblem, readCommitChecks, readMergeState, readOpenPulls, replaceProblem, trainsBeside, reviewFor, stackTip, stackedOn, standingProblem, taskPageText: reviewCap.taskPageText, verdictFor };
+module.exports = { VERDICT, BoardingFailures, branchTaken, carryReader, GitHubFacts, LandingSurvey, LiveFacts, find, listedFailed, liveChecks, mainRunning, missingChecks, MERGES, openForBoarding, openTrains, memberLines, plainRef, refProblem, readCommitChecks, readMergeState, readOpenPulls, replaceProblem, trainsBeside, reviewFor, stackTip, stackedOn, standingProblem, taskPageText: reviewCap.taskPageText, verdictFor };
