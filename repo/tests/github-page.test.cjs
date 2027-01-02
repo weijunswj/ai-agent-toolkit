@@ -273,7 +273,7 @@ test('reading a page takes time in step with its length', () => {
 
 // What a line's reader needs to know of a line that holds no words of its own: a tag's value and a link's title are drawn nowhere.
 test('a line that starts within the title of a link is marked, and so is one that holds part of a tag', () => {
-  const marks = (...lines) => readPage(lines.join('\n')).lines.map(({ title, tagged }) => (title ? 't' : tagged ? 'g' : '-')).join('');
+  const marks = (...lines) => readPage(lines.join('\n')).lines.map(({ aside, tagged }) => (aside ? 't' : tagged ? 'g' : '-')).join('');
   for (const [lines, said] of [
     [['[a](b "c', 'd', 'e") f', 'g'], '-tt-'], [["![a](<b c> 'd", "e')"], '-t'], [['[a](b (c', 'd))'], '-t'], [['[a](b', '"c', 'd")'], '-tt'], [['[a](b_(c) "d \\"', 'e")'], '-t'], [['[a](b "c") [d](e "f', 'g")'], '-t'],
     // No title: a link that ends before, one that never ends, and quotes of the text.
