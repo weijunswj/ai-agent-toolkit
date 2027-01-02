@@ -402,23 +402,38 @@ const CONTAINER = /^(?:blockquote|ul|ol|li|section|div|details|article|main|cent
 // The tags that draw what they hold as struck out or as a block of code, and the ones that draw it as code.
 const STRUCK = /^(?:del|s|strike|pre)$/;
 const CODED = /^(?:code|tt|kbd|samp)$/;
+// Of those, the ones that a browser opens again behind the block they were left open in, and the ones that end with their paragraph, unless a block in it ended that first, and that no end tag in another paragraph, item or block ends.
+const LASTING = /^(?:s|strike|code|tt)$/;
+const PASSING = /^(?:del|kbd|samp)$/;
+const BLOCK_TAG = /^(?:blockquote|ul|ol|li|dl|dt|dd|section|div|details|summary|figure|figcaption|article|main|center|table|pre|hr|h[1-6])$/;
 const ODD = /^(?:blockquote|q|cite|del|s|strike|pre|code|tt|kbd|samp|a|h[1-6]|table|caption|thead|tbody|tfoot|tr|td|th)$/;
 
 // The page's HTML as a browser reads it, fed in page order: text Markdown wrote (its `<` and `>` escaped, so it
 // opens and ends nothing) and raw HTML as written. It keeps what each source line shows.
 class HtmlStream {
   constructor(lines, doubt, names) {
-    Object.assign(this, { lines, doubt, names, struck: undefined, coded: undefined, comment: false, open: [], odds: 0, quotes: 0, items: 0, container: null, from: null, began: 0, work: 0 });
+    Object.assign(this, { lines, doubt, names, struck: undefined, coded: undefined, comment: false, open: [], odds: 0, quotes: 0, items: 0, container: null, from: null, began: 0, work: 0, part: 0, cut: 0, cell: false });
   }
 
-  // The raw tags open where `container` stands: one opened inside a quote or item ends with it.
+  // The start of a paragraph or a heading, or of a `cell` or other `block` that holds no paragraph which a tag in it could end.
+  begins(block, cell = false) { this.part += 1; this.cut = block ? this.part : 0; this.cell = cell; }
+
+  // The raw tags open where `container` stands: one opened inside a quote or item ends with it, if it is not a lasting one.
   within(container) {
     if (container === this.container) return;
     this.container = container;
     if (!this.open.length) return;
     const holds = new Set();
     for (let node = container; node; node = node.parent) holds.add(node);
-    this.#keep(this.open.filter(entry => holds.has(entry.container)));
+    this.#keep(this.open.filter(entry => LASTING.test(entry.word) || holds.has(entry.container)));
+  }
+
+  // The end of a paragraph, or of a table's cell, with which all that was opened in it ends.
+  ends() {
+    let from = this.open.length;
+    while (from && this.open[from - 1].part === this.part) from -= 1;
+    const own = this.open.slice(from), stay = this.cell ? [] : this.cut === this.part ? own : own.filter(entry => !PASSING.test(entry.word));
+    if (stay.length < own.length) this.#keep([...this.open.slice(0, from), ...stay]);
   }
 
   #keep(open) {
@@ -512,12 +527,21 @@ class HtmlStream {
   }
 
   #tag(word, closes, index) {
-    if (!closes) { if (VOID.test(word)) return; const entry = { word, container: this.container, index }; this.open.push(entry); if (STRUCK.test(word)) this.struck ??= entry; if (CODED.test(word)) this.coded ??= entry; if (ODD.test(word)) this.odds += 1; if (word === 'blockquote') this.quotes += 1; if (word === 'li') this.items += 1; return; }
+    if (this.cut !== this.part && (BLOCK_TAG.test(word) || closes && word === 'p')) { this.ends(); this.begins(true); }
+    if (!closes) {
+      if (VOID.test(word)) return;
+      // A browser opens no more than three of a name again behind their paragraph.
+      if (LASTING.test(word)) { this.work += this.open.length; const same = this.open.filter(entry => entry.word === word); if (same.length > 2 && same[0].part === this.part) this.#keep(this.open.filter(entry => entry !== same[0])); }
+      const entry = { word, container: this.container, index, part: this.part }; this.open.push(entry); if (STRUCK.test(word)) this.struck ??= entry; if (CODED.test(word)) this.coded ??= entry; if (ODD.test(word)) this.odds += 1; if (word === 'blockquote') this.quotes += 1; if (word === 'li') this.items += 1;
+      return;
+    }
     const at = this.open.findLastIndex(entry => entry.word === word);
+    const own = this.open[at]?.part === this.part;
+    if (at >= 0 && (this.cell && !own || PASSING.test(word) && (!own && this.cut !== this.part || this.open[at].container !== this.container || this.open.slice(at).some(entry => BLOCK_TAG.test(entry.word))))) return;
     this.work += this.open.length - Math.max(0, at);
     // An end tag inside a quote or item that nothing in it opened may end the quote or item itself.
     if (this.container.parent && (at < 0 || this.open[at].container !== this.container) && CONTAINER.test(word)) this.doubt(index, `a \`</${word}>\` there may end a quote or a list`);
-    if (at >= 0) this.#keep(this.open.slice(0, at));
+    if (at >= 0) this.#keep(this.open.filter((entry, place) => place < at || place > at && LASTING.test(entry.word)));
   }
 }
 
@@ -538,6 +562,8 @@ function tagEnd(text, at) {
 
 const INLINE_TAG = new RegExp(TAG, 'y');
 const AUTOLINK = /<(?:[A-Za-z][A-Za-z0-9.+-]{1,31}:[^\s<>]*|[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)>/y;
+// An address that GitHub makes a link of without any sign around it: a page's behind no square bracket, or a mail address.
+const ADDRESS = /^[^[]*(?:(?<![a-z])https?:\/\/[a-z0-9]|(?<![^\s*_~(])www\.)[a-z0-9.-]*(?![a-z0-9._-])|(?<![a-z0-9._+-])[a-z0-9._+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z0-9-]*[a-z](?![a-z0-9_-]|\.[a-z0-9_-])/i;
 const INSTRUCTION = /<\?|<!\[CDATA\[|<![A-Za-z]/y;
 // A link's destination and title that clearly end before the HTML after them.
 const LINK_END = /^\]\((?:[^()\s<>]*|<[^<>\n]*>)(?:[ \t\n]+(?:"[^"\n]*"|'[^'\n]*'))?[ \t\n]*\)/;
@@ -604,7 +630,7 @@ class AsideMarks {
     for (const [from, to] of this.spans) { change[rowAt(from) + 1] += 1; change[rowAt(to - 1) + 1] -= 1; }
     // GitHub draws a formula only in a paragraph that starts and ends with its sign and holds no code, tag, link or address. In a list with no blank
     // line between its items it draws none: such a line counts for nothing here all the same, as this reader does not tell the two lists apart.
-    const drawn = this.only && /^[*_\s\\]*\$\$[^]*\$\$[*_\s]*$/.test(asDrawn(this.text)) && !/https?:\/\/|www\./i.test(this.text) ? rows.map(([, words]) => asDrawn(words).split('$$').length - 1) : [];
+    const drawn = this.only && /^[*_\s\\]*\$\$[^]*\$\$[*_\s]*$/.test(asDrawn(this.text)) && !ADDRESS.test(this.text) ? rows.map(([, words]) => asDrawn(words).split('$$').length - 1) : [];
     rows.reduce(({ deep, formula }, [index], row) => { deep += change[row]; if (deep > 0 || formula) mark(index); return { deep, formula: formula !== (drawn[row] % 2 === 1) }; }, { deep: 0, formula: false });
   }
 }
@@ -744,14 +770,15 @@ class GitHubPage {
       const first = this.lines[rows[0].index];
       first.starts = true;
       const drawn = !stream.comment;
+      stream.begins(leaf.type === 'html');
       if (leaf.type === 'html') {
         stream.raw(rows.map(row => [row.index, row.text]), true);
       } else if (leaf.type === 'code') for (const row of rows) stream.text(row.index, row.text);
       else if (leaf.type === 'table') for (const row of rows) cellsOf(row.text).slice(0, leaf.cells).forEach((cell, at) => {
         if (at) this.lines[row.index].parts.push('');
-        inline([[row.index, cell.trim()]], stream, doubt);
+        stream.begins(true, true); inline([[row.index, cell.trim()]], stream, doubt); stream.ends();
       });
-      else inline(rows.map(row => [row.index, row.text]), stream, doubt, leaf.type === 'paragraph');
+      else { inline(rows.map(row => [row.index, row.text]), stream, doubt, leaf.type === 'paragraph'); stream.ends(); }
       const container = leaf.container;
       if (container.type === 'item' && leaf.first) {
         const box = leaf.type === 'paragraph' && drawn ? BOX.exec(rows[0].text) : null;
