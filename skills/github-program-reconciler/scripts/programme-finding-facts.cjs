@@ -213,4 +213,4 @@ const raisedFor = entry => [factsText(entry), historyText(entry)].filter(Boolean
 // The same for a listed finding's JSON: { raised_for?, history? }.
 const listed = entry => ({ ...(raisedFor(entry) ? { raised_for: raisedFor(entry) } : {}), ...(entry.history ? { history: entry.history } : {}) });
 
-module.exports = Object.freeze({ FACT_CODES, ID_REASONS, FACTS_LIMIT, ROWS_LIMIT, RETURN_HOURS, UNCHECKED_FOR, UNREAD_COMMENTS, bounded, factsText, factsValid, historyValid, listed, noteAnswer, noteReopened, noteResolved, raisedFor, rowRuns, withoutNotes, withoutRows });
+module.exports = Object.freeze({ FACT_CODES, ID_REASONS, FACTS_LIMIT, ROWS_LIMIT, RETURN_HOURS, UNCHECKED_FOR, UNREAD_COMMENTS, bounded, factsText, factsValid, historyValid, listed, noteAnswer, noteReopened, noteResolved, raisedFor, rowRuns, runsOf, runsText, withoutNotes, withoutRows });

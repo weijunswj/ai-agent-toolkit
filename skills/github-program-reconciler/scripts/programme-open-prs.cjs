@@ -3,7 +3,7 @@
 // What the last pass read of each open pull request of a task, kept in its document's private part (`open_prs`), so the
 // lane count (programme-lane-cycles.cjs) and the board's next step (programme-own-prs.cjs) read one fact:
 //   { pr, head, checks, since?, draft, conflict, pushed, behind?, owner?, missing?, alone?, carried?, stale?, train? }
-// `checks` is GREEN, RED, RUNNING, NOT_STARTED (a required check has no run at the head, `since` when the head was
+// `checks` is GREEN, RED, RUNNING, NOT_STARTED (a required check and its own workflow have no run going at the head, `since` when the head was
 // written), NONE (nothing is required) or UNREAD. `draft` and `conflict` (with its base) are true, false or null for not
 // known, and `pushed` is when its head was written. The others are kept only once a review passed the pull request, as every push to its base would change them for all:
 // `behind`, whether its base must be merged in first, `owner`, whether its merge asks the owner's OK (null where

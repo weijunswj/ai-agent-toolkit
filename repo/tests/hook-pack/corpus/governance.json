@@ -4890,6 +4890,54 @@
       "status": "pass"
     },
     {
+      "id": "GOV.owed-check-unread-wait-covers-one-read",
+      "source": "#1808 row 449: a wait recorded for a read that did not finish covers that read only, and the stop says so where it names the wait command; one look by hand had kept later time-outs hidden for a day",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "fault",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "landing": "unreadable",
+        "attention_net": []
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-owed-check-hook",
+        "context_contains": [
+          "Not checked live: the open pull requests",
+          "one on a read that did not finish covers this read only"
+        ]
+      },
+      "status": "pass"
+    },
+    {
       "id": "GOV.owed-check-land-due-github-unreadable-note",
       "source": "owner decisions INT-TK421-1443 and -1446 (#1430 row 5): a ready pull request left waiting against the landing rule is named at the same controller turn end, from a live read; a live read that fails is one step in the controller's chat with its cause, and the next failures within four hours stay quiet (#1808, INT-TK421-1733)",
       "hosts": [

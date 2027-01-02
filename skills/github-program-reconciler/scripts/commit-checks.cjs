@@ -17,7 +17,7 @@ const PAGES = 10;
 // A commit's checks: the runs in its check suites and its commit statuses. LATEST is what REST lists: a rerun
 // job's earlier attempts are left out.
 const checkSuites = (first, after = null) => `checkSuites(first:${first}${after ? `,after:${JSON.stringify(after)}` : ''}) { pageInfo { hasNextPage endCursor } nodes {
-  app { databaseId } workflowRun { event file { path repositoryName } workflow { resourcePath } }
+  status app { databaseId } workflowRun { event file { path repositoryName } workflow { resourcePath } }
   checkRuns(first:100,filterBy:{checkType:LATEST}) { pageInfo { hasNextPage } nodes { databaseId name status conclusion } } } }`;
 const commitChecks = suites => `status { contexts { context state } } ${checkSuites(suites)}`;
 // The short list, with `required` (GitHub's isRequired flag for one pull request, which check suites do not carry),
@@ -39,15 +39,16 @@ function workflowPath(run, repository) {
 }
 
 // One check suite's runs as contexts (required-checks.cjs fromRollup), or null when this answer does not hold
-// what REST does: over a hundred runs, or a GitHub Actions run whose workflow file it does not name.
+// what REST does: over a hundred runs, or a GitHub Actions run whose workflow file it does not name. A workflow run that
+// is not finished is one more (openRun), also with no job yet.
 function suiteContexts(suite, repository) {
-  const { app, workflowRun: run, checkRuns } = suite || {};
+  const { app, workflowRun: run, checkRuns, status } = suite || {};
   if (!checkRuns || checkRuns.pageInfo.hasNextPage || !checkRuns.nodes.every(Boolean)) return null;
-  if (!checkRuns.nodes.length) return [];
-  const file = run ? workflowPath(run, repository) : null;
+  const file = run ? workflowPath(run, repository) : null, open = requiredChecks.openRun(file, status);
+  if (!checkRuns.nodes.length) return open;
   if (!app || (!file && (run || app.databaseId === requiredChecks.ACTIONS_APP))) return null;
   const checkSuite = { app, workflowRun: run ? { event: run.event, file: { path: file } } : null };
-  return checkRuns.nodes.map(node => requiredChecks.fromRollup({ __typename: 'CheckRun', ...node, checkSuite }));
+  return [...checkRuns.nodes.map(node => requiredChecks.fromRollup({ __typename: 'CheckRun', ...node, checkSuite })), ...open];
 }
 
 const statusContexts = commit => (commit.status?.contexts || []).map(status => requiredChecks.fromRollup({ __typename: 'StatusContext', ...status }));

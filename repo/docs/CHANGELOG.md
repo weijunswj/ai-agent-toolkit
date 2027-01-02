@@ -1,5 +1,28 @@
 # Toolkit Changelog
 
+## 3.362.7
+
+### Changed
+
+- **A pull request that can merge as it is no longer waits for a train:** of several ready ones, one that holds main's newest commit and needs no version bump lands first, alone, and the rest go next as before. One that another account failed, or that brings another ready one's work, goes with the train as before. `find` names the first of the queue.
+
+### Fixed
+
+- **A merge on a slow computer gets through on its next try:** where the landing check runs out of time, `find`'s answer from the last 10 minutes stands in for the long read of every other open pull request. One small read then asks again for its review, its checks, its head, main and any open train, and a change in one of them stops the merge.
+- **A slow computer no longer brings the merge card for a train that asks for nothing:** the merge is refused once with the words to run it again, and the next try goes on from what Git had answered. You are asked where work that needs you was read, where GitHub did not answer, or after two late tries in a row; where the landing check itself was late twice, the refusal names GitHub's own Merge button instead. A read stopped at its own 30 seconds counts as late too. No train lands without your yes before all of it was read.
+- **A check that ran out of time says so:** it no longer calls a pull request with a failed review "ready too" when the time ended on that question.
+- **Two pull requests at the very same commit are named before a train is built:** `find`, the merge check and `build` say to get a failed review of either answered, then close one or make it a draft.
+- **"Passed" is not said while the tests still run:** a required check that is the last job of its workflow shows nothing until every other job is done, and after ten minutes it was taken for one that does not run there. It now counts as running for as long as its own workflow has a run at that commit that waits or runs, in the landed check, the train finder, the programme update and the open pull request list. Which workflow a check belongs to is read from the default branch's workflow files.
+- **`join` prints its steps in the right order:** it updates the train's description before the wait for CI.
+
+## 3.362.6
+
+### Fixed
+
+- **A computer with many old chats is read again:** with over 5,000 session files of the Claude desktop app, the turn-end check read no side session at all and the session waiter stopped with a fault. Files older than the chat no longer count. The newer ones are read for 8 seconds at a turn end, newest first, and the next turn end goes on with those not reached. The check says once a day how many there were, and the waiter says it each time.
+- **A row that waits is not left to build:** a row confirmed as waiting on a person, a reply, a date or a live step is left out of the count of rows to build. A task whose open rows all wait reads BLOCKED and names the waits, takes no lane and is no pick for one. It comes back by itself when a wait ends. A task with one row to build reads as before, with the count of the rows that can be built. Every finding that asks for a task's start or next slice takes the same answer, so a task whose rows all wait is no longer named as the stuck end of a chain, as merged and left open, or as idle.
+- **A wait on a read that did not finish covers that read only:** it ends when that read works, and the line comes back after its own quiet time, four hours for live reads of GitHub. The line names each read and since when that one failed, and says that nothing was read live only where no live read worked since. Before, one look by hand kept later time-outs hidden for a day.
+
 ## 3.362.5
 
 ### Fixed

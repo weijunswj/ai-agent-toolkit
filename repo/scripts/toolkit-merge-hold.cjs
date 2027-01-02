@@ -1193,7 +1193,8 @@ function judge(merge, approvals, standing, evidence, others) {
     const ask = denyNoting(approvals, merge);
     const problem = standingProblem(merge, standing);
     if (problem) return { refusal: ask(`task auto-merge is on for ${standing.repository}, but this merge of ${name} ${problem}, so it needs the user's typed approval. A merge without one must be exactly \`gh pr merge ${merge.pr} --merge --match-head-commit <full head sha>\` from this repository's folder, or the connector's merge tool with merge_method "merge" and its head SHA field, once the gate rules' task auto-merge conditions hold.`) };
-    const main = standing.main();
+    const main = standing.main(), tries = standing.tries(merge, 'main'), late = main.late ? tries?.late() : tries?.over();
+    if (late && !late.twice) return { refusal: refuse(`${main.problem}, so this merge of ${name} is refused. ${late.again}`) };
     if (!main.commit) return { refusal: { ...ask(`task auto-merge is on for ${standing.repository}, but ${main.problem}, so Toolkit cannot tell whether ${name} changes the merge rules: ${main.step}. If it is refused again, it needs the user's typed approval.`), first: `${main.problem}: ${main.step}. Only if it is refused again:` } };
     const scope = standing.scope(merge.sha);
     if (!scope) return { refusal: ask(`task auto-merge is on for ${standing.repository}, but Toolkit cannot read the changes of ${name} at ${merge.sha} on this computer (fetch the pull request's head and the default branch first; a head the default branch already holds shows none), so its merge scope is unknown and it waits for the user's typed merge.`) };
@@ -1582,10 +1583,11 @@ const TOO_MANY_RUNNERS = `this command starts more than ${MOST_RUNNERS} nested s
 // started this session;
 // otherwise a structured failure. `main()` is the default branch as GitHub has it now, read once for the call
 // through `transport` (toolkit-standing-merge.cjs LiveMain), and `scope(head)` the merge-scope verdict against
-// it, or null when git cannot read it. `startedBySession` is the hook
+// it, or null when git cannot read it. `tries(merge, question, commit)` are the late tries of a merge (`lateTries`,
+// toolkit-landing-reads.cjs LateTries.of, passed in by each hook entry), or null. `startedBySession` is the hook
 // entry's own reader of the host's record of who started this chat ('spawned', 'unreadable' or null;
 // toolkit-claude-desktop-chat.cjs), read now; a reader that throws counts as 'unreadable'.
-function standingAnswer(input, cwd, { environment = process.env, registryOptions = {}, now, host = null, continuation = null, startedBySession = null, deadline = Infinity, scopeProofs = new Map(), transport = null } = {}) {
+function standingAnswer(input, cwd, { environment = process.env, registryOptions = {}, now, host = null, continuation = null, startedBySession = null, deadline = Infinity, scopeProofs = new Map(), transport = null, lateTries = null } = {}) {
   const repository = typeof cwd === 'string' && cwd ? repositoryOf(cwd) : null;
   let root;
   try { root = repository ? governance.findGitRoot(cwd) : null; } catch { root = null; }
@@ -1629,12 +1631,7 @@ function standingAnswer(input, cwd, { environment = process.env, registryOptions
   // One scope per repository, base and head for the whole hook call (`scopeProofs`, which the hook
   // shares between its pre-pass and final pass), so a refresh's copy proof runs once; the proof stops
   // short of the call's deadline, leaving time for the closure reads after it.
-  const main = () => {
-    const key = `live-main:${root}`;
-    const { LiveMain } = standingParts();
-    if (!scopeProofs.has(key)) scopeProofs.set(key, new LiveMain({ repository, has: commit => mergeScope.commitOf(root, commit) === commit, transport, deadline, floorMs: READ_FLOOR_MS }));
-    return scopeProofs.get(key).read();
-  };
+  const main = () => standingParts().liveMain(scopeProofs, root, { repository, has: commit => mergeScope.commitOf(root, commit) === commit, transport, deadline, floorMs: READ_FLOOR_MS });
   const scope = head => {
     const base = main().commit;
     if (!base) return null;
@@ -1642,7 +1639,7 @@ function standingAnswer(input, cwd, { environment = process.env, registryOptions
     if (!scopeProofs.has(key)) scopeProofs.set(key, require('./toolkit-copies-proof.cjs').scopeWithProof(root, base, head, { registryOptions, deadline: deadline - PROOF_RESERVE_MS }));
     return scopeProofs.get(key);
   };
-  return { eligible: true, reason: null, checks, repository, root, main, base: () => main().commit, scope };
+  return { eligible: true, reason: null, checks, repository, root, main, base: () => main().commit, scope, tries: (merge, question, commit) => lateTries?.(merge, question, registryOptions, commit) ?? null };
 }
 
 // Whether standing task auto-merge waits for the governance setup of the repository at `root`. A copy
@@ -1917,7 +1914,7 @@ function unreadableMayLand(call, shell) {
   const { text, tight } = continuedReadings(call.text, shell);
   return mentions(/merge|push/i, text) || [text, tight].some(reading => landingWords(reading) || MOVES_TARGET.test(reading));
 }
-function decideCall(input, { registryOptions = {}, now, environment = process.env, host = null, continuation = null, startedBySession = null, consume = true, checked = false, readEvidenceGitHub, refreshEvidenceBinding, evidenceResponses, scopeProofs = new Map(), closureGuard, transport, loneLanding = null, reviews = null, closingReads = null, deadline, timeoutMs = 30000, deadlineMs = 120000, maxRequests = 500 } = {}) {
+function decideCall(input, { registryOptions = {}, now, environment = process.env, host = null, continuation = null, startedBySession = null, consume = true, checked = false, readEvidenceGitHub, refreshEvidenceBinding, evidenceResponses, scopeProofs = new Map(), closureGuard, transport, loneLanding = null, reviews = null, closingReads = null, lateTries = null, deadline, timeoutMs = 30000, deadlineMs = 120000, maxRequests = 500 } = {}) {
   deadline ??= globalThis.performance.now() + (host ? HOOK_CALL_MS : deadlineMs);
   const tool = String(input && (input.tool_name || input.toolName) || '');
   let merges;
@@ -1982,14 +1979,14 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
   // the standing answer. With less than one read's time left it is not read: unknown.
   let gh = transport || null;
   const github = () => (gh ??= new GitHubTransport({ ghPath: resolveExecutable('gh', { cwd: cwd || process.cwd(), environment }), timeoutMs }));
-  const standing = standingAnswer(input, cwd, { environment: environment || {}, registryOptions, now, host, continuation, startedBySession, deadline, scopeProofs, transport: github });
+  const standing = standingAnswer(input, cwd, { environment: environment || {}, registryOptions, now, host, continuation, startedBySession, deadline, scopeProofs, transport: github, lateTries });
   const evidence = new EvidenceStoreMerges(cwd, { registryOptions, now, environment: environment || {}, readEvidenceGitHub, refreshEvidenceBinding, evidenceResponses, deadline });
   const used = [];
   const routes = [];
   let account = null;
   const ownAccount = () => {
     if (account) return account;
-    if (deadline - globalThis.performance.now() < READ_FLOOR_MS) return (account = OwnAccount.unread('Toolkit ran out of its own time before reading it'));
+    if (deadline - globalThis.performance.now() < READ_FLOOR_MS) return (account = OwnAccount.outOfTime());
     let reader;
     try { reader = github(); } catch { return (account = OwnAccount.unread('gh is unavailable on this computer')); }
     return (account = signedInThrough(reader, { timeoutMs: Math.max(1, Math.ceil(deadline - globalThis.performance.now())) }));
@@ -2080,6 +2077,7 @@ function decideCall(input, { registryOptions = {}, now, environment = process.en
     // Toolkit's own render, whoever opened it.
     if (byStanding && !standing.scope(merge.sha)?.proved_refresh) {
       const other = standingMerge().refusal(merge, read.pr, denyNoting(approvals, merge));
+      if (other?.again) return refuse(other.again);
       if (other) {
         const cloud = cloudCard(other, merge, environment);
         return cloud !== other ? cloud : withCardFirst(other, cardOffer(merge, input, { environment: environment || {}, registryOptions, now, host, continuation }));

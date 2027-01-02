@@ -60,7 +60,7 @@ test('in the hook, a check whose second read runs out of time gets the merge car
   const f = fixture(t);
   const live = facts(f, { ready: [2], ...inReview(REVIEWS) });
   const first = mergeHook(f, live, 35000);
-  assert.match(first.reason, /whether #2 may land alone could not be read \(Toolkit ran out of its own time for reading GitHub\), so this merge is refused\. Retry it; within 30 minutes the next try asks GitHub for all of this in one read\. /);
+  assert.match(first.reason, /whether #2 may land alone could not be read \(Toolkit ran out of its own time for reading GitHub\), so this merge is refused\. Retry it; run the same merge again as it is: this computer was too busy /);
   assert.equal(first.calls.length, 2);
   const second = mergeHook(f, live, 35000);
   assert.match(second.reason, /^Toolkit: Toolkit.s merge card is how the user approves this merge/);
@@ -69,7 +69,7 @@ test('in the hook, a check whose second read runs out of time gets the merge car
 
 test('in the hook, what changed between the tries is what decides: one that became ready since is seen on the next try', t => {
   const f = fixture(t);
-  assert.match(mergeHook(f, facts(f, { ready: [2], ...inReview(REVIEWS) }), 35000).reason, /Retry it; within 30 minutes/);
+  assert.match(mergeHook(f, facts(f, { ready: [2], ...inReview(REVIEWS) }), 35000).reason, /Retry it; run the same merge again/);
   const second = mergeHook(f, facts(f, { ready: [2], trains: [FRONT], ...inReview(REVIEWS) }), 35000);
   assert.match(second.reason, /^Toolkit: train #50 is open, so #2 lands with a merge train, not alone/);
   assert.equal(second.calls.length, 1);
@@ -78,7 +78,7 @@ test('in the hook, what changed between the tries is what decides: one that beca
 test('in the hook, a read that runs out of time refuses, says so and to retry, and blames neither GitHub nor the sign-in', t => {
   const f = fixture(t);
   const { reason, calls } = mergeHook(f, facts(f, { ready: [2] }), 500000);
-  assert.match(reason, /whether #2 may land alone could not be read \(Toolkit ran out of its own time for reading GitHub\), so this merge is refused\. Retry it; the first read did not finish in this check's time, as on a busy computer\. If that repeats, stop other work on this computer first, or the owner can merge #2 with GitHub's own Merge button\.$/);
+  assert.match(reason, /whether #2 may land alone could not be read \(Toolkit ran out of its own time for reading GitHub\), so this merge is refused\. Retry it; run the same merge again as it is: this computer was too busy to read all of it in time\.$/);
   assert.doesNotMatch(reason, /gh auth|GitHub did not answer|merge card/);
   assert.equal(calls.length, 1, 'and asks nothing more');
 });
@@ -188,7 +188,7 @@ test('a retry of the same landing asks for the open pull requests, their checks 
   const f = fixture(t);
   const live = withRows(facts(f, { ready: [2, 4] }));
   const late = check(f, live, { budget: 1, landing: LANDING });
-  assert.match(late.answer, /ran out of its own time.*Retry it; within 30 minutes the next try asks GitHub for all of this in one read/);
+  assert.match(late.answer, /ran out of its own time.*Retry it; run the same merge again as it is/);
   assert.deepEqual(late.calls, ['graphql']);
   const retry = check(f, live, { budget: 1, landing: LANDING });
   assert.match(retry.answer, /^#4 is ready too/);

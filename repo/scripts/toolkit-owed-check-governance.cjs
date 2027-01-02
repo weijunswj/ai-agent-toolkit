@@ -5,13 +5,13 @@
 // programme file behind this Toolkit. Local files only; each returns the hook's owed-list items.
 
 // The governance rows not read (INT-TK421-1527): one entry naming them, a new stop whenever the set
-// changes and again daily while it stays. Local read only; none saved or unreadable lists nothing.
+// changes or stops being read again, and again daily while it stays. Local read only; none saved or unreadable lists nothing.
 function unreadRows(repository, deps) {
   const found = require('./toolkit-governance-parts.cjs').unreadOf(deps.home ? { userHome: deps.home, testOnly: true } : {}, repository);
   if (!found) return [];
   const names = found.unread.map(item => require('./toolkit-governance-table.cjs').NAME[item.key] || item.key);
   const whys = [...new Set(found.unread.map(item => item.why))].join('; ');
-  return [{ key: `unread:${found.unread.map(item => item.key).join(',')}`, section: 'unread', daily: true,
+  return [{ key: `unread:${found.unread.map(item => item.key).join(',')}:${found.since ?? ''}`, section: 'unread', read: 'local', daily: true,
     text: `${names.join(', ')} on ${repository}: ${whys}${found.since ? ` (since ${found.since.slice(0, 16)}Z)` : ''}` }];
 }
 
