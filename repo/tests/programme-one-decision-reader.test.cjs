@@ -42,14 +42,14 @@ const NOT = {
 };
 const parts = form => (Array.isArray(form) ? form : [form]);
 const answers = (forms, pick) => Object.fromEntries(Object.entries(forms).map(([name, form]) => { const got = readers(...parts(form)); return [name, Object.fromEntries(Object.entries(got).map(([reader, answer]) => [reader, pick(answer, reader)]))]; }));
-const every = (forms, value) => Object.fromEntries(Object.keys(forms).map(name => [name, { wait: value, answer: value, status: value, handover: value, trace: value, frozen: value }]));
+const every = (forms, value) => Object.fromEntries(Object.keys(forms).map(name => [name, { wait: value, answer: value, status: value, page: value, handover: value, trace: value, frozen: value }]));
 
 test('red-first (421): every reader takes an owner record in each of its forms', () => {
   assert.deepEqual(answers(RECORDS, answer => answer.takes), every(RECORDS, true));
 });
 
 test('red-first (421): what opens as a record and is none ends nothing, and each list names its comment', () => {
-  const pick = (answer, reader) => (answer.takes ? 'taken' : ['wait', 'answer', 'status'].includes(reader) || answer.named ? 'named' : 'hidden');
+  const pick = (answer, reader) => (answer.takes ? 'taken' : ['wait', 'answer', 'status', 'page'].includes(reader) || answer.named ? 'named' : 'hidden');
   assert.deepEqual(answers(MEANT, pick), every(MEANT, 'named'));
 });
 

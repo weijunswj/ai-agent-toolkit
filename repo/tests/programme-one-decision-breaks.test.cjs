@@ -74,6 +74,12 @@ const PLACES = {
     ['1', () => { const fx = world(); say(fx, `${ID} ${YES}`); say(fx, `INT-TK421-78 OWNER-DECISION: SUPERSEDES=${ID}. It goes.`); return /(\d+) owner record\(s\) without a topic/.exec(trace(fx))?.[1]; }],
     ['true', () => { const fx = world(); say(fx, `${ID} ${BAD}`); return String(!/owner record\(s\) without a topic/.test(trace(fx))); }],
   ],
+  'a page links the newest decision, an owner record without a tag too (programme-state.cjs latestDecisionComment)': [
+    ['1', () => onPage([`${ID} ${YES}`])],
+    ['2', () => onPage([`${TOPIC}\n---\nINT-TK421-76 ${YES}`, `${TOPIC}${RULE}${ID} ${YES}`, `INT-TK421-78 ${BAD}`])],
+    ['1, left out', () => onPage([`${ID} ${YES}`, [`INT-TK421-78 ${YES}`, STRANGER]])],
+    ['not read yet', () => onPage([`${ID} ${YES}`, [`INT-TK421-78 ${YES}`, STRANGER]], unreadable)],
+  ],
   'the trace names who wrote a record that GitHub gives no standing, and lets it replace nothing (decision-history.cjs run)': [
     ['passer-by', () => traceOf([[`${ID} ${YES}`, STRANGER]])],
     ['-, passer-by', () => traceOf([`${ID} ${YES}`, [`INT-TK421-78 OWNER-DECISION: SUPERSEDES=${ID}. It goes.`, STRANGER]])],
@@ -117,6 +123,13 @@ const PLACES = {
     ['', () => noted(`task #${OTHER}: note: the reader it needs`)],
   ],
 };
+// Which of some comments the task's page links as its newest decision, and whether it says that one is left out.
+function onPage(bodies, before = fx => fx) {
+  const fx = world(), ids = bodies.map(body => say(fx, [body].flat()[0], TASK, [body].flat()[1]));
+  before(fx).look();
+  const said = /· ((?:Left out|Newest: |None yet).*)$/m.exec(fx.github.issues.get(TASK).body)?.[1] ?? 'no line', at = ids.findIndex(id => said.endsWith(`${link(id)})`));
+  return at < 0 ? said.replace(/^Newest: |\.$/g, '') : `${at + 1}${said.startsWith('Left out') ? ', left out' : ''}`;
+}
 // Per comment what the trace's two live lists say: the author it names, '-' for a line without one, 'gone' where neither holds it.
 function traceOf(bodies) {
   const fx = world(), ids = bodies.map(body => say(fx, [body].flat()[0], TASK, [body].flat()[1])), text = trace(fx);

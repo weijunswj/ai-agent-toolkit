@@ -4389,17 +4389,17 @@ function renderParentBlockBody(parent, children, issues, facts) {
 
 // A task page's decision link, in place of the old comment trace: the decision records stay as
 // tagged comments on the issue, listed by `programme.cjs trace <n>`, and the body keeps one link, to
-// the newest tagged comment by an account that can write here (`latest`, or null), and says how many `newer` ones it left out
-// because their author cannot. Index and directory pages an older Toolkit
+// the newest tagged comment or owner record (of `prefix`'s series) by an account that can write here (`latest`, or null), and
+// says how many `newer` ones it left out because their author cannot. Index and directory pages an older Toolkit
 // posted, archive comments and bot comments are never that link. Throws WriterUnread when its author could not be read.
-function latestDecisionComment(comments) {
+function latestDecisionComment(number, comments, prefix) {
   const { commentTag, isArchiveComment } = require('./decision-tags.cjs');
   const { isBot } = require('./decision-trace-audit.cjs');
-  const tagged = (comments || []).filter(comment => !isBot(comment) && commentTag(comment.body) && !isArchiveComment(comment.body)
+  const owner = new Set(require('./decision-history.cjs').ownerRecords(number, comments || [], { prefix }).map(found => found.comment));
+  const tagged = (comments || []).filter(comment => !isBot(comment) && (commentTag(comment.body) || owner.has(comment)) && !isArchiveComment(comment.body)
     && ![INDEX_COMMENT_MARKER, DIRECTORY_COMMENT_MARKER].some(marker => String(comment.body || '').includes(marker))
     && !String(comment.body || '').includes('programme-trace intent='));
-  tagged.sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')));
-  const latest = lastCounted(tagged.map(comment => ({ comment })))?.comment ?? null;
+  const latest = lastCounted(tagged.sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || ''))).map(comment => ({ comment })))?.comment ?? null;
   return { latest, newer: tagged.length - 1 - tagged.indexOf(latest) };
 }
 
@@ -4408,9 +4408,9 @@ function latestDecisionComment(comments) {
 // The line starts with the link to the task's handover file (`handover`), which holds the gate,
 // review, release, next action and blockers the page no longer shows. With the newest one's author unread, the page keeps
 // the link it has (`page` is its body).
-function renderTraceBlockBody(number, comments = [], repository = '', handover = null, page = '') {
+function renderTraceBlockBody(number, comments = [], repository = '', handover = null, page = '', prefix = null) {
   const newest = unlessUnread(() => {
-    const { latest, newer } = latestDecisionComment(comments);
+    const { latest, newer } = latestDecisionComment(number, comments, prefix);
     return `${newer ? `Left out: ${leftOut(newer)} · ` : ''}${latest ? `Newest: [${latest.id}](${commentLink(issueUrl(repository, number), latest.id)})` : newer ? 'Newest: none by an account that can.' : 'None yet.'}`;
   }) ?? / · ((?:Left out: [^·\n]* · )?Newest: \[\d+\]\(\S+\))$/m.exec(findStateBlock(String(page || ''), TRACE_BLOCK_NAME).block?.body)?.[1] ?? 'Newest: not read yet.';
   return ['# AGENT CONTEXT', `<!-- programme-trace issue=${number} -->`,
@@ -10358,7 +10358,7 @@ class Reconciler {
 
   // A task page's TRACE block body; the programme page has none (null).
   traceBodyFor(number, comments, page) {
-    return number === this.binding.parent_issue ? null : renderTraceBlockBody(number, comments, this.binding.repository, this.handoverLink(number), page);
+    return number === this.binding.parent_issue ? null : renderTraceBlockBody(number, comments, this.binding.repository, this.handoverLink(number), page, this.binding.record_prefix);
   }
 
   // Whether a reopened page whose mark was taken out by hand is still to be thawed: the state says it
