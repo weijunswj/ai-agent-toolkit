@@ -84,7 +84,7 @@ test('a takeover makes the same requests with 3 tasks and 1 live gate as with 30
       store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: 'state/acme/app/' }, required_checks: ['validate'] });
     const assigned = (doc, yes) => (yes ? state.assignGate(doc, { assignment: `g1-${doc.issue}`, role: 'G1', now: '2026-10-01T00:00:00.000Z' }) : doc);
     const outcomes = Array.from({ length: tasks }, (_, index) => ({ issue: 100 + index, class: 'COMMITTED', parent: 12, order: index + 1 }));
-    github.putFile('state/acme/app/parent-12.json', state.claimDocument(state.newParent({ repository: 'acme/app', parentIssue: 12, outcomes }), { session: 'desk-1', prefix: 'INT-APP-' }, {}));
+    github.putFile('state/acme/app/parent-12.json', state.claimDocument(state.newParent({ repository: 'acme/app', parentIssue: 12, outcomes }), { session: 'desk-1', prefix: 'INT-APP-' }, {}), 'programme state: desk-1 claims #12');
     for (const outcome of outcomes) github.files.set(`state/acme/app/issue-${outcome.issue}.json`, { text: JSON.stringify(assigned(state.newChild({ repository: 'acme/app', outcome }), outcome.issue < 100 + live)), sha: String(outcome.issue).padStart(40, '0') });
     github.clock += 11 * 60 * 1000;
     const from = github.calls.length;

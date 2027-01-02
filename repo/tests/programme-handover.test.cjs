@@ -82,6 +82,16 @@ test('--apply writes the file to the private store, reads it back, and writes ag
   assert.ok(latest.includes('at the end of G2'));
 });
 
+test('a store whose answer came back cut off as the file is about to be written was not read, never a store that is not private', () => {
+  for (const json of [null, {}]) {
+    const f = setup();
+    let asked = 0;
+    f.github.intercept(call => (call.method === 'GET' && call.path === 'repos/acme/state-store' && (asked += 1) === 2 ? { status: 200, json } : undefined));
+    assert.throws(() => f.run(['--issue', '865', '--gate', 'G1', '--apply']), { code: 'GH_FAILED', message: /^Reading the store acme\/state-store failed: GitHub's answer came back incomplete\. .*run the same command again\.$/ });
+    assert.equal(f.github.files.has(FILE), false);
+  }
+});
+
 test('it refuses a public store, secret-shaped text, device paths and links that are not https', () => {
   const open = setup();
   const puts = open.github.calls.filter(call => call.method === 'PUT').length;

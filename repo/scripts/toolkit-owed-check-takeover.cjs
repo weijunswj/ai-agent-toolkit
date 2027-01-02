@@ -118,7 +118,7 @@ function items({ state, epoch, open }, held = 0) {
   if (state === 'unknown') return [{ key: `${ID}:unknown`, section: ID, daily: false, again: AGAIN_MS, text: 'this chat ran a takeover, and which of its steps are open is not known here (its command may have been cut off)' }];
   return [];
 }
-const step = command => `List them with ${command('takeover-steps')}, settle each in that order, and mark them with ${command('takeover-steps --done <ids> --controller --session <your writer name>')}, or a step you will not do with --skip <ids> --reason "<why>" in place of --done: no wait answers this entry. New plans and builds start after the last mark; reviews, fix rounds and landings go on now.`;
+const step = command => `List them with ${command('takeover-steps')}, settle each in that order, and mark them with ${command('takeover-steps --done <ids> --controller --session <your writer name>')}, or a step you will not do with --skip <id> --reason "<why>" in place of --done: no wait answers this entry. New plans and builds start after the last mark; reviews, fix rounds and landings go on now.`;
 
 // The line of the note after a compaction, or null: the steps in the chat that owes them, else, for a chat the owner
 // started, the one fact.
@@ -129,4 +129,4 @@ function keptLine(claims, stored, ownerChat, command) {
   return stored?.open?.length && ownerChat() ? `- The controller takeover at epoch ${stored.epoch} is not done (open: ${stored.open.join(', ')}); the chat that claimed it settles that.` : null;
 }
 
-module.exports = Object.freeze({ ID, claimOf, holds, items, keptLine, owedBy, saidIn, step });
+module.exports = Object.freeze({ ID, NEW_WORK_CODES, claimOf, holds, items, keptLine, owedBy, saidIn, step });
