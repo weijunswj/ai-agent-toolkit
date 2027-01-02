@@ -10,6 +10,8 @@ const test = require('node:test');
 const Ajv2020 = require('ajv/dist/2020');
 const { HOUR, MINUTE, ROOT, SCRIPTS, TASK, fixture, state } = require('./support/stale-findings-fixture.cjs');
 const facts = require(path.join(SCRIPTS, 'programme-finding-facts.cjs'));
+const rows = require(path.join(SCRIPTS, 'programme-rows.cjs'));
+const { rowsUnticked } = require(path.join(SCRIPTS, 'programme-row-records.cjs'));
 
 const FACTS_ONLY = '3.344.0';
 const SECRET_WORDS = 'the words of this comment';
@@ -78,6 +80,39 @@ test('a rows line the page does not surely show settles nothing and is named, an
     if (comment) { fx.later(MINUTE); fx.github.addComment(TASK, { body: record(`PR #60\n\n${comment}`), createdAt: fx.now() }); }
     assert.deepEqual(fx.raised('ROWS_UNTICKED').diagnostics.list, told, body);
   }
+});
+
+// Each way to take back what an earlier line settled, plain and behind a place where the reader is not certain. It always takes back what it does when
+// plain; only what it adds differs. `alone`: a description with that line, and whether the finding stays. `after`: what two merges settle when the second has it.
+// `state`: rows 1 and 2 by a record that settled both and then this one. `told`: the finding with that later record, and with the two the other way round.
+const DOUBT = '<video>\n\n', BOTH = 'Rows: 1, 2', day = n => `2027-01-0${n}T00:00:00Z`;
+const comment = (id, text, extra = {}) => ({ id, body: `Rows\n---\nINT-TK421-${id}: PR #60\n\n${text}`, created_at: day(id), updated_at: day(id), user: { login: 'example-owner', type: 'User' }, author_association: 'OWNER', ...extra });
+const finding = (line, comments) => rowsUnticked({ issue: TASK, seen: { complete: true, merged: [{ number: 60, merged_at: day(1) }] }, comments, page: null, open: null, since: 0,
+  prBody: () => `Refs #${TASK}\n\n${line}`, binding: { parent_issue: 421, repository: 'acme/app', record_prefix: 'INT-TK421-' }, rows })[0]?.diagnostics ?? null;
+const stays = { list: [{ pr: 60, why: 'unlined' }] }, noted = id => ({ ...stays, notes: [{ pr: 60, why: 'unreadable', url: link(id) }] });
+const said = claim => claim && { items: claim.none ? 'none' : claim.items.map(({ id, kind }) => `${id} ${kind}`).join(', '), unsure: Boolean(claim.unsure) };
+const claimOf = line => rows.prClaims(`Refs #${TASK}\n\n${line}`).claims.get(TASK) ?? null;
+for (const [way, line, plain, doubted, after, state] of [
+  ['an undo', 'Rows: 1 (undo)', '1 undo', '1 undo', '2', ['not started', 'done']], ['a part', 'Rows: 1 (part)', '1 part', '1 part', '1 2', ['done', 'done']],
+  ['none', 'Rows: none', 'none', 'none', '1 2', ['done', 'done']], ['a shorter list', 'Rows: 2', '2 done', '2 part', '1 2', ['done', 'done']],
+  ['a second line', 'Rows: 2\nRows: 1, 2', null, null, '1 2', ['done', 'done']],
+]) for (const [where, body, items] of [['plain', line, plain], ['in doubt', DOUBT + line, doubted]]) test(`${way}, ${where}, takes back the same in a description and in a record comment`, () => {
+  const unsure = where !== 'plain', first = items ?? (unsure ? '2 part' : '2 done');
+  assert.deepEqual(said(claimOf(body)), items && { items, unsure }, 'a description');
+  assert.equal([...rows.mergedSettled([BOTH, body].map((text, at) => ({ merged_at: day(at + 1), claim: claimOf(text) })))].join(' '), after, 'the description of a later merge');
+  assert.deepEqual(said(rows.recordClaim(`PR #60\n\n${body}`, { task: TASK, pr: 60 })), { items: first, unsure }, 'a record that stands in for a description');
+  const records = rows.rowRecords([BOTH, body].map((text, at) => ({ record: `INT-TK421-${at}`, text, created_at: day(at + 1) })), TASK);
+  assert.deepEqual([1, 2].map(id => rows.rowState(id, { records: records.get(id) ?? [] }).state), state, 'a record after one that settled both');
+  assert.deepEqual(finding(BOTH, []), null);
+  assert.deepEqual(finding(body, []), !items || unsure ? stays : null, 'the finding, by the description alone');
+  assert.deepEqual(finding('', [comment(2, body)]), unsure ? noted(2) : null, 'by the record alone');
+  assert.deepEqual(finding('', [comment(2, body), comment(3, BOTH)]), null, 'a newer sure record settles');
+  assert.deepEqual(finding('', [comment(2, BOTH), comment(3, body)]), unsure ? noted(3) : null, 'a newer one in doubt does not');
+});
+
+test('a record whose author could not be read settles nothing and is never named, in doubt or plain', () => {
+  const author = { user: { login: 'example-helper', type: 'User' }, author_association: 'CONTRIBUTOR' };
+  for (const body of ['Rows: 1', `${DOUBT}Rows: 1`]) for (const before of [[], [comment(2, BOTH)]]) assert.deepEqual(finding('', [...before, comment(3, body, author)]), { ...stays, comments: 'unread' }, body);
 });
 
 // Red on 3.347.0: a rows line with marks around it was passed over with no word.
