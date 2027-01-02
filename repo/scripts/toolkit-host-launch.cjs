@@ -141,7 +141,13 @@ class HostLaunches {
       if (!made.has(key)) { const unread = { cut: false }; made.set(key, this.commandsOf(text, shell, unread, how)); if (unread.cut) cut.add(text); }
       return made.get(key);
     };
-    return Object.assign(read, { cut });
+    return Object.assign(read, { cut, runs: new Map() });
+  }
+
+  // Every reading of the text and of what it hands on, made once for the questions that ask all of them.
+  readings(text, shell, read, waits) {
+    const key = `${waits} ${text}`; if (!read.runs.has(key)) read.runs.set(key, [...textsRun([text], shell, read, { waits })]);
+    return read.runs.get(key);
   }
 
   // The reader's commands keep a quoted NAME=value whole and a heredoc body as data, so a host name in a
@@ -163,7 +169,7 @@ class HostLaunches {
     return false;
   }
 
-  texts(text, shell, read = this.reader(shell), waits = false) { return [...new Set([...textsRun([text], shell, read, { waits })].flatMap(one => [one.text, ...(one.commands || []).map(command => quoteWords(command.sourceWords || command.words))]))]; } // and each command as it was written
+  texts(text, shell, read = this.reader(shell), waits = false) { return [...new Set(this.readings(text, shell, read, waits).flatMap(one => [one.text, ...(one.commands || []).map(command => quoteWords(command.sourceWords || command.words))]))]; } // and each command as it was written
 
   // Whether a program that may run it could take a script from a place nobody can read (unreadPlace): the call names such a place, and not
   // every program in it only reads. The two may stand in different commands, since a file, a numbered input or a substitution can bring
@@ -171,7 +177,7 @@ class HostLaunches {
   unreadScript(text, shell, read = this.reader(shell), waits = false) {
     if (!/[\\/]/.test(text)) return false;
     let place = false; let runs = false; let base = '';
-    for (const { text: one, commands } of textsRun([text], shell, read, { waits })) {
+    for (const { text: one, commands } of this.readings(text, shell, read, waits)) {
       // The reader spreads a brace list, and leaves out what stands behind the end of a loop or a group, and the file xargs reads.
       const spread = /\/(?:dev|proc)\/[^\s"'$]{0,200}\{/i.test(one);
       if (spread && SPREAD_SCRIPT.test(one)) return true;
@@ -197,7 +203,7 @@ class HostLaunches {
   // through a shell the text names.
   printsPush(text, shell, read = this.reader(shell), waits = false) {
     const pushes = words => { const at = words.findIndex(word => !ASSIGNS.test(word)); return runsProgram(words[at], 'git') && words.slice(at + 1).some(word => commandWord(word) === 'push'); };
-    return [...textsRun([text], shell, read, { waits })].some(({ outer, commands }) => outer.length > 0 && (commands === null || commands.some(command => !command.unreadableGh && pushes(this.segmentOf(command)))));
+    return this.readings(text, shell, read, waits).some(({ outer, commands }) => outer.length > 0 && (commands === null || commands.some(command => !command.unreadableGh && pushes(this.segmentOf(command)))));
   }
 }
 
