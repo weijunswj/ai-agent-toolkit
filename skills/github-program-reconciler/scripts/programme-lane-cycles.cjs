@@ -20,11 +20,12 @@ const sorted = (list, ...keys) => [...list].sort((a, b) => keys.reduce((said, ke
 // What several pages say of one pull request is joined first, here, and only then is anything asked of it, so no question has one page's answer, and none is kept that another task's write makes old. The failures it prevents: one that a page called closed, and that was opened again, counted as
 // nothing, so a start went past the limit; and a builder whose own one only another page lists was taken to have made a second, which took a lane (#1808 rows 476, 479 and 490).
 class LaneCount {
-  #work; #whose; #open; #named;
+  #work; #whose; #landed; #open; #named;
   constructor(work) {
     this.#work = work; this.#whose = new Map(work.flatMap(({ heads }) => heads));
-    const landed = new Set(work.flatMap(task => task.landed)), says = work.flatMap(({ pulls, closed, heads }) => [...pulls, ...closed.map(pr => ({ pr, closed: true }))].map(one => ({ ...one, heads: heads.filter(([, pr]) => pr === one.pr).map(([head]) => head) })));
-    this.#open = new Map([...grouped(says, ({ pr }) => pr)].filter(([number]) => !landed.has(number)).map(([number, said]) => [number, LaneCount.#joined(said)]).filter(([, is]) => is).sort(([a], [b]) => a - b));
+    this.#landed = new Set(work.flatMap(task => task.landed));
+    const says = work.flatMap(({ pulls, closed, heads }) => [...pulls, ...closed.map(pr => ({ pr, closed: true }))].map(one => ({ ...one, heads: heads.filter(([, pr]) => pr === one.pr).map(([head]) => head) })));
+    this.#open = new Map([...grouped(says, ({ pr }) => pr)].filter(([number]) => !this.#landed.has(number)).map(([number, said]) => [number, LaneCount.#joined(said)]).filter(([, is]) => is).sort(([a], [b]) => a - b));
     this.#named = grouped(work.flatMap(({ issue, jobs }) => jobs.flatMap(job => ['built', 'seen'].flatMap(part => job[part].map(said => ({ number: this.number(said), issue, job, built: part === 'built' }))))), ({ number }) => number); Object.freeze(this);
   }
   // What one that no page calls landed is by all that list it, `said`, or null where it is closed. No page says when it was read, but one that knows a newer head than the newest of another was read later, and then that other says nothing of it any more. Else it is open where
@@ -58,14 +59,14 @@ class LaneCount {
 
   // { lanes, pulls, trains, over } with the landing steps `steps` ([{ prs }]), let through and not pushed yet, under way: how many lanes, each open pull request that is a task's work with what it does by itself ({ moves, aboard, landing }, `aboard` what is known of its merge train, whose checks
   // are then its own), the trains with what moves each, and the moving pieces that no job stands for.
-  // A step is one piece more, a merge train's too, where none of its pull requests moves already, and no train they are in. How many pieces are left `over` is the same whichever are asked first; which ones is for the names, so `inOrder` puts
+  // A step is one piece more, a merge train's too, where none of its pull requests moves already, and no train they are in, and they have not all landed. How many pieces are left `over` is the same whichever are asked first; which ones is for the names, so `inOrder` puts
   // those a job's lane is shown with first, and the steps come last.
   of(steps = [], inOrder = pieces => pieces) {
     const movers = this.#work.flatMap(({ issue, jobs }) => jobs.filter(job => job.moves).map(job => ({ issue, job, on: job.plan ? null : this.on(job) }))), ofTasks = new Set(this.#work.flatMap(({ issue }) => this.workOf(issue))), pulls = new Map([...this.#open].filter(([number]) => ofTasks.has(number)));
     const trains = new Map([...grouped([...pulls].filter(([, { aboard }]) => aboard), ([, { aboard }]) => aboard.pr)].map(([train, members]) => [train, { train, numbers: members.map(([number]) => number), moves: members.map(([, pull]) => pull.aboard.moves ?? (pull.landing ? 'landing' : null)).find(Boolean) ?? null }]));
     const worked = train => movers.some(({ on }) => on === train), moves = number => pulls.get(number)?.moves || trains.get(number)?.moves;
     const pieces = [...[...pulls].map(([number, pull]) => ({ train: null, numbers: [number], moves: pull.moves })), ...[...trains.values()].filter(({ train }) => !pulls.get(train)?.moves && !worked(train))].filter(piece => piece.moves);
-    const landed = steps.reduce((list, step) => {
+    const landed = steps.filter(({ prs }) => !prs.length || prs.some(number => !this.#landed.has(number))).reduce((list, step) => {
       const own = step.prs.flatMap(number => [number, pulls.get(number)?.aboard?.pr ?? number]), numbers = [...new Set(own.flatMap(number => [number, ...(trains.get(number)?.numbers ?? [])]))];
       return numbers.some(number => moves(number) || list.some(piece => piece.numbers.includes(number))) ? list : [...list, { numbers, step }];
     }, []);

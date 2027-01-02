@@ -46,6 +46,8 @@ const PLACES = {
     'two pages read before that still show it running': [0, all(opened(140), reads(A, 140), reads(C, 140), merges(140), reads(B, 140)), '0/1/starts', '0/1/starts'],
     'its checks were not read by the page that still shows it open': [0, all(opened(140), unread(A, 140), merges(140), reads(B, 140)), '0/1/starts', '0/1/starts'],
     'a builder at work on the next one, which the page that says it landed lists': [1, all(opened(140), reads(A, 140), merges(140), works(B), opened(142, [B]), reads(B, 140, 142)), '1/2/waits', '1/2/waits'],
+    'a step of its landing was let through, which is over too': [0, all(opened(140), reads(A, 140), w => assert.equal(S.step(w, 140), 'goes on'), merges(140), reads(B, 140))],
+    'the same, and a step of another one': [1, all(opened(140), reads(A, 140), S.update(150), w => assert.equal(S.step(w, 140), 'goes on'), w => assert.equal(S.step(w, 150), 'goes on'), merges(140), reads(B, 140))],
     'its landing was under way by the page read before': [0, all(lands, merges(140), reads(A, 140)), '0/1/starts', '0/1/starts'],
   },
   'a page that knows a newer head was read later, and the other says nothing of it any more': {
@@ -68,20 +70,21 @@ const PLACES = {
   'it moves where any page that has read it shows it moving': {
     'done by the page read before, and it runs since': [1, all(built(B, 140), stops(B), runs(140), reads(A, 140)), '1/0/waits'],
     'it ran by the page read before, and is done since': [late(0, 1), all(built(B, 140), stops(B), runs(140), reads(A, 140), rests(140), reads(B, 140)), '0/0/starts'],
-    'done by one page, and never read by the other': [0, all(built(B, 140), stops(B), reads(A, 140), without(A, 140))],
+    'done by one page, and never read by the other': [0, all(built(B, 140), stops(B), opened(149, [A], false), reads(A, 149, 140), without(A, 140))],
     'its checks were not read by one page, and it is done by the other': [late(0, 1), all(built(B, 140), stops(B), unread(A, 140), rests(140), reads(B, 140)), '0/0/starts'],
     'a second one of the same builder runs beside one that is done': [1, all(built(B, 140), w => go(w, B, 'G1', 'g1-141', { over: true }), opened(141, [B]), w => w.back(B, 'g1-141', head(141)), stops(B), reads(B, 140, 141), reads(A, 140))],
   },
   'it is aboard a merge train where any page says so, and the train\'s checks are then its own': {
-    'the other page was read before it joined, and the train runs': [1, all(built(A, 140), stops(A), reads(A, 140), reads(B, 140), rides(A, { 140: 170 }))],
+    'the other page was read before it joined, and the train runs': [1, all(built(A, 140), stops(A), reads(A, 140), reads(B, 140), rides(A, { 140: 170 })), null, '1/0/waits'],
     'the same with the pages the other way round': [1, all(built(B, 140), stops(B), reads(B, 140), reads(A, 140), rides(B, { 140: 170 }))],
     'its own checks run by the page read before': [1, all(built(B, 140), stops(B), runs(140), reads(A, 140), reads(B, 140), rests(140), rides(B, { 140: 170 }))],
-    'a second one aboard, which only one page lists': [1, all(built(A, 140), stops(A), built(B, 141), stops(B), reads(B, 141, 140), rides(A, { 140: 170, 141: 170 }))],
-    'the train\'s checks were not read': [1, all(built(A, 140), stops(A), reads(B, 140), rides(A, { 140: 170 }, 'UNREAD'))],
+    'a second one aboard, which only one page lists': [1, all(built(A, 140), stops(A), built(B, 141), stops(B), reads(B, 141, 140), rides(A, { 140: 170, 141: 170 })), null, '1/0/waits'],
+    'the train\'s checks were not read': [1, all(built(A, 140), stops(A), reads(B, 140), rides(A, { 140: 170 }, 'UNREAD')), null, '1/0/waits'],
   },
   'its landing is under way where any page says so': {
     'another page, read since, shows it done': [1, all(lands, reads(A, 140))],
     'another page, read before, shows it done too, and a second landing runs beside it': [2, all(built(B, 140), w => w.passed(B, 140), reads(A, 140), S.pushed(B, 140, { checks: 'GREEN' }), reads(B, 140), built(A, 141, { tracks: 141, others: [140] }), w => w.passed(A, 141), S.pushed(A, 141, { checks: 'GREEN' }), reads(A, 141, 140))],
+    'another page knows a newer head, at which its checks are done': [1, all(lands, pushed(140, 3), reads(A, 140))],
     'another page, read since, says that it was closed': [late(0, 1), all(lands, shut(140), readsShut(A, 140))],
   },
   'a builder of whose own one is open on any page has made no other': {

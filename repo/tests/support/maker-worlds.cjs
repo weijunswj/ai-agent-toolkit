@@ -210,7 +210,7 @@ function holds(world, first, builds, over = []) {
 // leaves the fewest. In one way each pull request has one maker: the job that is known for it, else a builder with none known that had begun when it was opened (or may have), on a task that lists it, or somebody by hand.
 // A review with no build of its own reads the one its task tracks, unless the record names that for another job of its task. The pieces are each job that moves, and each moving pull request that is a task's work, but for one that a job
 // that moves is on: of those it made one, as it works on one at a time, and the one it reads. It is a task's work where a task tracks it or one of its jobs can have made it; one that a page only lists is not.
-// `steps`: the landings under way, each by its number. Each moves and is work, whoever lists it. `builds`: the jobs, else those the world began with. `over`: the tasks that ended since.
+// `steps`: the landings under way, each by its number. Each moves and is work, whoever lists it, but one that has landed is over, as a start and the queue find it gone from the open list. `builds`: the jobs, else those the world began with. `over`: the tasks that ended since.
 // A job whose next chat is still to start moves only while nothing holds its task (`holds`).
 function truth(world, { builds: all = buildsOf(world), steps = [], over = [] } = {}) {
   const second = over.includes(secondOf(world)) ? { jobs: [] } : theSecond(world), held = [true, false].filter(first => holds(world, first, all, over));
@@ -224,7 +224,7 @@ function truth(world, { builds: all = buildsOf(world), steps = [], over = [] } =
   const landed = number => second.page === 'over' && number === world.on;
   // And one that no page lists any more is no piece that anybody can see: what a page says of it is all that is known.
   const seen = number => onFirst(world, number) || !second.page;
-  const moving = [...numbers.filter(number => pull(number).moves && !landed(number) && seen(number) && (tracked(number) || builds.some(build => made(build, number) || reads(build, number)))), ...builds.filter(({ runs, lands, own }) => !landed(own) && (runs || (lands && !held.includes(true)))).map(({ id }) => ownOf(id)), ...steps];
+  const moving = [...numbers.filter(number => pull(number).moves && !landed(number) && seen(number) && (tracked(number) || builds.some(build => made(build, number) || reads(build, number)))), ...builds.filter(({ runs, lands, own }) => !landed(own) && (runs || (lands && !held.includes(true)))).map(({ id }) => ownOf(id)), ...steps.filter(number => !landed(number))];
   const left = [...new Set(moving)].filter(number => !builds.some(build => build.works && reads(build, number)));
   const HAND = { id: 'by hand' }, ways = left.reduce((all, number) => all.flatMap(way => [...(named(number).length ? [] : [HAND]), ...builds.filter(build => made(build, number))].map(maker => [...way, maker])), [[]]);
   const beside = way => way.filter((maker, at) => !maker.works || way.indexOf(maker) !== at).length;
