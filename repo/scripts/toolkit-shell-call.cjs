@@ -28,7 +28,7 @@
 const os = require('node:os');
 const path = require('node:path');
 const { LONGEST_LINE, Onward, bashWaits, continuedReadings, documentsIn, runAt, settledReadings, settledText, splitAsShell, waysOf, withEdits } = require('./toolkit-shell-layout.cjs');
-const { REDIRECTION, SHELLS, TAKES_FILE, decoded, expressionWords, feeds, inOrder, isPlain, lastPart, readsStdin, redirectsLast, textsRun, unreadPlace, withoutRedirects, writesInto, writtenFiles } = require('./toolkit-shell-piped.cjs');
+const { MAKES_SCRIPT, REDIRECTION, SHELLS, TAKES_FILE, decoded, expressionWords, feeds, inOrder, isPlain, lastPart, readsStdin, redirectsLast, textsRun, unreadPlace, withoutRedirects, writesInto, writtenFiles } = require('./toolkit-shell-piped.cjs');
 const { flagValues, ENV_SPLITS, MORE_WRAPPERS, RUNNERS, SPELLING_MARKS, KEEPS_MOVE, keepsMove, programName, shortens, unwrap, valueFollows, withoutSpellingMarks } = require('./toolkit-shell-wrappers.cjs');
 
 // Every tool that runs a command line. A new one goes here and in the Claude attribution hook's
@@ -253,8 +253,8 @@ function shellCommands(text, { powershell = false, uncertainShell = false, cmd =
       if (char === '<' || char === '>') {
         // It ends the word before it (`sh>log`), but for a number, a name in braces, a * or an & that belongs to it. PowerShell keeps an option's word whole. Where
         // words stand behind its file too (`a< gh b c`) it ends a word of a shell's or of xargs alone: what those words start is looked for there.
-        const behind = started && /^>?[ \t]+([^\s;&|<>()]+)[ \t]+[^\s;&|<>()\d#]/.exec(text.slice(index + 1, index + 300));
-        if (started && !(behind && (/\bgh$/.test(behind[1]) || word !== 'xargs' && ![...words, word].some(one => SHELLS.test(one)))) && redirectAt !== index - 1 && next !== '(' && !(powershell && /^[-=<]/.test(word)) && !/^(?:\d+|\*|&|\{\w+\})$/.test(word)) { finishWord(); offset = index; }
+        const behind = /^>?[ \t]+([^\s;&|<>()]+)[ \t]+[^\s;&|<>()\d#]/.exec(text.slice(index + 1, index + 300));
+        if (!(behind && (/\bgh$/.test(behind[1]) || word !== 'xargs' && ![...words, word].some(one => SHELLS.test(one)))) && redirectAt !== index - 1 && next !== '(' && !(powershell && /^[-=<]/.test(word)) && !/^(?:\d+|\*|&|\{\w+\})$/.test(word)) { finishWord(); offset = index; }
         redirectAt = index;
       }
       word += char; started = true;
@@ -473,7 +473,7 @@ function argvReadings(words) {
 // its script is not the last word of it. Each is a text of its own, so it takes no place of the first and stands before none of its commands.
 function wordsBeside(words) {
   const program = programName(words[0] || ''); const at = words.indexOf(argvText(words)) + 1; const behind = words.slice(at);
-  if (!LOOKED_THROUGH.test(program)) return POSIX_SHELL.test(program) && behind.length ? [quoteWords(words)] : [];
+  if (!LOOKED_THROUGH.test(program)) return POSIX_SHELL.test(program) ? [quoteWords(words)] : [];
   return [...new Set([behind, ...(at && behind.length > 1 ? [['name', ...behind.slice(1)]] : [])].map(quoteWords))].filter(Boolean);
 }
 
@@ -651,10 +651,10 @@ function connectorTarget(args, numberFields = NUMBER_FIELDS) {
 }
 
 // What may stand before a command's own words; its redirections (TAKES_FILE: one whose file is the next word), and what names the file
-// number of a document; what makes a script of a text in PowerShell; the place of a document, and how deep in $(...) one is looked for;
+// number of a document; the place of a document, and how deep in $(...) one is looked for;
 // and the words that give a shell no script, so it reads its input, an option's value (behind SHELL_VALUE) among them.
 const LEADS = /^(?:[&{(!]|then|do|else|elif|if|while|until|time|-p|--|coproc)$/; const DOCUMENT_NUMBER = /(?<=[\s;|()`]|(?<![<>])&)(?:\d{1,9}|\{\w{1,40}\})$/;
-const MAKES_SCRIPT = /scriptblock\]::create$|(?:invokescript|newscriptblock)$/i; const UNTOLD = '<<#'; const PLACE = /__here(?:doc|str)_\d+__/g; const MOST_PLACE_DEPTH = 8; const MOST_SCRIPT_DEPTH = 2; const GIVES_NO_SCRIPT = /^(?:[-+<>&\d}]|__heredoc_|\/dev\/|\/proc\/)/; const SHELL_VALUE = /^(?:[-+][A-Za-z]*[oO]|--rcfile|--init-file|-ep|-executionpolicy)$/i;
+const UNTOLD = '<<#'; const PLACE = /__here(?:doc|str)_\d+__/g; const MOST_PLACE_DEPTH = 8; const MOST_SCRIPT_DEPTH = 2; const GIVES_NO_SCRIPT = /^(?:[-+<>&\d}]|__heredoc_|\/dev\/|\/proc\/)/; const SHELL_VALUE = /^(?:[-+][A-Za-z]*[oO]|--rcfile|--init-file|-ep|-executionpolicy)$/i;
 // What a refusal says beside its reason when what it refuses is a command of a document's text (`document` on the command).
 const DOCUMENT_READ = 'It stands in the text of a document (a here-document or a here-string), which Toolkit read as commands, since a shell may run it or Toolkit cannot tell that none does. If it is only text, give that one document a command of its own, such as one that saves it to a file.';
 // And when it is one of a text the call hands on (`handed`). Named failure: a note that only prints an act was refused with no word on how to write it.
@@ -1194,7 +1194,7 @@ function readCommands(text, depth, context) {
     const hidden = Boolean(context.hidden || unwrapped.hidden); const nextContext = { ...context, hidden };
     movesTarget ||= unwrapped.movesTarget;
     const from = command.offsets[command.words.length - words.length] ?? 0;
-    if (unwrapped.script === undefined) context.calls.push({ plain, said: command.words, program: words, live: expanding, docs, powershell: context.powershell, psLike: powershellLike(context), group: Boolean(command.opensGroup) && !/^\S*\s*\(;/.test(masked.slice(command.offsets.at(-1), command.offsets.at(-1) + 64)), called: powershellLike(context) && [from, command.offsets[0]].some(at => CALLS.test(masked.slice(Math.max(0, at - 64), at))) });
+    if (unwrapped.script === undefined) context.calls.push({ plain, said: command.words, program: words, live: expanding, docs, powershell: context.powershell, psLike: powershellLike(context), group: Boolean(command.opensGroup) && !/^\S*\s*\(;/.test(masked.slice(command.offsets.at(-1), command.offsets.at(-1) + 64)), called: [from, command.offsets[0]].some(at => CALLS.test(masked.slice(Math.max(0, at - 64), at))) });
     // PowerShell hash entries (@{a=gh ...}, @{a=iex '...'}) look like environment assignments but run
     // their value: a value that starts gh, a runner or Start-Process is read as that command.
     if (powershellLike(context)) {
@@ -1366,7 +1366,7 @@ function closureCommands(input, { bashMayBePowershell, closingReferences } = {})
 function closureReadings(input, options = {}) {
   const { bashMayBePowershell, closingReferences } = options; const { text: written, beside } = ShellCall.from(input);
   const commands = closureCommands(input, options); const judged = commands.map((command, index) => ({ command, index, commands }));
-  if (![written, ...beside].some(text => mentions(/gh/i, text) || mentions(/gh/i, decoded(text)))) return judged;
+  if (![written, ...beside].some(text => mentions(/gh/i, decoded(text)))) return judged;
   const { powershell, uncertainShell, bashMayBePowershell: unsure } = scriptContext(input, { bashMayBePowershell });
   const shell = uncertainShell || unsure ? null : powershell ? 'powershell' : 'posix';
   // The guarded writes of a reading, by what tells two of them apart: those `wanted`.
@@ -1387,7 +1387,7 @@ function closureReadings(input, options = {}) {
     if (found === commands) continue;
     if (!outer.length) { for (const [wanted, known] of kinds) for (const [key, writes] of writesOf(found, wanted)) if (writes.length > (known.get(key)?.length ?? 0)) judged.push(...writes); continue; }
     const writes = [...writesOf(found).values()].flat(); if (!writes.length) continue;
-    const all = outer.with(found); judged.push(...writes.map(({ command, index }) => ({ command: { ...command, handed: true, document: command.document || document }, index: all.length - found.length + index, commands: all })));
+    const all = outer.with(found); judged.push(...writes.map(({ command, index }) => ({ command: { ...command, handed: true, document }, index: all.length - found.length + index, commands: all })));
   }
   return judged;
 }

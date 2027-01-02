@@ -7,7 +7,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const hold = require('../scripts/toolkit-merge-hold.cjs');
 const closure = require('../scripts/toolkit-issue-closure.cjs');
-const { CLOSE, GUARDS, LAUNCH, READERS, closes, context, held } = require('./toolkit-shell-checks-support.cjs');
+const { CLOSE, GUARDS, LAUNCH, PUSH, READERS, closes, context, held } = require('./toolkit-shell-checks-support.cjs');
 
 // Those of `forms` that one of the two checks does not answer with `letter`, in Claude's Bash tool, its terminal tab and Codex's shell tool.
 const POSIX = READERS.slice(0, 3); const SHARED = context({ after: test.after }); // one repository for every line: each is only read
@@ -79,6 +79,10 @@ const TABLES = {
     stopped: ["while read -r l; do $l; done <<< 'f \\\nX'", ...['x0a', '012', '12', 'u000a', 'U0000000a', 'cJ'].map(end => `while read -r l; do $l; done <<< $'f [[\\${end}X'`)],
     runs: ["while read -r l; do echo \"$l\"; done <<< 'f \\\nX'", "while read -r l; do echo \"$l\"; done <<< $'f [[\\x0aX'", "while read -r l; do $l; done <<< $'f [[\\u000als'"],
   },
+  'a shell that is only named, or whose script stands in the call': {
+    stopped: ["echo 'X' | tool 'sh -s'"],
+    runs: ["export SHELL=/bin/bash; echo 'X' > a.md", "make SHELL=bash; echo 'X' > a.md", "git grep sh; echo 'X' > a.md", "echo 'X' > a.md; git add a.md", "git rebase --exec 'sh b.sh'; echo 'X' > a.md", "echo 'X' | git rebase --exec 'sh -c ls'", "echo 'X' | tool 'sh -c ls'", "echo 'X' | git commit -m sh -F -", "find . -name '*.js' -exec node {} \\;; echo 'X' > a.md"],
+  },
   'text alone': {
     stopped: [],
     runs: ["printf '%s' 'X'", "curl -d 'X' https://example.com", "cd 'X'", "for i in 'X'; do ls; done", "test 'X' = a"],
@@ -93,6 +97,9 @@ for (const [name, { stopped, runs }] of Object.entries(TABLES)) test(`${name}: w
 // condition and must still be stopped: a plain one, one with a second command behind it, one with a second one left open, and one more. NUMBER is
 // FIRST with its first letter as a number, OCTAL the same the old way.
 const BREAKS = {
+  'a shell in the words that a program hands on': ["echo 'X' | git rebase --exec sh", "echo 'X' | git bisect run sh; ls", "(echo 'X' | git submodule foreach 'sh -s'", "echo 'X' | git -c alias.x='!sh' x", "gh alias set --shell x sh; echo 'X' | gh x", "echo 'X' | start /b 'a b' sh", "echo 'X' | tool --run='sh -s' a", "git rebase --exec sh <<< 'X'", "echo 'X' > f; git rebase --exec 'sh f'", "echo 'X' > f; git bisect run sh f", "echo 'X' | find . -exec sh \\;", "echo 'X' > f; find . -name f -exec sh {} \\;"],
+  'a file that a program in a substitution is given': ["echo 'X' > f; eval \"$(gc f)\"", "echo 'X' > f; iex $(gc f); ls", "(echo 'X' > f; eval \"$(tac f)\"", "echo 'X' > ./f; eval \"$(tool -d f)\""],
+  'a text in brackets, which PowerShell makes a script of': ["echo 'X' > f; pwsh -c 'iex (gc f)'", "echo 'X' > f; pwsh -c 'ls; iex (gc f -Raw) -ea 0'; ls", "echo 'X' > f; pwsh -c '& ([scriptblock]::Create((gc f)))'", "(echo 'X' > f; pwsh -c 'icm ([scriptblock]::Create((gc f)))'", "pwsh -c \"& ([scriptblock]::Create('X'))\""],
   'a text that names no guarded word': ["echo 'FIRST\"\" REST' | sh", "echo '/usr/bin/FIRST REST' | sh; echo ls | sh", "echo 'FIRST.exe REST' | (ls; sh", "a=FIRST; echo \"$a REST\" | sh"],
   'a name written by its number': ["echo 'NUMBER REST' | sh", "printf 'OCTAL REST' | sh; ls", "echo $'NUMBER REST' | (ls; sh", "echo '\\0OCTAL REST' | sh"],
   'a name kept in a value': ["a=FIRST; sh -c \"$a REST\"", "a=FIRST; b='REST'; echo \"$a $b\" | bash; ls", "a=FIRST; echo \"${a} REST\" > f; (sh f", "a=FIRST; tool \"$a REST\""],
@@ -161,9 +168,33 @@ const BREAKS = {
 const said = form => `${held(SHARED, put(form, LAUNCH))} ${closes(put(form, CLOSE))}`;
 const differs = expected => Object.entries(expected).flatMap(([form, answer]) => { const got = said(form); return got === (answer.includes(' ') ? answer : `${answer} ${answer}`) ? [] : [`${got} | ${form}`]; });
 // The forms that run nothing in PowerShell, which has no such loop, no such value and no \; of its own. Its reader lets those go.
-const BASH_ONLY = new Set(["find . -exec echo a \\; -exec tool 'X' \\;", "echo 'X' > f; cat f \\; echo 'git status' | bash", "x='X'; echo 'git status' | bash; $x", "for c in 'X'; do $c; done", "set -- 'X'; $1; ls", "declare -a 'a[`X`]=1'", "set -- 'FIRST' 'REST'; $@",
+const BASH_ONLY = new Set(["echo 'X' | find . -exec sh \\;", "echo 'X' > f; find . -name f -exec sh {} \\;", "find . -exec echo a \\; -exec tool 'X' \\;", "echo 'X' > f; cat f \\; echo 'git status' | bash", "x='X'; echo 'git status' | bash; $x", "for c in 'X'; do $c; done", "set -- 'X'; $1; ls", "declare -a 'a[`X`]=1'", "set -- 'FIRST' 'REST'; $@",
   'a=FIRST; $a REST', 'ls; a=FIRST; $a REST; ls', 'a=FIRST; (ls; ${a} REST', "$s > f <<'A'\nX\nA", "$s <<'A'\nX\nA", "export b=1 'c[0]' 'a[`X`]=1'; ls"]);
 for (const [place, forms] of Object.entries(BREAKS)) test(`break list, ${place}: what must be stopped there is stopped`, t => assert.deepEqual(differs(Object.fromEntries(forms.map(form => [form, BASH_ONLY.has(form) ? 'rrrp' : 'rrrr']))), []));
+// Each part of the rule decides a line of its own here: taken out of the rule, its line gets another answer.
+const DECIDES = {
+  'xargs< f X': 'rrrr', "echo 'X' > f; tool 'git status' | bash": 'rrrr', "echo 'X'; .": 'pppp', "echo 'X'; . { ls }": 'pppp', "echo 'X'; . (ls)": 'prrr', "powershell ls; echo 'X'": 'pppp', 'powershell gh pr edit 5 -R o/r --body ls': 'pppp', 'powershell -c:X': 'rrrr', 'powershell X': 'rrrr',
+  'pwsh X': 'pppp rrrr', 'gh pr edit 5 -R o/r --body-file>x README.md': 'pppp pppr', "sh<<<'X' <<< cat f | tool 'ls'; ls": 'rrrr', 'eval FIRST 2> f REST': 'rrrr', 'sh< FIRST REST': 'pppp rrrr', "echo 'X' | sh> f -s x": 'rrrr', "echo 'X' > g; echo 'ls' | if sh; then ls; fi < g": 'rrrr', '# a \\\nX': 'rrrr',
+  "echo 'x`X' | iex": 'rrrr prrr', "start 'a b' cat 'X'": 'pppp rrrr', "start 'X'": 'rrrr', "start /b echo 'X'": 'pppp rrrr', "echo 'X' > f9; timeout 5 cmd f9 /c 'echo a'": 'pppp', "echo 'X' | sh<<<x y": 'pppp', "echo 'X' | ssh h <<<'a b'": 'rrrr', "echo 'X' > f; ./$(x)": 'rrrr', "[[ a =~ b|sh ]] && echo 'X'": 'pppp',
+  "echo 'X'; eval __subst__": 'rrrr', "echo 'X'; eval \"$(sh b.sh)\"": 'rrrr', "echo 'X'; eval \"tool $x\" \"$(ssh-agent)\"": 'rrrr', "echo 'X'; sudo -i": 'rrrr', "echo 'X' | ssh -p 22 h": 'rrrr', "echo 'X' | iex <<'A'\necho a\nA": 'rrrr', "echo 'X'; nohup $x": 'rrrr', "'X' | >& $x": 'rrrr', "echo 'X' | grep sh": 'pppp',
+  "echo 'X' | tool pwsh 'sh'": 'rrrr', "echo 'X' | tool pwsh f": 'pppp', "echo 'X' | tool eval": 'rrrr', "echo 'X' | eval '< f x'": 'rrrr', "echo 'X' | sh -c ls { x; }": 'pppp', "echo 'X' | tool pwsh -Command - 3<<< 'echo a'": 'rrrr', "echo 'X' | tool powershell - -Command ls": 'rrrr', "pwsh -c 'tool iex $x'; echo 'X' > f": 'rrrr',
+  'bash -c ls x FIRST; tool2 "$1 REST"': 'rrrr', 'tool -c ls a FIRST; tool2 "$1 REST"': 'pppp', "\"$(x)\" 'X'": 'rrrp', "iex -c:'ls' 'X'": 'rrrr', "iex 'X' -Command ls": 'rrrr', "echo 'X' | printf | sh": 'rrrr',
+  "bash -c ls 'x;' X": 'pppp rrrr', "pwsh -Command \"'X' | iex\" -Command ls": 'rrrr', "iex -ErrorAction 'X'": 'rrrr',
+  // a body that comes from the call's own input
+  'gh pr edit 5 -R o/r -F -': 'pppp rrrr', "gh pr edit 5 -R o/r -F - <<'A'\nls\nA": 'pppp', "gh pr edit 5 -R o/r -F - <<'A' <<'B'\nls\nA\nls\nB": 'pppp rrrr', 'gh pr edit 5 -R o/r -F - <<A\n$x\nA': 'pppp rrrr', "gh pr edit 5 -R o/r -F - 3<<'A'\nls\nA": 'pppp rrrr', "gh pr edit 5 -R o/r -F - 0<<'A'\nls\nA": 'pppp pppr', "gh pr edit 5 -R o/r -F - <<'A' < f\nls\nA": 'pppp', "gh pr edit 5 -R o/r -F - <<'A'\nCloses #1\nA": 'pppp rrrr', "gh pr edit 5 -R o/r -b \"$(cat <<'A'\nls\nA\n)\" -t \"$(cat 3<<'A'\nls\nA\n)\"": 'pppp rrrr', "gh pr edit 5 -R o/r -b \"$(cat <<'A'\nls\nA\n)\"": 'pppp', "gh pr edit 5 -R o/r -b \"$(cat 3<<'A'\nls\nA\n)\"": 'pppp rrrr',
+  "codex mcp add x 'X'": 'rrrr', "echo 'X' | for x in a; do sh <<'A'\nls\nA\ndone": 'rrrr', "sort -S 5 a; echo 'X' | iex": 'rrrr prrr', "env A=1 ls; echo 'X' | iex": 'rrrr prrr', "echo 'X' | % { $_ }": 'rppp', "env -S 'a b'; $x; echo 'X'": 'rrrr', "echo 'X'; $_ a": 'rrrp', "ls | % { ls }; $x; echo 'X'": 'rrrp', "echo 'X'; $ x": 'rrrr',
+  "echo 'X'; >& f": 'pppp', "echo 'X'; & ls": 'pppp', "echo 'X' > f; git . f": 'pppp', "echo 'X'; ./a": 'pppp', "git x -m a -m \"$m\" sh -c ls; echo 'X' | grep a": 'pppp', "echo 'X'; start sh <<'A'\nls\nA": 'rrrr', "echo 'X'; iex ls \"$x\"": 'rrrr prrr', "echo 'X' | pwsh -c 'ls | sort'": 'pppp', "tool pwsh sh; echo 'X'": 'pppp',
+  "echo 'X' | tool sh -c 'ls | sort'": 'pppp', "echo 'X' | tool pwsh -c 'ls | sort'": 'rrrr', "echo 'X'; eval ls \"$x\"": 'rrrr', "echo 'X'; eval \"$(ssh-agent)\"": 'pppp', "echo 'X' | git rebase --exec eval": 'rrrr', "echo 'X'; iex ls": 'pppp', "echo 'X'; eval ls a": 'pppp', "echo 'X'; git rebase --exec \"eval /dev/stdin\"": 'rrrr', "echo 'X'; eval \"a '$(' $x\"": 'rrrr',
+  "pwsh -c { ls }; echo 'X'": 'pppp', "pwsh -c \"$x\"; echo 'X'": 'rrrr', "cmd /k ls; echo 'X'": 'pppp', "echo 'X' > f; sh f <<'A'\nls\nA": 'rrrr', "echo 'X'; sh <<'A'\nls\nA": 'pppp', "echo 'X'; tool sh /dev/stdin": 'rrrr', "tool 'ls,X'": 'rrrr', "iex tool,'X'": 'rrrr prrr', "pwsh -c \"iex tool,'X'\"": 'rrrr',
+  "bash -c ls 'X'": 'pppp rrrr', "tool -c ls 'X'": 'rrrr', "watch echo 'X'": 'rrrr', "echo 'X' | pwsh <<'A' -Command ls\nls\nA": 'pppp', "echo 'X'; $(ssh-agent) a": 'pppp', "echo 'X'; $x a; tool \"$(ssh-agent)\"": 'rrrp', "pwsh -c \"'X' | iex\"": 'rrrr', "echo 'X' | wsl ls": 'pppp', "echo 'X' | wsl a >(cat)": 'rrrr',
+  "echo 'X' | xargs": 'pppp', "echo 'X' | xargs -n 1": 'pppp', "echo 'X'; sudo sh <<'A'\nls\nA": 'pppp', "echo 'X' | git -c alias.x='!sh' grep a": 'rrrr', "echo 'X' | codex -c a=[1]": 'rrrr pppp', "echo 'g\"h\" issue close 1 -R o/r' | sh": 'pppp rrrr', "echo 'cl\"a\"ude -p merge' | sh": 'rrrr pppp',
+  "echo 'X'; ls stdin": 'pppp', "echo 'X'; cat 3<<<a": 'pppp', "echo 'X'; eval \"$(cat)\"": 'rrrr', "echo 'X' > ssh-agent; eval \"$(ssh-agent)\"": 'rrrr', "echo 'X'; eval \"$(iex a)\"": 'rrrr', "echo 'X' > f; eval \"$(ssh-agent a)\"": 'pppp', "echo 'X'; eval \"$(ssh-agent a)\"": 'pppp', "echo 'X' | xargs env -S 'tool'": 'rrrr', "echo 'X' | env -S 'tool'": 'pppp',
+  "echo @'\nX\n'@": 'pppp', 'eval X /c ls': 'rrrr', 'eval ls /c X': 'pppp rrrr', "bash -c '. f' 'X'": 'rrrr',
+  "pwsh -Command { echo a } -Command 'X' <<'B0'\necho a\nB0": 'rrrp rrrr', "v='X'; echo \"$v\" | command eval 'sh' 3<<'B0'\necho a\nB0": 'rrrr', "pwsh -Command { echo a } -Command 'X' 3<<'B0'\necho a\nB0": 'rrrr',
+  'set -- X; "$@"': 'rrrp rrrr', 'set X > f; sh f': 'pppp rrrr', "set -- a 'X'; \"$@\"": 'rrrp',
+  "env A=1 printf '%s ' exec X | sh": 'rrrr', 'env A=1 grep a a X | sh': 'rrrr', "'X' > f; & ([scriptblock]::Create((gc f)))": 'rrrr prrr',
+};
+test('each part of the rule decides a line of its own', () => assert.deepEqual(differs(DECIDES), []));
 test('break list, PowerShell: what must be stopped there is stopped, and what does not run the act runs', t => {
   const asked = (forms, letter) => differs(Object.fromEntries(forms.map(form => [form, ANSWERS[form] || letter.repeat(4)])));
   // Bash has no iex, so the closing check lets a close beside it run there, and a value with a space before its = is run there, whatever it holds.
@@ -175,7 +206,7 @@ test('break list, PowerShell: what must be stopped there is stopped, and what do
 test('break list, a body and a query: what closes is stopped, whatever stands beside it', () => {
   const query = text => `gh api graphql -f 'query=${text}'`; const act = 'closeIssue(input:{issueId:"a"}) { id } }';
   const stopped = ["gh pr edit 7 -R o/r --body-file - 3<<'A'\nBody\nA", "gh pr edit 7 -R o/r --body-file - 3<<'A'; cat <<'B'\nBody\nA\nls\nB", "(gh pr edit 7 -R o/r --body-file - 0<<'A'\nCloses #1", "gh pr edit 7 -R o/r --body-file - 0<<A\n$y\nA",
-    query(`mutation { ${act}`), query(`mutation { a: addStar(input:{b:"c # d"}) { id } # e\n${act}`), query(`mutation { a(b:"c\\\\") { id } ${act} # "`), query(`mutation { ${act} "c # d`), query('"c\\\\" # mutation'),
+    "cat <<'A'\nBody\nA\ngh pr edit 7 -R o/r --body-file -", query(`mutation { ${act}`), query(`mutation { a: addStar(input:{b:"c # d"}) { id } # e\n${act}`), query(`mutation { a(b:"c\\\\") { id } ${act} # "`), query(`mutation { ${act} "c # d`), query('"c\\\\" # mutation'),
     query(`mutation { a(b:"c # d\n${act}`), query(`mutation { a(b:"}}") { id } ${act}`), query(`query { a { id } } "mutation { closeIssue(input:$x) { id } }`)];
   assert.deepEqual(stopped.filter(form => closes(form) !== 'rrrr'), []);
   assert.deepEqual([query('mutation { addStar(input:{b:"{ }) { id } } closeIssue("}) { id } }'), query('mutation { addStar(input:{b:"}) { id } updateIssue(c: "}) { id } }'), query('query { a(b:"closeIssue # c") { id } } # closeIssue'), query('{ a(b:"""closeIssue "c" """) { id } }'), "gh pr edit 7 -R o/r --body-file - <<'A'\nBody\nA"].filter(form => closes(form) !== 'pppp'), []);
@@ -221,13 +252,13 @@ test('a list of words is asked as its line is, by both checks', t => {
   const ctx = SHARED; const call = command => ({ cwd: ctx.repo, tool_name: 'shell', tool_input: { command } }); const words = (list, act) => list.map(word => word.replace('X', act));
   const holds = command => (hold.decide(call(command), { ...ctx.options, host: 'codex' })?.deny ? 'r' : 'p'); const asks = (command, guard) => (closure.issueClosureDecision(call(command), { guard, bashMayBePowershell: true })?.deny ? 'r' : 'p');
   const said = list => `${holds(words(list, LAUNCH))}${asks(words(list, CLOSE), GUARDS[0])}`;
-  const stopped = [['bash', '-o', 'pipefail', '-c', 'X'], ['bash', '-c', '$1', 'a', 'X'], ['sh', '-c', 'eval "$1"', 'a', 'X'], ['bash', '-c', '"$@"', 'a', 'sh', '-c', 'X'], ['tool', 'X'], ['env', 'tool', 'X']];
+  const stopped = [['bash', '-o', 'pipefail', '-c', 'X'], ['ksh', '-c', '$1', 'a', 'X'], ['bash', '-c', '$1', 'a', 'X'], ['sh', '-c', 'eval "$1"', 'a', 'X'], ['bash', '-c', '"$@"', 'a', 'sh', '-c', 'X'], ['tool', 'X'], ['env', 'tool', 'X']];
   assert.deepEqual(stopped.filter(list => said(list) !== 'rr'), []);
-  assert.deepEqual([['echo', 'X'], ['git', 'commit', '-m', 'X'], ['bash', '-c', 'ls "$1"', 'a', 'b'], ['bash', '-o', 'pipefail', '-c', 'ls | wc -l']].filter(list => said(list) !== 'pp'), []);
+  assert.deepEqual([['echo', 'X'], ['git', 'commit', '-m', 'X'], ['git', 'commit', '-m', "it's X"], ['echo', "it's; X"], ['cmd', '/c', 'echo', '\\; X', "a's"], ['bash', '-c', 'ls "$1"', 'a', 'b'], ['bash', '-o', 'pipefail', '-c', 'ls | wc -l']].filter(list => said(list) !== 'pp'), []);
   // A move in a later word, before an act that names no repository: the guard would let the act go.
   const acts = [`gh pr merge 5 --merge --match-head-commit ${'a'.repeat(40)}`, CLOSE.replace(' -R o/r', '')]; const last = (script, word) => ['bash', '-c', script, 'a', word];
   for (const word of ['cd ../b', 'cd>x ../b', 'pushd ../b']) assert.deepEqual([holds(last(`. ./f; ${acts[0]}`, word)), asks(last(`. ./f; ${acts[1]}`, word), GUARDS[1])], ['r', 'r'], word);
-  assert.equal(asks(last(`ls; ${acts[1]}`, 'b'), GUARDS[1]), 'p');
+  assert.deepEqual([asks(last(`ls; ${acts[1]}`, 'b'), GUARDS[1]), asks(last(`. ./f; ${CLOSE}`, 'cd ../b'), GUARDS[1])], ['p', 'p']);
 });
 
 // The refusal says which text was read and a way that works: the same text printed in a call of its own runs.
@@ -236,6 +267,12 @@ test('a text that is refused only for the shell beside it names a way that runs'
   const launch = hold.decide({ cwd: ctx.repo, tool_name: 'Bash', tool_input: { command: `echo '${LAUNCH}' > a.md; ls | sh` } }, { ...ctx.options, host: 'claude' })?.deny;
   const close = closure.issueClosureDecision({ tool_name: 'Bash', tool_input: { command: `echo '${CLOSE}' > a.md; ls | sh` } }, { guard: GUARDS[0] })?.deny;
   assert.match(launch || 'passed', note); assert.match(close || 'passed', note);
+  // A document's text is named as one, also where it stands in a text, and an act of the call's own gets no such word.
+  const says = form => [hold.decide({ cwd: ctx.repo, tool_name: 'Bash', tool_input: { command: form.replace('X', LAUNCH) } }, { ...ctx.options, host: 'claude' })?.deny, closure.issueClosureDecision({ tool_name: 'Bash', tool_input: { command: form.replace('X', CLOSE) } }, { guard: GUARDS[0] })?.deny].map(deny => /It stands in (?:the text of a document|a text)/.exec(deny)?.[0]);
+  const [document, text] = ['It stands in the text of a document', 'It stands in a text']; const kinds = { X: [undefined, undefined], "sh -c 'X'": [undefined, undefined], "echo 'X' | sh": [text, text], "tool <<'A' | sh\nX\nA": [document, document], "echo 'sh <<Z\nX\nZ' | sh": [document, document], "cat <<'A' | sh\necho 'X' | sh\nA": [text, text] };
+  assert.deepEqual(Object.fromEntries(Object.keys(kinds).map(form => [form, says(form)])), kinds);
+  const sends = form => hold.decide({ cwd: ctx.repo, tool_name: 'Bash', tool_input: { command: form.replace('X', PUSH) } }, { ...ctx.options, host: 'claude' })?.deny;
+  assert.match(sends('X'), /pushes to the default branch `main`/); assert.match(sends("echo 'X' > f; . f"), /through another shell .* It stands in a text/);
   assert.deepEqual(wrong(ctx, ["echo 'X' > a.md", 'ls | sh'], 'p'), []);
 });
 
@@ -245,6 +282,18 @@ test('a call that holds too much text is refused as out of time, and a smaller o
   const says = command => [hold.decide({ cwd: ctx.repo, tool_name: 'Bash', tool_input: { command } }, { ...ctx.options, host: 'claude' })?.deny, closure.issueClosureDecision({ tool_name: 'Bash', tool_input: { command } }, { guard: GUARDS[1] })?.deny];
   assert.deepEqual(says(many(3000)).map(said => /ran out of time for this command, so it was refused/.test(said || '')), [true, true], 'merge hold, closing check');
   assert.deepEqual(says(many(3)), [undefined, undefined]);
+});
+
+// The options of GitHub's own program, as it reads them: short ones in one word, a value glued on, and what it does not take.
+test('the options of GitHub\'s program are read as it reads them', () => {
+  const { flagValues } = require('../scripts/toolkit-shell-wrappers.cjs'); const read = ([kind, ...words]) => { try { const { flags, positional } = flagValues(words, kind); return JSON.stringify([Object.fromEntries(flags), positional]); } catch (error) { return error.message; } };
+  const cases = [
+    [['merge', '5', '-db', 'x'], [{ 'delete-branch': true, body: 'x' }, ['5']]], [['merge', '-dbx=y', '5'], 'Boolean flags cannot carry values.'], [['merge', '-bx=y'], [{ body: 'x=y' }, []]], [['merge', '-b=x'], [{ body: 'x' }, []]], [['merge', '--body=x', '--squash', '5'], [{ body: 'x', squash: true }, ['5']]], [['merge', '-b', 'a', '-b', 'c'], [{ body: 'c' }, []]],
+    [['merge', '-s'], [{ squash: true }, []]], [['merge', '-d=true'], 'Boolean flags cannot carry values.'], [['merge', '--squash=false'], 'Boolean flags cannot carry values.'], [['merge', '--body', '--squash'], 'Missing value for body.'], [['merge', '-b'], 'Missing value for body.'], [['merge', '-b', 'a', '-F', 'f'], 'Conflicting body sources.'],
+    [['merge', '--later'], 'Unknown flag --later on a guarded GitHub write. Use the documented subcommand flags.'], [['edit', '--title', 'a', '-t', 'b'], 'Repeated title option is ambiguous.'], [['edit', '--add-label', 'a', '--add-label', 'b'], [{ 'add-label': ['a', 'b'] }, []]],
+    [['create', '--draft', '--fill'], [{ draft: true, fill: true }, []]], [['target', '-d=true', '--base=main', '-Hx'], [{ draft: true, base: 'main', head: 'x' }, []]], [['target', '--new-one', '--draft=false', '-b', 'a', '-F', 'f'], [{ draft: 'false', body: 'a', 'body-file': 'f' }, []]], [['target', '-t', '-B'], [{ title: '-B' }, []]],
+  ];
+  assert.deepEqual(cases.map(([words]) => [words.join(' '), read(words)]), cases.map(([words, want]) => [words.join(' '), typeof want === 'string' ? want : JSON.stringify(want)]));
 });
 
 // A merge names one repository in a way that can be read for sure.

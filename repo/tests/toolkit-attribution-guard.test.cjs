@@ -44,6 +44,7 @@ test('every attribution form in git commit and gh pr create/edit is refused', (t
     'gh pr create --title x -dFbody.md',
     'gh pr create --title x -dfF=body.md',
     'gh pr create -t -F body.md',
+    'gh pr create -t "-F" body.md',
     'gh pr create --title x --body-file=body.md',
     'cd repo && git -c core.editor=true commit -m "x\n\nGenerated with Claude Code"',
     'git commit -Fsub/msg.txt',
@@ -56,6 +57,7 @@ test('every attribution form in git commit and gh pr create/edit is refused', (t
   ]) {
     assert.equal(attributionRefusal(command, dir), MESSAGE, command);
   }
+  assert.equal(attributionRefusal('git commit -m "-F" body.md', dir), '', 'a message that looks like an option names no file');
 });
 
 test('git message paths survive Bash and PowerShell line continuations', (t) => {
@@ -216,8 +218,8 @@ test('gh pr new, the alias of gh pr create, is read as gh pr create', t => {
     assert.equal(decision.hookSpecificOutput?.permissionDecision, 'deny', command);
   }
   const { outgoingTargets } = require('../scripts/toolkit-attribution-guard.cjs');
-  const [target] = outgoingTargets('gh pr new --base main --head topic --title x --body y', os.tmpdir(), 'bash');
-  assert.deepEqual([target?.pullRequest, target?.base, target?.sources], [true, 'main', ['topic']]);
+  const [target] = outgoingTargets('gh pr new --base main --head topic --title x --body y -dRo/r', os.tmpdir(), 'bash');
+  assert.deepEqual([target?.pullRequest, target?.base, target?.sources, target?.repo], [true, 'main', ['topic'], 'o/r']);
   assert.deepEqual(outgoingTargets('gh pr view --head topic', os.tmpdir(), 'bash'), []);
 });
 

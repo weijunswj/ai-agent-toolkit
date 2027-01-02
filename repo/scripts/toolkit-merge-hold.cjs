@@ -595,7 +595,7 @@ function wordsOf(text) {
 // here, or that an option stands in the comment, which is none to cmd or to a zsh somebody types in.
 const rawWords = text => text.match(/(?:"(?:[^"\\]|\\[^])*"|'[^']*'|\\(?:[^]|$)|["'][^]*$|[^\s"'\\])+/g) || []; const UNCLOSED = /^(?=((?:"(?:[^"\\]|\\[^])*"|'[^']*'|\\[^]|[^"'\\])*))\1(["'])[^]*$/; const QUOTED = /\\[^]|"((?:[^"\\]|\\[^])*)"|'([^']*)'/g; // a sign behind a backslash opens none
 const eachQuoted = (text, as) => text.replace(QUOTED, (whole, double, single) => (whole[0] === '\\' ? whole : as(double ?? single, whole)));
-const beforeNote = words => { const note = words.findIndex((word, at) => at > 0 && word.startsWith('#')); return note < 0 ? words : words.slice(0, note); };
+const beforeNote = words => { const note = words.findIndex(word => word.startsWith('#')); return note < 0 ? words : words.slice(0, note); };
 const quotedWords = text => beforeNote(rawWords(text)).map(word => eachQuoted(word, inner => inner)); // a comment ends them while its sign still shows that it stands in no quotes
 function mergeArguments(text, start) {
   const end = /(?:"(?:[^"\\]|\\[^])*"|'[^']*'|\\[^]|[<>][&|]|&>|["'][^\n;&|]*|[^\n;&|"'\\])*/y; end.lastIndex = start; const raw = rawWords(end.exec(text)[0]).map(word => word.replace(UNCLOSED, (_, before, mark) => (/^--?[A-Za-z][\w-]*$/.test(before) ? before : before + mark)));
@@ -803,9 +803,9 @@ function mergeWords(before, words, spreads = false) {
   const pr = url ? Number(url[2]) : target && /^#?\d+$/.test(target) ? Number(target.replace('#', '')) : null;
   // gh takes the last repository named, and none in another option's value, so one that stands there, differs or is not plain makes it unclear.
   const all = [...before, ...words]; const at = all.flatMap((word, index) => (/^(?:--repo(?:=|$)|-[A-Za-z]*R)/.test(word) ? [index] : []));
-  const repositories = at.map(index => (/^(?:--repo|-R)$/.test(all[index]) ? all[index + 1] : /^(?:--repo|-R)=(.*)$/s.exec(all[index])?.[1]) || '');
+  const repositories = at.map(index => (/^(?:--repo|-R)$/.test(all[index]) ? all[index + 1] : /^(?:--repo|-R)=(.*)$/s.exec(all[index])?.[1]));
   const unclear = !url && (repositories.some(one => !one || one !== repositories[0]) || (read && read.given.filter(one => one.key === 'repo').length !== at.length));
-  return { pr, named: (url ? url[1] : repositories[0]) || null, unclear, unread: !read, sha: read?.flags.get('match-head-commit') ?? null, auto: Boolean(read?.flags.has('auto')), flags: words.filter(word => word.startsWith('-')) };
+  return { pr, named: url ? url[1] : repositories[0], unclear, unread: !read, sha: read?.flags.get('match-head-commit') ?? null, auto: Boolean(read?.flags.has('auto')), flags: words.filter(word => word.startsWith('-')) };
 }
 const mergeKey = ({ pr, named, sha, auto, unread }) => JSON.stringify([pr, named, sha, auto, unread]);
 

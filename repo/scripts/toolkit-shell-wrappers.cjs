@@ -133,7 +133,7 @@ function flagValues(words, kind, expanding = []) {
     const word = words[i]; const long = word.startsWith('--');
     if (word === '--') { positional.push(...words.slice(i + 1)); break; }
     if (!word.startsWith('-')) { positional.push(word); continue; }
-    const equal = long || !table.asGiven ? word.indexOf('=') : -1;
+    const equal = long || (at === 1 && !table.asGiven) ? word.indexOf('=') : -1; // looked for once a word: behind its first letter a word has none
     const key = long ? equal > 0 ? word.slice(0, equal) : word : `-${word.charAt(at)}`;
     const spec = aliases.get(key);
     if (!spec && table.asGiven) continue;

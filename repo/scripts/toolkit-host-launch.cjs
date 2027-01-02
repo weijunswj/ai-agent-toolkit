@@ -151,13 +151,13 @@ class HostLaunches {
   // Gives the launching command, with `handed` where it stands in a text the call hands on, true for a text that could not be read, else false.
   starts(text, shell, read = this.reader(shell), waits = false) {
     const pieces = new Map();
-    for (const { text: one, commands, outer, document, scripts } of textsRun([text], shell, read, { waits })) {
+    for (const { text: one, commands, outer, scripts } of textsRun([text], shell, read, { waits })) {
       if (!pieces.has(one)) pieces.set(one, quotedPieces(one));
       const quoted = pieces.get(one);
       // A $ before a quote is bash's alone, so a text with one is read without it too.
       if (/\$['"]/.test(one)) scripts.add(one.replace(/\$(?=['"])/g, ''));
       const started = (commands || []).find(command => startsHost(this.segmentOf(command), quoted, scripts) || startsHost(command.words, quoted, scripts));
-      if (started) return { ...started, handed: outer.length > 0, document: started.document || document };
+      if (started) return { ...started, handed: outer.length > 0 };
       if ((commands === null || read.cut.has(one)) && this.spelledOut(one).some(reading => HOST_NAMED.test(reading))) return true;
     }
     return false;

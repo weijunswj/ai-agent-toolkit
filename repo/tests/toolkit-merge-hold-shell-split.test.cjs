@@ -107,14 +107,15 @@ test('a loop of the shell reader that stops moving on ends the read, and every c
     // The checks that read a command with it, with the main loop of the command reader standing still.
     load(NAMES.at(-1), 0);
     const command = 'git push origin feature'; const input = { cwd: scripts, tool_name: 'Bash', tool_input: { command } };
-    out.checks.hold = require(path.join(scripts, 'toolkit-merge-hold.cjs')).decide(input, { host: 'claude', environment: {} })?.deny;
+    const held = command => require(path.join(scripts, 'toolkit-merge-hold.cjs')).decide({ ...input, tool_input: { command } }, { host: 'claude', environment: {} })?.deny;
+    out.checks.hold = held(command); out.checks.idle = held('echo a');
     const guard = require(path.join(scripts, 'toolkit-attribution-guard.cjs'));
     out.checks.attribution = guard.attributionDecision({ ...input, tool_input: { command: 'gh pr edit 5 --body x' } }, { host: 'claude' }).hookSpecificOutput?.permissionDecisionReason;
     out.checks.other = guard.attributionDecision({ ...input, tool_input: { command: 'echo a' } }, { host: 'claude' });
     process.stdout.write(JSON.stringify(out));`, { texts });
   assert.equal(found.steps.length, 6, `steps: ${found.steps.length}`);
   assert.deepEqual(found.steps.filter(([, , stuck, others]) => !stuck || others.length), []);
-  assert.match(found.checks.hold, /could not read this shell command: its reader stopped moving on/);
+  for (const said of [found.checks.hold, found.checks.idle]) assert.match(said, /could not read this shell command: its reader stopped moving on/);
   assert.match(found.checks.attribution, /its reader stopped moving on/);
   assert.deepEqual(found.checks.other, {});
 });
@@ -200,9 +201,9 @@ test('a merge behind sudo in a login shell is refused as one that moves its fold
 // named in front. What cannot be read so is refused. N is the approved number and A the approved commit; 9 and B are not approved.
 const OTHER_SHA = 'b'.repeat(40); const PIN = '--merge --match-head-commit A';
 const MERGES = {
-  passes: ['gh pr merge N PIN', 'gh pr merge N --merge --body "#5" --match-head-commit A', "gh pr merge N PIN --subject '#5'", 'gh pr merge N PIN -t "#5" -R owner/a # as approved', 'gh pr merge N PIN -R owner/a', 'gh pr merge N --repo owner/a --merge --delete-branch --match-head-commit A', 'gh pr merge N PIN -R owner/a -R owner/a', 'gh pr merge https://github.com/owner/a/pull/N PIN', 'gh pr merge N PIN 2>&1', 'gh pr merge N PIN > log',
+  passes: ['gh pr merge N PIN', 'gh pr merge N --merge --body "#5" --match-head-commit A', "gh pr merge N PIN --subject '#5'", 'gh pr merge N PIN -t "#5" -R owner/a # as approved', 'gh pr merge N PIN -R owner/a', 'gh pr merge N --repo owner/a --merge --delete-branch --match-head-commit A', 'gh pr merge N PIN -R owner/a -R owner/a', 'gh pr merge https://github.com/owner/a/pull/N PIN', 'gh pr merge https://github.com/owner/a/pull/N PIN -R owner/a -R owner/b', 'gh pr merge N PIN --repo=owner/a', 'gh pr merge N PIN 2>&1', 'gh pr merge N PIN > log',
     'gh pr merge N PIN --subject "a; b -x (#9)"', "gh pr merge N PIN --subject='a - b'", 'gh pr merge N PIN --body "x --match-head-commit B y"', 'gh pr merge N PIN -db text', 'gh pr merge N PIN -- ', 'gh pr merge > log N PIN', 'gh pr merge N PIN # approved by me', 'gh pr merge N PIN # step 2 - costs $5 (ok)', 'sh -c "gh pr merge N PIN -d"', 'sh -c "gh pr merge N PIN --delete-branch" 2>&1 | tail -3', 'gh pr merge N PIN --body "costs 5 > 3; ok"', "gh pr merge N PIN --body 'a `b` c'", 'gh pr merge N PIN; git status', 'gh pr merge N PIN && echo done | cat', 'bash -c "gh pr merge N PIN --subject \\"a\\""'],
-  refused: ['gh pr merge 9 PIN', 'gh pr merge N PIN --subject \\" --match-head-commit B', 'gh pr merge N PIN --subject "a \\" b" --match-head-commit B', '(gh pr merge N PIN --subject a\\" --match-head-commit B "', 'gh pr merge N PIN --subject "$Y\\" " --match-head-commit B', 'gh pr merge N PIN --body "#5" --match-head-commit B', 'gh pr merge N --merge --body "#5" # --match-head-commit A', 'gh pr merge 9 PIN --body "#5"', 'gh pr merge N PIN --body "#5" --later', 'gh pr merge N PIN --body "#5"; gh --repo "a;b" pr merge 9 PIN', 'sh -c "gh pr merge N PIN --body \'#5\' --match-head-commit B"', 'gh pr merge PIN -db N 9', 'gh pr merge PIN -dt N 9', 'gh pr merge --match-head-commit A -sF N 9', 'gh pr merge --match-head-commit A -mb N 9', 'gh pr merge PIN -dbN 9', 'gh pr merge PIN -A N 9', 'gh pr merge PIN -dA=N 9',
+  refused: ['gh pr merge N PIN -R owner/a -R owner/b', 'gh pr merge N PIN -R owner/b --repo owner/a', 'gh pr merge 9 PIN', 'gh pr merge', 'gh pr merge; git status', 'gh pr merge https://github.com/owner/b/pull/N PIN -R owner/a', 'gh pr merge N PIN -dR owner/a', "gh pr merge N PIN -R ''", 'gh pr merge N PIN --body --repo=owner/a', "gh pr merge N PIN; gh -R owner/b pr merge 9'", "gh pr merge N PIN; gh -R owner/b pr merge' 9", 'gh pr merge N PIN --subject \\" --match-head-commit B', 'gh pr merge N PIN --subject "a \\" b" --match-head-commit B', '(gh pr merge N PIN --subject a\\" --match-head-commit B "', 'gh pr merge N PIN --subject "$Y\\" " --match-head-commit B', 'gh pr merge N PIN --body "#5" --match-head-commit B', 'gh pr merge N --merge --body "#5" # --match-head-commit A', 'gh pr merge 9 PIN --body "#5"', 'gh pr merge N PIN --body "#5" --later', 'gh pr merge N PIN --body "#5"; gh --repo "a;b" pr merge 9 PIN', 'sh -c "gh pr merge N PIN --body \'#5\' --match-head-commit B"', 'gh pr merge PIN -db N 9', 'gh pr merge PIN -dt N 9', 'gh pr merge --match-head-commit A -sF N 9', 'gh pr merge --match-head-commit A -mb N 9', 'gh pr merge PIN -dbN 9', 'gh pr merge PIN -A N 9', 'gh pr merge PIN -dA=N 9',
     'gh pr merge N PIN --match-head-commit B', 'gh pr merge N PIN --match-head-commit=B -d', 'gh pr merge N PIN --subject "a; b" --match-head-commit B', "gh pr merge N PIN --body='a; b' --match-head-commit B", 'gh pr merge N --merge --body --match-head-commit=A', 'gh pr merge N --merge -b --match-head-commit=A', 'gh pr merge N --merge -t --match-head-commit A',
     'GH_HOST=ghe.example.com gh pr merge N PIN', 'export GH_HOST=ghe.example.com; gh pr merge N PIN', 'env GH_HOST=ghe.example.com gh pr merge N PIN -R owner/a', 'gh pr merge https://ghe.example.com/github.com/owner/a/pull/N PIN', 'gh pr merge N PIN -R ghe.example.com/owner/a',
     'gh pr merge N PIN --body --squash', 'gh pr merge N PIN --later', 'gh pr merge N PIN --auto=false', 'gh pr merge N PIN --body', 'bash -c "gh pr merge N PIN"', 'bash -c "gh pr merge 9 PIN --subject \\"a\\""', 'bash -c "gh pr merge N PIN --subject \\"a\\" --match-head-commit B"', 'gh pr merge N PIN -dt="a b"',
@@ -228,11 +229,15 @@ test('break list, an approved merge: a quoted text that the two shells end in di
   const ctx = context(t); let number = 310; const forms = ['gh pr merge N PIN --body "a\\" --match-head-commit B "', 'gh pr merge --merge --match-head-commit A -t "x\\" y" N', 'bash -c "gh pr merge N PIN --body \\"a; b\\" --match-head-commit B"'];
   assert.deepEqual(forms.filter(form => !mergeOf(ctx, form, number += 1)(POWERSHELL)), []);
   assert.match(mergeOf(ctx, 'gh pr merge N PIN --later', 302)(BASH), /Write it plainly: `gh pr merge <number> --repo owner\/name --merge --match-head-commit <sha>`/);
+  assert.equal(mergeOf(ctx, 'GH_HOST=ghe.example.com gh pr view N', 307)(BASH), '', 'another host is asked about a merge alone');
+  // The refusal says what is wrong: how the merge is written, or the program it stands behind.
+  assert.match(mergeOf(ctx, 'env A=1 gh --repo "a;b" pr merge 9 PIN', 303)(BASH), /writes `gh pr merge` with quotes, escapes or options/); assert.match(mergeOf(ctx, '(gh pr merge N PIN --subject a\\" --match-head-commit B "', 304)(POWERSHELL), /writes `gh pr merge` with quotes, escapes or options/); assert.match(mergeOf(ctx, 'sh -c "gh --repo a/b pr merge 9 PIN"', 305)(BASH), /runs `gh pr merge` through `sh`/);
+  assert.match(mergeOf(ctx, "gh pr merge N PIN; gh -R owner/b pr merge' 9", 306)(BASH), /writes `gh pr merge` with quotes, escapes or options/);
 });
 // The same for a merge through the API: the commit it names is the one GitHub is given, and no other.
 test('break list, an approved merge through the API: only the commit that GitHub is given counts', t => {
   const ctx = context(t); let number = 500; const U = 'gh api -X PUT repos/owner/a/pulls/N/merge'; const said = (form, reader) => mergeOf(ctx, form.replaceAll('U', U).replace(/=A\b/g, `=${SHA}`).replace(/=B\b/g, `=${OTHER_SHA}`), number += 1)(reader);
-  const refused = ['U -f sha=B', 'U -f sha=A -f sha=B', 'U -f sha=A -fsha=B', 'U -f sha=A --raw-field "sha"=B', 'U --input f -f sha=A', 'U -f merge_method=merge # -f sha=A', 'U; echo -f sha=A', 'echo -f sha=A && U', 'U --hostname ghe.example.com -f sha=A', 'U -f sha=A; gh api -X PUT repos/owner/a/pulls/9/merge', '(U -f sha=A -F sha=B', 'U --input f', 'U --input f -f sha=A; U -f sha=A', '(U -f sha=B --input f', 'U --input "$y" -f sha=A', 'U -f x=\\"; echo \\" -f sha=A'];
+  const refused = ['U -f sha=B', 'U -f sha=A -f sha=B', 'U -f sha=A -fsha=B', 'U -f sha=A --raw-field "sha"=B', 'U --input f -f sha=A', 'U -f merge_method=merge # -f sha=A', 'U; echo -f sha=A', 'echo -f sha=A && U', 'U --hostname ghe.example.com -f sha=A', 'U -f sha=A; gh api -X PUT repos/owner/a/pulls/9/merge', '(U -f sha=A -F sha=B', 'U --input f', 'U --input f -f sha=A; U -f sha=A', '(U -f sha=B --input f', 'U --input "$y" -f sha=A', 'U -f x=\\"; echo \\" -f sha=A', 'U -f commit_title=a\\;b -f sha=A'];
   for (const reader of [BASH, TAB, CODEX, POWERSHELL]) {
     assert.deepEqual(refused.filter(form => !said(form, reader)), [], reader.join());
     assert.deepEqual(['U -f sha=A', 'U -f "commit_title=a; b # c" -f sha=A', 'U -f sha=A # as approved', 'U -f sha=A; git status', "U -f 'sha=A'"].flatMap(form => (said(form, reader) ? [`${form} => ${said(form, reader).slice(0, 160)}`] : [])), [], reader.join());
@@ -244,6 +249,9 @@ test('break list, an approved merge: a title or a body behind glued options is c
   for (const form of ['-b "Closes #1"', '-db "Closes #1"', '-dt "Closes #1"', '-dbx -t "Closes #1"', '--body="Closes #1"', '-b "Closes #1" -b x', '--body ">" --subject "Closes #1"', '--subject ">" -b "Closes #1"', '--author-email ">" -b "Closes #1"', '-A ">" -t "Closes #1"', '> log -b "Closes #1"', '-b > log "Closes #1"', '-mdb "Closes #1" -R owner/a']) {
     texts = null; assert.equal(mergeOf(ctx, `gh pr merge N PIN ${form}`, number += 1, { closureGuard: guard })(BASH), '', form); assert.ok(texts?.includes('Closes #1'), `${form}: ${JSON.stringify(texts)}`);
   }
+  // A file's text counts as well, and who wrote it is no text of the merge.
+  const given = form => { texts = null; assert.equal(mergeOf(ctx, `gh pr merge N PIN ${form}`, number += 1, { closureGuard: guard })(BASH), '', form); return texts; };
+  fs.writeFileSync(path.join(ctx.repo, 'note.md'), 'Closes #1'); assert.deepEqual([given('-F note.md'), given('-A "Closes #1"')], [['Closes #1'], []]);
 });
 
 // #1807 row 115 (PR 2299 G2 L2): where the shell is not known, a comment ends a line only where bash and PowerShell both read

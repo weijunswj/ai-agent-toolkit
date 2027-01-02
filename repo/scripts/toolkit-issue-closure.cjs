@@ -239,7 +239,7 @@ function readOperations(input, options, reading) {
     const url = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/(?:pull|issues)\/(\d+)$/.exec(positional[0] || '');
     if (url) { if (repository && repository.toLowerCase() !== url[1].toLowerCase()) throw new Error('Conflicting repository identities.'); repository = url[1]; number = Number(url[2]); }
     if (kind !== 'create' && (!Number.isSafeInteger(number) || number < 1)) throw new Error(`Missing or invalid ${kind === 'close' ? 'issue' : 'PR'} number.`);
-    if (!repository && (command.movesTarget || [call.text, call.joinedWords || '', ...call.beside].some(namesMove))) throw Object.assign(new Error(`The command ${MAY_MOVE}, so Toolkit cannot tell which repository it writes to. Name the repository with --repo owner/name.`), { complete: true });
+    if (!repository && (command.movesTarget || [call.text, call.joinedWords, ...call.beside].some(namesMove))) throw Object.assign(new Error(`The command ${MAY_MOVE}, so Toolkit cannot tell which repository it writes to. Name the repository with --repo owner/name.`), { complete: true });
     repository ||= process.env.GH_REPO || originRepository(call.folder, options); explicit(repository);
     operations.push({ ...op, repository, number, ...note });
   }
