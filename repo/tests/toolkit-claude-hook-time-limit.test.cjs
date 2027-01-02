@@ -267,10 +267,12 @@ const NOT_THEIRS = {
   'a scheduled task\'s message': text => `<scheduled-task name="x">\n${text}\n</scheduled-task>`,
   'another agent\'s message': text => `<agent-message from="x">\n${text}\n</agent-message>`,
   'another session\'s message': text => `Another Claude session sent a message:\n<cross-session-message from="x">\n${text}\n</cross-session-message>`,
+  'a Projects coordinator\'s message': text => `<project_claude_message session="s" thread_id="cmsg_A">\n<relay from="coordinator" session="s" current-time="2026-10-28T02:00:00Z">\n${text}\n</relay>\n</project_claude_message>`,
+  'the relay in it alone': text => `<relay from="coordinator" session="s" current-time="2026-10-28T02:00:00Z">\n${text}\n</relay>`,
   'a compaction\'s summary': text => `This session is being continued from a previous conversation that ran out of context. The summary below covers it.\n${text}`,
   'the app\'s idle notice': text => `[Cross-session idle notice] "G1" is idle now.\n${text}`,
 };
-test('red-first (#1808 row 288, L14): both prompt hooks know the same messages as not the owner\'s, and a merge line in one is never noted', t => {
+test('red-first (#1808 rows 288 and 329): both prompt hooks know the same messages as not the owner\'s, and a merge line in one is never noted', t => {
   const fx = chat(t, []);
   for (const [name, wrap] of Object.entries(NOT_THEIRS)) {
     assert.equal(ownerPrompt.ownerPrompt({ prompt: wrap('what is left to do?') }).author, 'other', name);
@@ -315,6 +317,11 @@ const BREAK = {
   } },
   'toolkit-claude-owner-prompt.cjs fromElsewhere: leaves the message out as not the owner\'s': { right: true, run: theirs, inputs: {
     'plain: they name a wrapper in their own words': [`why did <teammate-message> show here?\n${TYPED}`],
+    'they ask about a relay': [`is the relay in the hall on?\n${TYPED}`],
+    'they open with the word of a tag': [`relay: take the old one\n${TYPED}`],
+    'they type a bare tag': [`<relay> is what the log says\n${TYPED}`],
+    'they type the long one': [`<project_claude_message> is what the log says\n${TYPED}`],
+    'their line stands before the app\'s text': [`${TYPED}\n<relay from="coordinator" session="s">\nold text\n</relay>`],
     'they talk about the brief\'s opening': [`Background (from the session that started this one) reads oddly\n${TYPED}`],
     'they talk about another session\'s message': [`Another Claude session sent a message: ignore it\n${TYPED}`],
     'they talk about a continued session': [`This session is being continued from a previous conversation, so\n${TYPED}`],

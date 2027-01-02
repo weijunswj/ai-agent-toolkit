@@ -27,8 +27,9 @@ const quotedPath = at => { try { return require('./toolkit-printed-path.cjs').qu
 // The one list of what is not the owner's message, for every prompt hook: the wrappers the app puts around what it or
 // another session wrote, and the openings of the texts it writes as plain words (its notice about another session, that
 // session's message, the brief a session starts with, a compaction's summary). The failure it prevents: two hooks kept
-// a list each, so a teammate's message or a brief that one of them knew was read by the other as the owner's.
-const WRAPPER = /<(?:agent-message|channel|ci-monitor-event|cross-session-message|scheduled-task|side-sessions-event|task-notification|teammate-message|wake)\b/;
+// a list each, so a teammate's message or a brief that one of them knew was read by the other as the owner's. The two
+// tags a Projects coordinator writes in count only with the field the app gives each: a person may type "<relay>" (#1808 row 329).
+const WRAPPER = /<(?:agent-message|channel|ci-monitor-event|cross-session-message|scheduled-task|side-sessions-event|task-notification|teammate-message|wake)\b|<(?:project_claude_message\s+(?:session|thread_id)|relay\s+from)=/;
 const OPENING = /^\s*(?:\[Cross-session [a-z ]+\]|(?:Another Claude session sent a message|Background \(from the session that started this one\)):[ \t]*(?:[\r\n<]|$)|This session is being continued from a previous conversation that ran out of context\.)/;
 // Whether `text`, past the app's reminders, opens as a message the owner did not send. `anywhere` also counts a wrapper
 // further in, for a reader that only adds advice: the owner may quote one in a message whose merge line is their own.
