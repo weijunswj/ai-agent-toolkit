@@ -344,18 +344,18 @@ const NOT_COUNTED = {
     'a formula': ['$$\nX\n$$', '$$ a\nX\nb $$', 'a\n\n**$$\nX\n$$**\n\nb', '$$\n$a$\nX\n$$'],
   },
   unsure: {
-    'a line that goes on a quote above it': ['> a\nX', '> - a\nX', '> [!NOTE]\n> a\nX', '> a\n> b\nX\nc'],
-    'a raw quote': ['<blockquote>\n\nX\n\n</blockquote>', '<blockquote>\n\na\n\nX\n\n</blockquote>', '<div><blockquote>\n\nX\n\n</blockquote></div>', '<blockquote><p>a</p>\n\nX\n\n</blockquote>'],
-    'a formula in a list': ['- $$\nX\n$$', '1. $$\nX\n  $$', '- a\n- $$\nX\n$$', '- a\n\n- $$\nX\n$$'],
-    'a formula behind a raw tag': ['<b>\n\n$$\nX\n$$\n\n</b>', 'a <b>b\n\n$$\nX\n$$', '# <b>a\n\n$$\nX\n$$', '- a <em>b\n\n$$\nX\n$$'],
-    'waves round a tag that ends the paragraph': ['~~a </p>\nX\nb~~', '~~a <div>\nX\nb~~', '~~a <hr>\nX\nb~~', '~~a <li>\nX\nb~~'],
-    'a struck tag in one that the next block ends': ['<p><del>a\n\nX', '<p>\n<del>\n\nX\n\n</del>', '<dl><dt><del>a<dd>\n\nX', '<ul><li><del>a<li>b\n\nX'],
-    'a struck tag in the words of a picture or a link': ['![a <s>b](c)\n\nX', '![a <pre>b](c)\n\nX', '![a <code>b](c)\n\nX', '[a <del>b](c)\nX'],
-    'a struck tag on a page with a formula': ['- <s>b\n\n  c\nX\n\n  $d$', '- a &#36;d$\n\n- <s>b\n\n  c\nX', '- a &dollar;d$\n\n- <strike>b\n\n  c\nX', '- a $b$\n- <s>c\n\nX'],
-    'marks in a picture\'s words': ['![~~a\nX\nb~~](c)', '![a `b\nX\nc` d](e)', '![a <b title="\nX\n"> b](c)', '![a ![b](c "d\nX\ne") f](g)'],
-    'a picture\'s words': ['![a\nX\nb](c)', 'a ![b\nX\nc](d "e") f', '![a\nX\nb][c]\n\n[c]: d', '[![a\nX\nb](c)](d)'],
-    'a picture whose name the reader cannot find': ['![a\nX\nb][c]\n\n[c]:\nhttps://a.example', '![a\nX\nb][d]\n\n[c]:\nhttps://a.example', '![a\nX\nb]\n\n[c]:\nhttps://a.example', '![a][\nX\n]\n\n[c]:\nhttps://a.example'],
-    'a key or a program\'s words': ['a <kbd>b\nX\nc</kbd>', '<kbd>\n\nX\n\n</kbd>', 'a <samp>b\nX\nc</samp>', '<samp>\n\nX\n\n</samp>'],
+    'place 1': ['> a\nX', '> - a\nX', '> [!NOTE]\n> a\nX', '> a\n> b\nX\nc'], // a line that goes on a quote above it
+    'place 2': ['<blockquote>\n\nX\n\n</blockquote>', '<blockquote>\n\na\n\nX\n\n</blockquote>', '<div><blockquote>\n\nX\n\n</blockquote></div>', '<blockquote><p>a</p>\n\nX\n\n</blockquote>'], // a raw quote
+    'place 3': ['- $$\nX\n$$', '1. $$\nX\n  $$', '- a\n- $$\nX\n$$', '- a\n\n- $$\nX\n$$'], // a formula in a list
+    'place 4': ['<b>\n\n$$\nX\n$$\n\n</b>', 'a <b>b\n\n$$\nX\n$$', '# <b>a\n\n$$\nX\n$$', '- a <em>b\n\n$$\nX\n$$'], // a formula behind a raw tag
+    'place 5': ['~~a </p>\nX\nb~~', '~~a <div>\nX\nb~~', '~~a <hr>\nX\nb~~', '~~a <li>\nX\nb~~'], // waves round a tag that ends the paragraph
+    'place 6': ['<p><del>a\n\nX', '<p>\n<del>\n\nX\n\n</del>', '<dl><dt><del>a<dd>\n\nX', '<ul><li><del>a<li>b\n\nX'], // a struck tag in one that the next block ends
+    'place 7': ['![a <s>b](c)\n\nX', '![a <pre>b](c)\n\nX', '![a <code>b](c)\n\nX', '[a <del>b](c)\nX'], // a struck tag in the words of a picture or a link
+    'place 8': ['- <s>b\n\n  c\nX\n\n  $d$', '- a &#36;d$\n\n- <s>b\n\n  c\nX', '- a &dollar;d$\n\n- <strike>b\n\n  c\nX', '- a $b$\n- <s>c\n\nX'], // a struck tag on a page with a formula
+    'place 9': ['![~~a\nX\nb~~](c)', '![a `b\nX\nc` d](e)', '![a <b title="\nX\n"> b](c)', '![a ![b](c "d\nX\ne") f](g)'], // marks in a picture's words
+    'place 10': ['![a\nX\nb](c)', 'a ![b\nX\nc](d "e") f', '![a\nX\nb][c]\n\n[c]: d', '[![a\nX\nb](c)](d)'], // a picture's words
+    'place 11': ['![a\nX\nb][c]\n\n[c]:\nhttps://a.example', '![a\nX\nb][d]\n\n[c]:\nhttps://a.example', '![a\nX\nb]\n\n[c]:\nhttps://a.example', '![a][\nX\n]\n\n[c]:\nhttps://a.example'], // a picture whose name the reader cannot find
+    'place 12': ['a <kbd>b\nX\nc</kbd>', '<kbd>\n\nX\n\n</kbd>', 'a <samp>b\nX\nc</samp>', '<samp>\n\nX\n\n</samp>'], // a key or a program's words
   },
 };
 for (const [word, places] of Object.entries(NOT_COUNTED)) for (const [place, forms] of Object.entries(places)) test(`a line that does not count is ${word}, and takes back ${word === 'unsure' ? 'as a plain one does' : 'nothing'}: ${place}`, () => {
