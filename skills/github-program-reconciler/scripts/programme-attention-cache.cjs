@@ -237,13 +237,13 @@ function landingOf({ landing }) {
 const MOVES = [null, 'checks', 'unread'], prsOf = list => Array.isArray(list) && list.length <= PRS_LIMIT && list.every(positive);
 const isWork = entry => positive(entry?.issue) && prsOf(entry.named) && [undefined, 'waits', 'prs'].includes(entry.held) && [entry.jobs, entry.pulls].every(list => Array.isArray(list) && list.length <= PRS_LIMIT)
   && entry.jobs.every(job => (job?.assignment === null || typeof job?.assignment === 'string') && (job.on === null || positive(job.on)) && prsOf(job.may))
-  && entry.pulls.every(pull => positive(pull?.pr) && [null, 'may', 'sure'].includes(pull.work) && MOVES.includes(pull.moves) && [pull.known, pull.landing].every(said => typeof said === 'boolean') && (pull.train === null || (positive(pull.train?.pr) && MOVES.includes(pull.train.moves))));
+  && entry.pulls.every(pull => positive(pull?.pr) && MOVES.includes(pull.moves) && [pull.work, pull.known, pull.landing].every(said => typeof said === 'boolean') && (pull.train === null || (positive(pull.train?.pr) && MOVES.includes(pull.train.moves))));
 // `work` with task `issue`'s entry as an accepted write left it (`own`: none once it is finished), or null where the facts do not say how many lanes that leaves: its own are not
 // known or hang on what its blockers are at; it began or ended while another task waits; or a pull request that it and another task have hangs on whose it is (`held`).
 function withWork(work, issue, own) {
   if (!work || !own) return null;
   const was = work.find(entry => entry.issue === issue), [now] = own, rest = work.filter(entry => entry.issue !== issue), waits = entry => entry?.held === 'waits';
-  const has = (entry, number) => Boolean(entry) && (entry.named.includes(number) || entry.pulls.some(({ pr, work: its }) => pr === number && its !== null)), hangsOn = (entry, others) => Boolean(entry?.held) && entry.pulls.some(({ pr }) => others.some(other => has(other, pr)));
+  const has = (entry, number) => Boolean(entry) && entry.pulls.some(({ pr, work: its }) => pr === number && its), hangsOn = (entry, others) => Boolean(entry?.held) && entry.pulls.some(({ pr }) => others.some(other => has(other, pr)));
   if (waits(now) || hangsOn(now, rest) || rest.some(entry => (waits(entry) && !was !== !now) || hangsOn(entry, [was, now]))) return null;
   return [...rest, ...own].sort((a, b) => a.issue - b.issue);
 }

@@ -8,24 +8,23 @@ const { checksMove, openPrFact } = require('./programme-open-prs.cjs');
 // Whether the builder of `job`, whose own pull request no record names, can have made open pull request `number` by its task's document alone: one of its page, opened since it began, that no builder returned on and that no other job of it has a
 // return or a review on. What another task's record names is LaneCount's to ask.
 const canHaveMade = (job, number) => Boolean(job.build?.loose) && job.jobs.openSince(number, job.build.since) && !(job.named.get(number) || []).some(other => other.view !== job.view || other.built.has(number));
-// What makes an open pull request a task's work, the surest first: a builder of the job returned on it or its fix round works on it; its reviewers returned on it; something no record names a role for did;
-// no record names a job, and it can only be this one's or this task's (PullMakers); the task tracks it; the job's builder can have made it.
-const TIES = Object.freeze([
+// What the record makes a task's work of an open pull request by, the surest first: a builder of the job returned on it or its fix round works on it; its reviewers returned on it; something no record names a role for did; the task tracks it.
+const SURE = Object.freeze([
   (job, number) => job.built.has(number),
   (job, number) => job.reviewed.has(number),
   (job, number) => job.unsure.has(number),
-  (job, number) => job.makes(number) !== null,
   (job, number) => job.jobs.trackedOpen === number,
-  (job, number) => job.can(number),
 ]);
+// Those, for the names alone, with two the record does not say: it can only be this job's or this task's (PullMakers), before the one it tracks, and last, the job's builder can have made it.
+const TIES = Object.freeze([...SURE.slice(0, 3), (job, number) => job.makes(number) !== null, SURE[3], (job, number) => job.can(number)]);
 const grouped = (list, key) => list.reduce((map, item) => map.set(key(item), [...(map.get(key(item)) || []), item]), new Map());
 const tie = (job, number) => (job.open.has(number) ? TIES.findIndex(test => test(job, number)) : -1);
 // `list` by the first of `keys` that tells two apart, never by their places.
 const sorted = (list, ...keys) => [...list].sort((a, b) => keys.reduce((said, key) => said || (key(a) > key(b)) - (key(a) < key(b)), 0));
 
 // THE COUNT, asked of facts alone, one entry an unfinished task (LaneCycles work): { issue, named, jobs, pulls, held }. `named` are the pull requests a return, a review or a fix round of it is on. `jobs` are those of its jobs that move, each { assignment, on, may }:
-// the gate at work or null, the pull request the record names for it or null, and those its builder can have made by the task's document alone. `pulls` are the open ones it lists, each { pr, work, known, moves, train, landing }: `work` is 'sure' where the task's record
-// makes it its work, 'may' where only one of its jobs can have made it, else null; the rest is what it does by itself as the task read it. `held`, left out for none, is why another task's write can change the rest of its entry: 'waits' on
+// the gate at work or null, the pull request the record names for it or null, and those its builder can have made by the task's document alone. `pulls` are the open ones it lists, each { pr, work, known, moves, train, landing }: `work` is whether it is the task's work, by its record
+// or as one that a job of it can have made, and so is each that `named` holds; the rest is what it does by itself as the task read it. `held`, left out for none, is why another task's write can change the rest of its entry: 'waits' on
 // what holds the task, or 'prs', whose its pull requests are.
 // So what one task's record says of another's pull request is asked anew each time, and no answer is kept that another task's write makes old.
 class LaneCount {
@@ -39,8 +38,8 @@ class LaneCount {
 
   // What each open pull request that is a task's work does by itself, as the tasks that list it read it: { moves, aboard, landing }. `aboard` is what it knows of its merge train, whose checks are then its own.
   #pulls() {
-    const listed = grouped(this.#work.flatMap(({ issue, pulls }) => pulls.map(pull => ({ ...pull, issue }))), ({ pr }) => pr), works = ({ issue, pr, work }) => work === 'sure' || (work === 'may' && this.unnamed(issue, pr));
-    return new Map([...listed].filter(([, entries]) => entries.some(works)).sort(([a], [b]) => a - b).map(([number, entries]) => {
+    const listed = grouped(this.#work.flatMap(({ pulls }) => pulls), ({ pr }) => pr);
+    return new Map([...listed].filter(([, entries]) => entries.some(({ work }) => work)).sort(([a], [b]) => a - b).map(([number, entries]) => {
       const known = entries.filter(entry => entry.known), fact = (known.length ? known : entries).reduce((a, b) => (a.moves ? a : b)), aboard = fact.train, landing = Boolean(aboard?.moves) || entries.some(entry => entry.landing);
       return [number, { moves: aboard ? null : fact.moves ?? (landing ? 'landing' : null), aboard, landing }];
     }));
@@ -52,7 +51,7 @@ class LaneCount {
   of(steps = [], inOrder = pieces => pieces) {
     const movers = this.#work.flatMap(({ issue, jobs }) => jobs.map(job => ({ ...job, issue }))), pulls = this.#pulls();
     const trains = new Map([...grouped([...pulls].filter(([, { aboard }]) => aboard), ([, { aboard }]) => aboard.pr)].map(([train, members]) => [train, { train, numbers: members.map(([number]) => number), moves: members.map(([, pull]) => pull.aboard.moves ?? (pull.landing ? 'landing' : null)).find(Boolean) ?? null }]));
-    const worked = train => movers.some(({ on }) => on === train), moves = number => pulls.get(number)?.moves || trains.get(number)?.moves || (trains.has(number) && worked(number));
+    const worked = train => movers.some(({ on }) => on === train), moves = number => pulls.get(number)?.moves || trains.get(number)?.moves;
     const pieces = [...[...pulls].map(([number, pull]) => ({ train: null, numbers: [number], moves: pull.moves })), ...[...trains.values()].filter(({ train }) => !pulls.get(train)?.moves && !worked(train))].filter(piece => piece.moves);
     const landed = steps.reduce((list, step) => {
       const own = step.prs.flatMap(number => [number, pulls.get(number)?.aboard?.pr ?? number]), numbers = [...new Set(own.flatMap(number => [number, ...(trains.get(number)?.numbers ?? [])]))];
@@ -129,10 +128,10 @@ class LaneCycles {
 
   static #work(jobs, now) {
     return [...grouped(jobs, job => job.outcome.issue)].map(([issue, of]) => {
-      const [{ doc, open, underWay, named }] = of, may = number => of.some(job => canHaveMade(job, number));
+      const [{ doc, open, underWay, named }] = of;
       return { issue, named: [...named.keys()], jobs: of.filter(job => job.moves).map(({ role, id, on, may: made }) => ({ assignment: role && id, on, may: made })), pulls: [...open].map(number => {
         const { known, train, stale, ...fact } = openPrFact(doc, number, now);
-        return { pr: number, work: of.some(job => TIES.slice(0, 5).some(test => test(job, number))) ? 'sure' : may(number) ? 'may' : null, known, moves: checksMove({ ...fact, stale }, now), train: train && { pr: train.pr, moves: checksMove({ ...train, stale }, now) }, landing: underWay.has(number) };
+        return { pr: number, work: of.some(job => [...SURE, canHaveMade].some(test => test(job, number))), known, moves: checksMove({ ...fact, stale }, now), train: train && { pr: train.pr, moves: checksMove({ ...train, stale }, now) }, landing: underWay.has(number) };
       }) };
     });
   }
