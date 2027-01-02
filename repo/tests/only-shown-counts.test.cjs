@@ -17,6 +17,7 @@ const { packLines } = require('../scripts/toolkit-hook-pack-expectations.cjs');
 const train = require('../scripts/toolkit-merge-train.cjs');
 const checkFacts = require('./support/check-facts.cjs');
 const { fixture } = require('./support/merge-train-fixture.cjs');
+const { FORMS, LINE } = require('./support/page-forms.cjs');
 
 // X is the line asked about. GitHub's own answers, asked of its Markdown API: it draws X as a line of the page in the first list, and as
 // code, struck out, a formula, words of a quote, or not at all in the second.
@@ -326,17 +327,15 @@ Object.assign(TAKES, {
   'a rows line that a train leaves': [unseen, [
     [`Refs #7\n\n${DOUBT}Rows: 1`, ['5 Rows: 1']], ['Refs #7\n\n~~a\nRows: 1\nb~~\n\nRows: 1', []], [`Closes #7\n\n${DOUBT}Refs #7\n\nRows: 1`, ['7 Rows: 1']], ['Refs #7\n\nRows: 1', []]]],
 });
-// What the page reader says of a line that does not count: "hidden" in the few kinds of place where nothing else on the page can make GitHub draw its words, and
-// "unsure" in every other one, where a line that takes something back does so as the plain one does, and is told. GitHub's own answers, asked of its
+// What the page reader says of a line that does not count: "hidden" where it has seen what hides the line, a comment over it or a block of code that is surely one, and
+// "unsure" in every other place, where a line that takes something back does so as the plain one does, and is told. GitHub's own answers, asked of its
 // Markdown API. It draws some lines of the second list as plain words and some not, which the reader does not tell apart.
 const NOT_COUNTED = {
   hidden: {
     'a comment': ['<!--\nX\n-->', '<!-- a\n\nX\nb -->', 'a <!-- b\nX\n--> c', '- a <!-- b\nX\n-->'],
-    'an instruction or a declaration': ['<?a\nX\n?>', '<!A\nX\n>', '<![CDATA[\nX\n]]>', 'a <?b\nX\n?>'],
-    'a tag\'s value': ['<a title="\nX\n">b</a>', 'a <b title="\nX\n">b</b>', '<p title="\nX\n">b</p>', 'a <img alt="\nX\n">'],
     'a block of code': ['```\nX\n```', '~~~\nX\n~~~', '> a\n\n```\nX\n```', '```a\nb\nX'],
-    'code by its indent': ['    X', 'a\n\n    X', '- a\n\n      X', 'x\n>\n    X'],
-    'a comment or a tag\'s value beside what puts others in doubt': ['<s>a\n\n<!--\nX\n-->', '[^f]: a\n\n<!--\nX\n-->', '<a href="x">\n\n<b title="\nX\n">c</b>', '$5\n\n<!--\nX\n-->\n\n$5'],
+    'code by its indent': ['    X', 'a\n\n    X', '- a\n\n      X', 'a\n\n    b\n    X'],
+    'a comment beside what puts others in doubt': ['<s>a\n\n<!--\nX\n-->', '[^f]: a\n\n<!--\nX\n-->', '# <b>a\n\n<!--\nX\n-->', '$5\n\n<!--\nX\n-->\n\n$5'],
   },
   unsure: {
     'place 1': ['> a\nX', '> - a\nX', '> [!NOTE]\n> a\nX', '> a\n> b\nX\nc'], // a line that goes on a quote above it
@@ -368,6 +367,8 @@ const NOT_COUNTED = {
     'place 27': ['w[^f]\n\n[^f]: <!-- a\n\nX\n\n<!-- b -->', 'w[^f]\n\n[^f]: n\n\n    <!-- a\n\nX\n\n<!-- b -->\n\nc', '[^f]: <!-- a\n\nX\n\n<!-- b -->', 'w[^f]\n\n[^f]: <!-- a\n\nX\n\n- <!-- b -->'], // a comment left open in a footnote
     'place 28': ['<div><pre>\n\nX\n\n</pre></div>', 'a <pre>b\n\nX', 'a <pre>b\nX\nc</pre>', '<span><pre>\n\nX\n\n</pre></span>'], // a raw tag that draws a block of code
     'place 29': [81, 85, 90, 100].map(size => `a ${'`'.repeat(size)}b\nX\nc${'`'.repeat(size)}`), // runs of more signs than GitHub reads code between
+    'place 30': ['a <?b\nX\n?>', 'a <?b\nX\n???>', 'a <![CDATA[\nX\n]]>', 'a <!A b\nX\nc>'], // an instruction or a declaration
+    'place 31': ['<a title="\nX\n">b</a>', 'a <b title="\nX\n">b</b>', '<p title="\nX\n">b</p>', 'a <img alt="\nX\n">'], // a tag's value
   },
 };
 for (const [word, places] of Object.entries(NOT_COUNTED)) for (const [place, forms] of Object.entries(places)) test(`a line that does not count is ${word}, and takes back ${word === 'unsure' ? 'as a plain one does' : 'nothing'}: ${place}`, () => {
@@ -401,6 +402,43 @@ test('the line that is told is counted in the description as written, its own bl
     assert.equal(body.split(/\r?\n/)[line - 1], 'Rows: 1');
     assert.match(rows.prClaims(body).problems.find(problem => problem.includes('surely')), new RegExp(`^the page does not surely show line ${line} .*on a line of its own outside comments, code, quotes and links$`));
   }
+});
+// Where a page looks as if a comment, a tag's value or a block of code took the line, and where it does: what the reader says of each, four times a place. GitHub draws the
+// line in each that is "shown". A line there takes back as anywhere else, by the train finder; the forms of probes 14 and 15 by the `Rows` reader too.
+const AS_DRAWN = {
+  'probe 14, place 1': [['a <?b\nX\n??> c', 'shown'], ['a <?b\nX\n?> c', 'unsure'], ['a <?b\nX\n???> c', 'unsure'], ['a <?b ??>\nX\nc ?> d', 'shown']],
+  'probe 14, place 2': [['a <![CDATA[b\nX\n]]]> c', 'shown'], ['a <![CDATA[b\nX\n]]>', 'unsure'], ['a <![CDATA[b\nX\n]]]]> c', 'shown'], ['a <![cdata[b\nX\n]]> c', 'unsure']],
+  'probe 14, place 3': [['a <!doctype html\nX\nb> c', 'shown'], ['a <!A1 b\nX\nc> d', 'shown'], ['a <!A b\nX\nc> d', 'unsure'], ['a <!A\nX\nb> c', 'unsure']],
+  'probe 15': [['<search title="a" "\nX\n">', 'shown'], ['w\n<search a="b" "\nX\n">', 'shown'], ['w <search>\nX\n</search>', 'shown'], ['w <search a="\nX\n">b</search>', 'unsure']],
+  'probe 16': [['<div a=b"c=">\nX\n">', 'shown'], ['<div a=b=">\n<b title=" d><!--">\nX\n-->', 'shown'], ['<div =">\nX\n">', 'shown'], ['<div><a href=https://a.example/?q=">b</a>\nX\n<a href="c">d</a></div>', 'shown']],
+  'probe 17, place 1': [['a | b\n    -|-\n    X', 'shown'], ['a | b <!--\n    -|-\nX\n-->', 'hidden'], ['a | b\n   -|-\nX', 'shown'], ['- a | b\n      -|-\n      X', 'shown']],
+  'probe 17, place 2': [['a\n-|-\nb | c\n-|-\n    X', 'shown'], ['a\n-|-\nb | c <!--\n-|-\nX\n-->', 'hidden'], ['a\n-|-\n\nb | c\n-|-\nX', 'shown'], ['a\n|-|-|\nb | c\n|-|-|\nd `\nX\n`', 'unsure']],
+  'probe 17, place 3': [['a \\\\| b\n-|-\n    X', 'shown'], ['a \\\\| b <!--\n|-|\nX\n-->', 'shown'], ['a | \u00a0\n-|-\n    X', 'unsure'], ['a ||\n-|-\n~~b\nX\nc~~', 'shown']],
+  'probe 17, place 4': [['<!a>\n    X', 'shown'], ['<!a\n\n~~~\n>\n~~~\n\nX\n\n~~~', 'shown'], ['<!A b>\n\n    X', 'hidden'], ['<!A b\nX\n>', 'unsure']],
+  'place 32': [['x\n>\n    X', 'unsure'], ['# a\n    X', 'unsure'], ['<!A b>\n    X', 'unsure'], ['---\n\n    a\n    X', 'hidden']], // code by its indent right behind another line, or behind a blank one
+  'place 33': [['<![cdata[a\n>\n~~~\nX\n]]>', 'shown'], ['<![cdata[a]]>\nX', 'shown'], ['<![cdata[a\n\nX\n]]>', 'unsure'], ['<![cdata[a]]>\n\n    X', 'hidden']], // a block that opens in small letters
+  'place 34': [['a <?b <i title="??> <!--"> c\nX\n--> d', 'shown'], ['a <![CDATA[b <i title="]]]> <!--"> c\nX\n--> d', 'shown'], ['a <!b <i title="> <!--"> c\nX\n--> d', 'shown'], ['a <!A <i title="> <!-- c\nX\n--> d', 'hidden']], // a comment behind a mark
+  'place 35': [['<!a\n\n~~~\n>\n~~~\nX\n~~~', 'shown'], ['<search a b\n~~~\nc\n\n~~~\nX\n~~~', 'shown'], ['a | b\n    -|-\n    >\n    X', 'shown'], ['<!a\n~~~\nX\n>', 'hidden']], // a block of code behind one
+  'place 36': [['<?a\nX\n?>', 'unsure'], ['~~a <!-- b\nX\nc --> d~~', 'unsure'], ['<![CDATA[\nX\n]]>', 'unsure'], ['<!-- <?a\nX\n?> -->', 'hidden']], // such a mark as a block, a comment within waves, and a comment
+  'place 37': [['w [^a b\nX\nc] d', 'unsure'], ['w ![^a b\nX\nc] d', 'unsure'], ['w [^a <?a\nX\n??> b]', 'unsure'], ['w [^a <?a\nX\n??> b\n\nc]', 'shown']], // a note's brackets that name no note
+};
+for (const [place, forms] of Object.entries(AS_DRAWN)) test(`a line is hidden by what hides it alone: ${place}`, () => {
+  for (const [form, word] of forms) {
+    const body = form.replace('X', LINE), at = body.split('\n').findIndex(line => line.trim() === LINE), both = `Closes #7\n\n${body}`;
+    assert.equal(shownLines(body)[at].seen, word, form);
+    assert.deepEqual(links(body), word === 'shown' ? [LINE] : [], `${form}: a claim`);
+    assert.deepEqual([links(both), unseen(both)], word === 'hidden' ? [['Closes #7'], [`${at + 3} ${LINE}`]] : [['Closes #7', LINE], []], `${form}: a Refs beside a closing line`);
+    if (/^probe 1[45]/.test(place)) assert.match(described(`Refs #7\n\nRows: 2\n\n${form.replace('X', 'Rows: 2 (undo)')}`), /^-; two lines/, `${form}: a second rows line`);
+  }
+});
+test('no line that GitHub draws is called hidden, none is without a comment or a block of code to hide it, and none that GitHub does not draw counts', () => {
+  const DRAWN = fs.readFileSync(path.join(__dirname, 'fixtures', 'page-forms-drawn.txt'), 'utf8').replace(/\s/g, '');
+  assert.equal(DRAWN.length, FORMS.length);
+  const read = FORMS.map((entry, number) => ({ ...entry, number, drawn: DRAWN[number] === '1', seen: shownLines(entry.form)[entry.form.split('\n').findIndex(line => line.includes(LINE))].seen }));
+  const hidden = read.filter(({ seen }) => seen === 'hidden');
+  assert.deepEqual(read.filter(({ drawn, seen }) => seen === 'shown' && !drawn).map(({ number, form }) => [number, form]), []);
+  assert.deepEqual(hidden.filter(({ drawn, comment, code }) => drawn || !comment && !code).map(({ number, form }) => [number, form]), []);
+  assert.ok(hidden.some(({ comment }) => comment) && hidden.some(({ code }) => code));
 });
 for (const [place, [ask, inputs]] of Object.entries(TAKES)) test(`what a script takes or leaves, four times each: ${place}`, () => {
   assert.deepEqual(inputs.map(([body]) => [body, ask(body)]), inputs);
