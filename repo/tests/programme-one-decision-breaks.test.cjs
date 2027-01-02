@@ -85,6 +85,11 @@ const PLACES = {
     ['-, passer-by', () => traceOf([`${ID} ${YES}`, [`INT-TK421-78 OWNER-DECISION: SUPERSEDES=${ID}. It goes.`, STRANGER]])],
     ['gone, -', () => traceOf([`${ID} ${YES}`, `INT-TK421-78 OWNER-DECISION: SUPERSEDES=${ID}. It goes.`])],
     ['passer-by, -', () => traceOf([[`Price\n---\n${ID} ${YES}`, STRANGER], `${TOPIC}\n---\nINT-TK421-78 ${YES}`])],
+    ['-, passer-by', () => traceOf([`${TOPIC}\n---\n${ID} ${YES}`, [`${TOPIC}\n---\nINT-TK421-78 ${YES}`, STRANGER]])],
+    ['gone, -, passer-by', () => traceOf([`${TOPIC}\n---\n${OLD} ${YES}`, `${TOPIC}\n---\n${ID} ${YES}`, [`${TOPIC}\n---\nI think not.`, STRANGER]])],
+    ['gone, passer-by', () => traceOf([[`${TOPIC}\n---\n${ID} ${YES}`, STRANGER], [`${TOPIC}\n---\nINT-TK421-78 ${YES}`, STRANGER]])],
+    ['none yet, names passer-by', () => confirmation([`SCOPE-CONFIRMED\n---\n${ID}: go.`, STRANGER])],
+    ['confirmed', () => confirmation(`SCOPE-CONFIRMED\n---\n${ID}: go.`, [`SCOPE-CONFIRMED\n---\nINT-TK421-78: go.`, STRANGER])],
   ],
   'a wait says which comment it did not hear (programme-blockers.cjs unheardSince)': [
     ['unmet, names 1', () => wait([`${ID} ${BAD}`])],
@@ -97,6 +102,8 @@ const PLACES = {
     ['met', () => wait([`${ID} OWNER-DECISION: SUPERSEDES=${OLD}. SUPERSEDES=INT-TK421-71. The price stays.`])],
     ['unmet, names 1', () => wait([`${ID} OWNER-DECISION: SUPERSEDES=${OLD}. SUPERSEDES=INT-TK421-71? It may.`])],
     ['unmet, names 1', () => wait([`${ID} OWNER-DECISION SUPERSEDES=${OLD} NEEDED: the price.`])],
+    ['met', () => wait([`${ID} OWNER-DECISION:SUPERSEDES=${OLD} the price stays.`])],
+    ['unmet, names 1', () => wait([`${ID} OWNER-DECISION:SUPERSEDES=${OLD} does the price stay?`])],
   ],
   'an answer is taken where nothing replaced its record (programme-blockers.cjs namedOn)': [
     ['refused, replaced', () => answer(by(THIRD))],
@@ -108,6 +115,8 @@ const PLACES = {
     ['refused, unread form', () => answer(fx => say(fx, `INT-TK421-78 OWNER-DECISION #${OTHER} closes whole first.`, 421), 'INT-TK421-78')],
     ['refused, unread form', () => answer(fx => { say(fx, `INT-TK421-78 OWNER-DECISION #${OTHER} closes whole first.`); return say(fx, `INT-TK421-78 OWNER-DECISION? #${OTHER}`, 421, STRANGER); }, 'INT-TK421-78')],
     ['FINDING_REASON_UNCHECKED', () => answer(fx => say(fx, `INT-TK421-78 OWNER-DECISION #${OTHER} closes whole first.`, 421, STRANGER), 'INT-TK421-78')],
+    ['FINDING_REASON_UNCHECKED', () => answer(fx => say(fx, `INT-TK421-780 OWNER-DECISION NEEDED: #${OTHER}`, 421), 'INT-TK421-78')],
+    ['FINDING_REASON_UNCHECKED', () => answer(fx => say(fx, `INT-TK421-80 OWNER-DECISION NEEDED: may INT-TK421-78 cover #${OTHER}?`, 421), 'INT-TK421-78')],
     ['refused, not read', () => answer(() => {}, ID, fx => { fx.fails = (method, endpoint) => method === 'GET' && endpoint.includes('issues/421/comments'); })],
   ],
   'rows takes the owner\'s confirmation (programme.cjs rows)': [
@@ -123,6 +132,34 @@ const PLACES = {
     ['', () => noted(`task #${OTHER}: note: the reader it needs`)],
   ],
 };
+// The same mistakes, asked of every other reader of the same comments.
+const SIBLINGS = {
+  'a stranger\'s record is none to the status, the parent\'s handover file, the finished page and `rows`': [
+    ['1', () => statusOf([`${ID} ${YES}`, [`INT-TK421-78 ${YES}`, STRANGER]])],
+    ['shown, named', () => onParent([`${ID} ${YES}`, [`INT-TK421-78 ${YES}`, STRANGER]])],
+    ['shown, absent', () => inFrozen([`${ID} ${YES}`, [`INT-TK421-78 ${YES}`, STRANGER]])],
+    ['SCOPE_UNCONFIRMED', () => confirmed([`${ID} SCOPE-CONFIRMED: go.`, STRANGER])],
+  ],
+  'a replaced record is not the newest to the status and the page, and not live on the parent': [
+    ['2', () => statusOf([`${ID} ${YES}`, `INT-TK421-78 OWNER-DECISION: SUPERSEDES=${ID}. It goes.`])],
+    ['2', () => onPage([`${ID} ${YES}`, `INT-TK421-78 OWNER-DECISION: SUPERSEDES=${ID}. It goes.`])],
+    ['absent, shown', () => onParent([`${ID} ${YES}`, `INT-TK421-78 OWNER-DECISION: SUPERSEDES=${ID}. It goes.`])],
+    ['gone, gone', () => traceOf([`${ID} ${YES}`, `INT-TK421-78 OWNER-DECISION NEEDED: SUPERSEDES=${ID}. May it go?`])],
+  ],
+  'a comment that is no record is not the newest to the status and the page': [
+    ['1', () => statusOf([`${ID} ${YES}`, `INT-TK421-78 ${BAD}`])],
+    ['1', () => onPage([`${ID} ${YES}`, `INT-TK421-78 ${BAD}`])],
+    ['shown, named', () => onParent([`${ID} ${YES}`, `INT-TK421-78 ${BAD}`])],
+  ],
+};
+// Which comment the task's status gives as the owner's newest record.
+function statusOf(bodies) {
+  const fx = waiting(), ids = bodies.map(body => say(fx, [body].flat()[0], TASK, [body].flat()[1]));
+  fx.look();
+  const status = JSON.parse(fx.prints(`status --issue ${TASK} --json`)), url = String((status.tasks || [status])[0].owner_record?.url || ''), found = ids.findIndex(id => url.endsWith(link(id)));
+  return found < 0 ? 'none' : String(found + 1);
+}
+const onParent = bodies => { const fx = world(), ids = bodies.map(body => say(fx, [body].flat()[0], 421, [body].flat()[1])); return shown(handed(fx, 421), ids); };
 // Which of some comments the task's page links as its newest decision, and whether it says that one is left out.
 function onPage(bodies, before = fx => fx) {
   const fx = world(), ids = bodies.map(body => say(fx, [body].flat()[0], TASK, [body].flat()[1]));
@@ -135,13 +172,19 @@ function traceOf(bodies) {
   const fx = world(), ids = bodies.map(body => say(fx, [body].flat()[0], TASK, [body].flat()[1])), text = trace(fx);
   return ids.map(id => (/live decisions|owner records without a topic/.test(listOf(text, id)) ? / by (\S+), not known to write here/.exec(text.split('\n').find(line => line.includes(`${link(id)})`)))?.[1] ?? '-' : 'gone')).join(', ');
 }
+// What the trace says of the owner's confirmation on the task.
+function confirmation(...bodies) {
+  const fx = world(); for (const body of bodies) say(fx, [body].flat()[0], TASK, [body].flat()[1]);
+  const line = trace(fx).split('\n').find(text => text.startsWith(`Owner confirmation on #${TASK}: `));
+  return /: none yet/.test(line) ? `none yet${/ by (\S+), not known to write here/.exec(line)?.[1] ? `, names ${/ by (\S+), not/.exec(line)[1]}` : ''}` : 'confirmed';
+}
 function confirmed(...bodies) {
   const fx = world(); fx.look();
   for (const body of bodies) say(fx, [body].flat()[0], TASK, [body].flat()[1]);
   return rows(fx, say(fx, 'Task 30 rows\n---\nINT-TK421-90: the rows.')).split(' ')[0];
 }
 
-for (const [place, inputs] of Object.entries(PLACES)) test(`break list: ${place}`, () => {
+for (const [place, inputs] of [...Object.entries(PLACES), ...Object.entries(SIBLINGS).map(([place, inputs]) => [`siblings: ${place}`, inputs])]) test(`break list: ${place}`, () => {
   const got = inputs.map(([, run]) => { try { return String(run()); } catch (error) { return `${error.code || error.name}: ${error.message.slice(0, 120)}`; } });
   assert.deepEqual(got, inputs.map(([right]) => right));
 });

@@ -6,7 +6,7 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { ID, OLD, OTHER, TASK, THIRD, TOPIC, WHOLE, answered, by, frozen, handed, link, listOf, read, readers, rows, say, trace, waiting, waitsWhole, world } = require('./support/one-decision-fixture.cjs');
+const { ID, OLD, OTHER, TASK, THIRD, TOPIC, WHOLE, answered, by, frozen, handed, link, listOf, load, read, readers, rows, say, trace, waiting, waitsWhole, world } = require('./support/one-decision-fixture.cjs');
 
 // ---- row 421 ----
 
@@ -20,6 +20,7 @@ const RECORDS = {
   'a bold ID': `${TOPIC}\n\n---\n\n**${ID}** OWNER-DECISION: the price stays.`,
   'the ID in code signs': `\`${ID}\` OWNER-DECISION: the price stays.`,
   'a replaced ID in front of the kind': `${TOPIC}\n\n---\n\n${ID} SUPERSEDES=${OLD} OWNER-DECISION: the price stays.`,
+  'a replaced ID right behind the sign': `${ID} OWNER-DECISION:SUPERSEDES=${OLD} the price stays.`,
   'the task\'s own series': `INT-TK${TASK}-2 OWNER-DECISION: the price stays.`,
   'a question it quotes': `${ID} OWNER-DECISION: yes to "does it stay?"`,
   'windows line ends': `${TOPIC}\r\n\r\n---\r\n\r\n${ID} OWNER-DECISION: the price stays.`,
@@ -77,6 +78,20 @@ test('(427) nothing else becomes a record by it', () => {
     'the replaced ID alone': `SUPERSEDES=${OLD}. OWNER-DECISION: the price stays.`,
   };
   assert.deepEqual(answers(still, answer => answer.takes), every(still, false));
+});
+
+test('(427) a replaced ID never hides a record: what is one without it is one with it', () => {
+  const { ownerRecords } = load('decision-history.cjs'), S = `SUPERSEDES=${OLD}`, hidden = [];
+  const heard = body => ownerRecords(421, [{ id: 1, body, created_at: '2026-12-20T00:00:00Z', user: { login: 'acme' } }], { prefix: 'INT-TK421-' }).length === 1;
+  let forms = 0;
+  for (const id of [ID, `**${ID}**`, `**${ID}`, `\`${ID}\``]) for (const front of ['', ` ${S}`, ` ${S},`]) for (const kind of ['OWNER-DECISION', '(OWNER-DECISION, SCOPE)', '**OWNER-DECISION**', 'SCOPE-CONFIRMED']) for (const beside of ['', ` ${S}`, S]) {
+    for (const sign of [':', '.', ':**', '.**', ':`', '']) for (const gap of ['', ' ', '  ', '\t']) for (const opens of ['', S, `${S}.`, `${S},`, `${S}:`, `**${S}**`, `${S} ${S}`]) for (const text of ['', ' The price stays.', ' - it stays.', ' Does it stay?']) {
+      const body = `${id}${front} ${kind}${beside}${sign}${gap}${opens}${text}`;
+      forms += 1;
+      if (heard(body.replace(/\s?SUPERSEDES=\w+(?:[.-]+\w+)*/g, '')) && !heard(body)) hidden.push(body);
+    }
+  }
+  assert.deepEqual([forms, hidden.slice(0, 5)], [96768, []]);
 });
 
 test('(421) a quote, a mention and a code block are no record to any reader', () => {

@@ -118,8 +118,8 @@ function unheard(issue, comments, options) {
 // Any account may write what these expressions read, before anybody asks who did, so none may take the same text in two ways: next
 // to each repeat stands a character that it cannot take itself.
 const OWNER_KIND = '(?:OWNER-DECISION|SCOPE-CONFIRMED)';
-// A replaced ID goes with the blank before it, but for one that opens the record's text: what stands behind it is the text then.
-const REPLACES = /(?<![:.][*_`]{0,3})\s?SUPERSEDES=\w+(?:[.-]+\w+)*/g;
+// A replaced ID goes with the blank before it, but for the blank behind the record's sign: what follows the ID is the text then.
+const REPLACES = /(?:(?<![:.][*_`]{0,3})\s)?SUPERSEDES=\w+(?:[.-]+\w+)*/g;
 const NO_TOPIC = /^(?:[>|]|```|~~~)|[<?\uff1f\u061f]|:[^\p{L}\p{N}:]*$/u;
 // Whether a record's line asks (`said`: what stands behind its stop): any question mark does, but for a question in closed double
 // quotes with a word before the first of them or behind the last, since a record may quote the question it answers.
@@ -163,31 +163,32 @@ function ownerReplacements(issue, comments, { prefix = null, ...options } = {}) 
   });
 }
 
-// The newest three of `unheard`'s comments as one line that says what a record takes, or null for none.
-function unheardText(found) {
-  const links = found.map(({ entry }) => entry).sort(byTime).reverse().slice(0, 3).map(entry => `[this comment](${entry.url})`);
+// The newest three of `unheard`'s comments as one line that says what a record takes, or null for none: a stranger's is not among them.
+function unheardText(all) {
+  const found = all.filter(({ comment }) => standing(comment) !== 'other'), links = found.map(({ entry }) => entry).sort(byTime).reverse().slice(0, 3).map(entry => `[this comment](${entry.url})`);
   return links.length ? `Not read as an owner decision: ${links.join(', ')}${found.length > 3 ? ` and ${found.length - 3} more` : ''}. A record's own line reads \`<record ID> OWNER-DECISION: <text>\` and asks nothing.` : null;
 }
 
 // One issue's trace analysed on its own. `explicit` is every record some read entry names in
-// SUPERSEDES= (records are global, so a child record can replace a parent record and back).
+// SUPERSEDES= (records are global, so a child record can replace a parent record and back). One by an account that GitHub gives no
+// standing (`outside`) confirms and replaces nothing: under a topic it is shown beside the latest.
 function analyseTrace(entries, explicit = new Set()) {
   const { tags, other: untagged } = groupByTag(entries);
   const replacedOne = entry => entry.record && explicit.has(entry.record);
   // An owner record without a topic stands until a record names it as replaced: none follows it under its topic.
   const topicless = untagged.filter(entry => entry.owner && !replacedOne(entry)), other = untagged.filter(entry => !topicless.includes(entry));
-  const confirmations = tags.get(CONFIRMATION_TAG) || [];
+  const confirming = tags.get(CONFIRMATION_TAG) || [], confirmations = confirming.filter(entry => !entry.outside);
   tags.delete(CONFIRMATION_TAG);
   const confirmedAt = confirmations.length ? confirmations.at(-1).created_at : null;
   const byRecord = new Map(entries.filter(entry => entry.record).map(entry => [entry.record, entry]));
-  const replacedBy = record => entries.find(entry => entry.supersedes.includes(record))?.record || null;
+  const replacedBy = record => entries.find(entry => !entry.outside && entry.supersedes.includes(record))?.record || null;
   const live = [];
   const replaced = [];
   for (const [tag, list] of tags) {
-    const latest = list.at(-1);
-    const latestReplaced = latest.record && explicit.has(latest.record);
-    if (!latestReplaced) live.push({ ...latest, replaces: list.length - 1, confirmed: Boolean(confirmedAt && latest.created_at <= confirmedAt) });
-    for (const entry of latestReplaced ? list : list.slice(0, -1)) {
+    const latest = list.findLast(entry => !entry.outside) ?? list.at(-1), at = list.indexOf(latest);
+    const stands = list.slice(at).filter(entry => !replacedOne(entry));
+    live.push(...stands.map(entry => ({ ...entry, replaces: entry === latest ? at : 0, confirmed: Boolean(confirmedAt && entry.created_at <= confirmedAt) })));
+    for (const entry of list.filter(each => !stands.includes(each))) {
       const isExplicit = Boolean(entry.record && explicit.has(entry.record));
       const basis = isExplicit ? 'explicit' : confirmedAt && latest.created_at <= confirmedAt ? 'confirmed' : 'inferred';
       replaced.push({ ...entry, tag, basis, by: isExplicit ? replacedBy(entry.record) : (latest.record || `comment ${latest.id}`) });
@@ -204,10 +205,10 @@ function analyseTrace(entries, explicit = new Set()) {
   }
   const otherReplaced = other.filter(replacedOne);
   return {
-    tags: tags.size, tagged: entries.length - untagged.length - confirmations.length, live, replaced, topicless,
+    tags: tags.size, tagged: entries.length - untagged.length - confirming.length, live, replaced, topicless,
     other: other.filter(entry => !otherReplaced.includes(entry)), other_replaced: otherReplaced, uncertain,
     untagged_records: other.filter(entry => entry.record && !otherReplaced.includes(entry)),
-    confirmation: confirmations.length ? { at: confirmedAt, url: confirmations.at(-1).url } : null,
+    confirmation: confirmations.length ? { at: confirmedAt, url: confirmations.at(-1).url } : null, unconfirmed: confirmations.length ? null : confirming.at(-1) ?? null,
     records: byRecord.size
   };
 }
@@ -228,10 +229,11 @@ function childHistory({ child, parent, childEntries, parentEntries }) {
   return result;
 }
 
+const byWhom = entry => `by ${entry.author || 'a deleted account'}, not known to write here`;
 function line(entry, extra = '') {
   const parts = [entry.date, entry.record || 'comment', `[${entry.summary}](${entry.url})`];
   if (entry.supersedes?.length) parts.push(...entry.supersedes.map(id => `SUPERSEDES=${id}`));
-  return `- ${parts.join(' · ')}${entry.owner && entry.outside ? ` · by ${entry.author || 'a deleted account'}, not known to write here` : ''}${extra}`;
+  return `- ${parts.join(' · ')}${entry.outside && (entry.owner || entry.tag) ? ` · ${byWhom(entry)}` : ''}${extra}`;
 }
 
 function capped(items, max, render) {
@@ -250,7 +252,7 @@ function traceLines(number, trace, { max, full }) {
   const out = [];
   out.push(trace.confirmation
     ? `Owner confirmation on #${number}: ${trace.confirmation.at.slice(0, 10)} ([${CONFIRMATION_TAG}](${trace.confirmation.url})). Lines marked "new" came after it.`
-    : `Owner confirmation on #${number}: none yet, so every live line below needs the owner's confirmation.`);
+    : `Owner confirmation on #${number}: none yet, so every live line below needs the owner's confirmation.${trace.unconfirmed ? ` [This one](${trace.unconfirmed.url}) is ${byWhom(trace.unconfirmed)}.` : ''}`);
   out.push(`#${number} live decisions (latest per tag):`);
   if (!trace.live.length) out.push('- none');
   const live = [...trace.live].sort((a, b) => b.created_at.localeCompare(a.created_at));

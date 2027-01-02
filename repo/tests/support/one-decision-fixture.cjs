@@ -101,4 +101,4 @@ function answered(fx, code, reason) {
   if (said.startsWith('taken')) { fx.look(); said = `${fx.open(code) ? 'back, ' : 'stays, '}${said}`; }
   return said;
 }
-module.exports = { ID, OLD, OTHER, TASK, THIRD, TOPIC, WHOLE, answered, by, frozen, handed, link, listOf, read, readers, rows, say, trace, waiting, waitsWhole, world };
+module.exports = { ID, OLD, OTHER, TASK, THIRD, TOPIC, WHOLE, answered, by, frozen, handed, link, listOf, load, read, readers, rows, say, trace, waiting, waitsWhole, world };

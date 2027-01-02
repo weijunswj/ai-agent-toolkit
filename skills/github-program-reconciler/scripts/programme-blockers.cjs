@@ -372,7 +372,7 @@ class BlockerFacts {
     return this.once(`note ${record} ${issue} ${issues}`, () => {
       const stood = issues.flatMap(n => (this.said(n, entry => (record ? entry.record === record : n === issue || namesTask(entry, issue))) || []).slice(0, 1)).map(({ entry }) => entry);
       const old = stood.find(entry => this.replaced(entry.record, issues)), by = old && this.replaced(old.record, issues);
-      const [meant] = record && !stood.length ? issues.map(n => this.newest(n, entry => entry.text.includes(record), 'unheard')).filter(Boolean) : [];
+      const [meant] = record && !stood.length ? issues.map(n => this.newest(n, entry => entry.record === record, 'unheard')).filter(Boolean) : [];
       if (meant) return `. ${meant.url} is not read as that record: its own line has to read "${record} OWNER-DECISION: <text>" and ask nothing`;
       return by ? `. ${old.record} is named as replaced in ${by.url}: name the record that stands, or if none does, post the owner's decision as a new record and name that one` : '';
     }) ?? '';

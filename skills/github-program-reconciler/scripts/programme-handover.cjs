@@ -211,8 +211,8 @@ function writeFile(transport, store, file, text, previous, { checked = false } =
 // a path on a computer or a secret shape is withheld behind its link, so one comment cannot block the whole file.
 // `list` holds comments bound to the reader of who can write here.
 function recentDecisions(state, history, binding, issue, list) {
-  const options = { repo: binding.repository, prefix: binding.record_prefix }, ours = ({ comment }) => standing(comment) !== 'other';
-  const unheard = history.unheardText(history.unheard(issue, list, options).filter(ours)), replacing = history.ownerReplacements(issue, list, options).filter(({ comment }) => standing(comment) === 'writer').map(({ entry }) => entry);
+  const options = { repo: binding.repository, prefix: binding.record_prefix };
+  const unheard = history.unheardText(history.unheard(issue, list, options)), replacing = history.ownerReplacements(issue, list, options).filter(({ comment }) => standing(comment) === 'writer').map(({ entry }) => entry);
   const replaced = ({ tag, record, created_at: at }) => !tag && replacing.some(entry => entry.created_at > at && entry.supersedes.includes(record));
   const said = history.decisions(issue, list, options).filter(({ entry }) => !replaced(entry))
     .sort((a, b) => b.entry.created_at.localeCompare(a.entry.created_at) || Number(b.entry.id) - Number(a.entry.id));
