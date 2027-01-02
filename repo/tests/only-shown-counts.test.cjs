@@ -249,6 +249,8 @@ const PLACES = {
     ['a ~~ b\nRefs #7\nc~~', '7'], ['a\n|-|   \nb\n\nRefs #7\n\n# c   #   \nRefs #8', '7 8'], ['~~a\nRefs #7\nb ~~ c~~\nRefs #8', '8'], ['a ~~b\nRefs #7\nc ~~ d~~\n\n<video>\n\nRefs #8', '']],
   'the title of a definition that holds its own sign': [
     ['[a]: b "c\\"\nRefs #7\nd"', ''], ['Refs #8\n\n[a]: b "c\nRefs #7\nd\\" e"', '8'], ['[a]: b "c\\\\"\nRefs #7', ''], ['Refs #7\n\n[a]: b "c\\"\nRefs #8\n\n<svg>\n\nRefs #9', '7']],
+  'the most brackets that an address opens': [
+    [`[a](b${'('.repeat(32)}c "d\nRefs #7\ne")`, ''], [`[a](b${'('.repeat(33)}c "d\nRefs #7\ne")\nRefs #8`, '7 8'], [`[a](b${'('.repeat(32)}c${')'.repeat(32)} "d\nRefs #7\ne")\n[f](g${'('.repeat(33)}h${')'.repeat(33)} "i\nRefs #8\nj")`, '8'], [`[a](b${'('.repeat(33)}c "d\nRefs #7\ne")\n\n<video>\n\nRefs #8`, '7']],
 };
 for (const [place, inputs] of Object.entries(PLACES)) test(`what hides or shows a line, four times each: ${place}`, () => {
   assert.deepEqual(inputs.map(([body]) => [body, finder.memberLines(body).links.map(line => line.slice('Refs #'.length)).join(' ')]), inputs);
@@ -286,8 +288,13 @@ const described = body => {
 const recordOf = body => said(rows.recordClaim(`${TAG.recorded}\n\n${body}`, { task: 7, pr: 9 }));
 const settledByMerges = bodies => [...rows.mergedSettled(bodies.map((body, at) => ({ merged_at: TAG.at(at + 1), claim: rows.prClaims(`Refs #7\n\n${body}`).claims.get(7) })))].join(' ');
 const links = body => finder.memberLines(body).links;
+const checked = body => packLines(body).filter(({ seen, under, text }) => seen && under && text.startsWith('row-')).map(({ text }) => text);
 const DOUBT = `${UNSURE}\n\n`;
 Object.assign(TAKES, {
+  'a line under the heading, by the pack check': [checked, [
+    [`${H}\n\nrow-1: a\n\n${DOUBT}row-2: b`, ['row-1: a']], [`${DOUBT}${H}\n\nrow-1: a`, []], [`${H}\n\n- row-1: a\n\n~~b\nrow-2: b\nc~~\n\nrow-3: c`, ['row-1: a', 'row-3: c']], [`${H}\n\n[a](b(c "d\nrow-1: a\ne")\n\nrow-2: b\n\n## Other\n\nrow-3: c`, ['row-2: b']]]],
+  'the route stamp behind a doubt or in an address': [routed, [
+    [`[a](b(c "d\n${STAMP}\ne")`, 'its page does not show its G1 route stamp as text'], [`${STAMP}\n\n${DOUBT}Refs #7`, null], [`${DOUBT}a\n\n${STAMP}`, 'its page does not show its G1 route stamp as text'], [`${STAMP}\n\n${DOUBT}${STAMP}`, "its body has 2 route stamp lines; the G1 builder's one stays"]]],
   'an undo in a record comment': [stateOf, [
     [['Rows: 1', `${DOUBT}Rows: 1 (undo)`], 'not started'], [['Rows: 1', `Rows: 2\n\n${DOUBT}Rows #7: 1 (undo)`], 'not started'],
     [['Rows: 1', `${DOUBT}Rows: 1 (undo)`, 'Rows: 1'], 'done'], [['Rows: 1', '~~a\nRows: 1 (undo)\nb~~'], 'done']]],
