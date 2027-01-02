@@ -285,4 +285,4 @@ function asked(environment = process.env) {
   return { worlds: [...sets.values()].map((set, at) => set[(at * 7919) % set.length]), whole: true };
 }
 
-module.exports = { A, B, ELSEWHERE, ITS, KINDS, NOW, REPOSITORY, SECOND, THIRD, WAITS, answer, asked, buildsOf, drawn, headOf, iso, nameOf, onFirst, ordersFor, record, sayable, theSecond, truth, waiting, worlds, wrongs };
+module.exports = { A, B, ELSEWHERE, ITS, KINDS, NOW, REPOSITORY, SECOND, THIRD, WAITS, answer, asked, buildsOf, document, drawn, headOf, iso, nameOf, onFirst, ordersFor, record, sayable, theSecond, truth, waiting, worlds, wrongs };
