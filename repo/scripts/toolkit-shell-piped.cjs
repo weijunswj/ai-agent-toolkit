@@ -228,10 +228,10 @@ class HandedTexts {
     const xargs = starts(/^xargs$/); if (xargs >= 0 && (name ? !onlyText(name) : plainWords(said.slice(xargs + 1)).some(word => /^[^-\d]/.test(word)))) return true;
     // What runs its words as a command may be given one by a document or a here-string too.
     if ((MAKES_SCRIPT.test(first) && !inBash) || (/^(?:watch|iex|invoke-expression)$/.test(name) && words.some(word => /^\d*<</.test(word)))) return true;
-    // Each command of a shell's script is asked these two by itself, whatever the words around it said: whether it reads its input, its words with their
-    // redirections too, and whether a value stands in its place. Only the two ways out below stand in front of them, each for its one case. Named
+    // Each command of a shell's script is asked these two by itself, whatever the words around it said: whether it reads its input, and
+    // whether a value stands in its place. Only the two ways out below stand in front of them, each for its one case. Named
     // failure: where the first was asked of the outer words alone, every word of those that was misread let a text go.
-    if (readsStdin(given ? own : bare) || (given && readsStdin(words.filter(word => !HEREDOC.test(word))))) { if (inBash && ONLY_POWERSHELL.test(name)) return this.splits; const seen = startsText(call.plain); if (seen) this.#add(call.plain); return !seen; }
+    if (readsStdin(given ? own : bare)) { if (inBash && ONLY_POWERSHELL.test(name)) return this.splits; const seen = startsText(call.plain); if (seen) this.#add(call.plain); return !seen; }
     // A value alone is printed in PowerShell, and run behind &, a dot or a program that starts another, or where env splits a text.
     const printed = (powershell && !isWrapped(said, words) && !this.splits) || (psLike && /^["']?\$_\b/.test(first) && (this.block ??= /(?:^|[\s|;])(?:%|\?|foreach(?:-object)?|where(?:-object)?)\s*\{/i.test(this.#text)));
     if (first === '$' && (second !== ']]' || this.#isBroughtTo([]))) return true;

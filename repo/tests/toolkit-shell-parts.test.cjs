@@ -40,7 +40,8 @@ test('a script read as it stands keeps its words as they stand', () => {
   const lines = each(['cmd', 'cmd.exe', 'env A=1 cmd', 'timeout 5 cmd'], ['/c', '/C', '/q /c', '/d /s /c'], ['sh f.sh', 'bash f.sh x', "sh /c 'echo a'"]).map(words => words.join(' '));
   assert.deepEqual(others(lines.map(shell => `${shell} <<< 'T'`), ALL), []);
 });
-test('cmd that Bash gives one slash is a shell that reads its input', () => {
+test('cmd that Bash gives one slash, or a glued word with one in it, is a shell that reads its input', () => {
+  assert.deepEqual(['//cdir/b x', '//cver/x y'].flatMap(words => WAYS(`cmd ${words}`)).filter(line => held(SHARED, put(line, LAUNCH))[0] + closes(put(line, CLOSE))[0] !== 'rr'), []);
   const lines = each(['cmd', 'cmd.exe', 'env A=1 cmd', 'tool cmd'], ["/c 'echo a'", '/c dir', '/q /c dir', '/c sh f.sh', '/r dir']).flatMap(words => WAYS(words.join(' ')));
   assert.deepEqual([...new Set(lines)].flatMap(line => { const got = said(line); return /^rrr. rrr.$/.test(got) ? [] : [`${got} | ${line}`]; }), []);
 });
@@ -73,6 +74,10 @@ test('a shell behind a program nobody knows is read however many options stand i
   assert.deepEqual(others(["tool bash -e -u -x -v -o pipefail -c 'T'", "echo 'T' | tool bash -e -u -x -v -o pipefail -c 'cat | sh'"], ALL), []);
 });
 // A line of the same form that holds no act runs.
+test('a shell that runs its own script or file and not its input is left alone in bash', () => {
+  const lines = ["echo 'T' | cmd //c more", "echo 'T' | cmd //d/s/c more", "'T' | pwsh /nologo f.ps1", "'T' | pwsh f.ps1 /c x", "echo 'T' | bash f.sh", "echo 'T' | bash -o x f.sh", "echo 'T' | su -c ls me", "echo 'T' | su --command ls me", "echo 'T' | iex -ov v 'ls'"];
+  assert.deepEqual(lines.filter(line => held(SHARED, put(line, LAUNCH))[0] + closes(put(line, CLOSE))[0] !== 'pp'), []);
+});
 test('the same shells with a harmless text run', () => {
   const lines = [...Object.entries(SPACED).flatMap(([name, path]) => (READS[name] || READS.posix).flatMap(words => FED(`${path} ${words}`))), "'T' | pwsh -o Text -c ls", "echo 'T' | bash +", "bash -c +x 'T'", "bash -ceo pipefail 'T'", "cmd /c sh f.sh <<< 'T'", "echo 'T' | tool pwsh -NoProfile -ep Bypass -o Text -c ls"];
   assert.deepEqual(lines.filter(line => `${held(SHARED, put(line, 'echo a'))} ${closes(put(line, 'echo a'))}` !== 'pppp pppp'), []);
