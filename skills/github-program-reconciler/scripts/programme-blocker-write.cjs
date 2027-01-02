@@ -41,6 +41,9 @@ const wordsOf = text => (text.includes(': ') ? text.slice(text.indexOf(': ') + 2
 // Whether a blocker's words are about the owner's test: `the owner's test`, `owner UAT`, `the owner tests it`, `a test by the owner`.
 const OWNER_TEST_WORDS = /\bowner(?:['\u2019]s)?(?: [a-z-]+)? (?:uat|tests?|testing|tested)\b|\b(?:uat|tests?|testing|tested) (?:by the owner|(?:that )?the owner (?:runs|does))\b/i;
 
+// A note that reads as if something in it were waited for too, as "the reader lands first", "once it ships" or "follows the audit".
+const CONDITION = /\b(?:until|unless|once|after|as soon as|only (?:if|when)|waits?|waiting|has to|have to|must|depends on|needs? (?:to|#\d+)|(?<!as )follows?)\b|\bfirst(?=\s*(?:$|[(.,;)]))/i;
+
 class BlockerWrite {
   constructor({ ProgrammeError, binding, request, repository, facts = new BlockerFacts({ request, repository, pageRows: rowReader({ request, repository }) }) }) {
     Object.assign(this, { ProgrammeError, binding, facts });
@@ -74,10 +77,14 @@ class BlockerWrite {
     return own ? this.page(issue, own.text)?.body ?? null : null;
   }
 
-  // What the writer is told of each blocker it adds that a pass could end but for its other words, or null.
+  // What the writer is told of each blocker it adds that a pass could end but for its other words, and of each that it ends whatever
+  // its note names, or null.
   static note(previous = [], next = []) {
-    const worded = next.filter(text => !previous.includes(text) && blockerWait(text) && blockerWait(text).kind !== 'owner' && !endsItself(text));
-    return worded.length ? `${worded.map(text => `"${text.slice(0, text.indexOf(': '))}"`).join(', ')} will not end by itself once met, as nothing says its other words are no wait. If they only explain, write them behind \`note:\`, such as \`${worded[0].slice(0, worded[0].indexOf(': '))}: note: ...\`; a second wait is a blocker of its own.` : null;
+    const added = next.filter(text => !previous.includes(text) && blockerWait(text) && blockerWait(text).kind !== 'owner');
+    const named = list => list.map(text => `"${text.slice(0, text.indexOf(': '))}"`).join(', ');
+    const worded = added.filter(text => !endsItself(text)), noted = added.filter(text => endsItself(text) && CONDITION.test(wordsOf(text)));
+    const ends = noted.length ? `${named(noted)} ends by itself once met: nothing in its \`note:\` is waited for. If those words name something else to wait for, write that as a blocker of its own.` : null;
+    return [worded.length ? `${named(worded)} will not end by itself once met, as nothing says its other words are no wait. If they only explain, write them behind \`note:\`, such as \`${worded[0].slice(0, worded[0].indexOf(': '))}: note: ...\`; a second wait is a blocker of its own.` : null, ends].filter(Boolean).join(' ') || null;
   }
 
   waitsOnRow(text, wait) {
