@@ -87,8 +87,8 @@ const sameReturn = (a, b) => Boolean(a && b) && a.id === b.id && a.at_head === b
 // A failure is kept locally; the next journal write of the same work carries its code so the controller sees it, and
 // `show --session` lists the recent ones. The message never holds a secret: it is the error code's text.
 // `lost` are queued turns of one piece of work that were not written: the failure is theirs, whatever the chat is on now.
-// `entry` is the return the turn gave, where its block could be read and its id was free.
-function recordError(hash, code, message, deps = {}, { lost = null, entry: given = null } = {}) {
+// `entry` is the return the turn gave, where its block could be read and its id was free; `why` what kept its block out.
+function recordError(hash, code, message, deps = {}, { lost = null, entry: given = null, why = null } = {}) {
   try {
     const errors = readErrors(hash, deps);
     const open = openErrors(errors);
@@ -106,7 +106,7 @@ function recordError(hash, code, message, deps = {}, { lost = null, entry: given
     const gave = lost?.length === 1 && validQueueItem(lost[0]) ? lost[0].entry : given;
     const named = gave ? { id: gave.return_id, at_head: gave.at_head ?? null } : null;
     const returned = !before || (again && sameReturn(before.returned, named)) ? named : null;
-    saveErrors(hash, [{ code: entry.code, at, repository, repo_root, issue, assignment, turns, turn: lost ? before?.turn : deps.turn, returned }, ...open.filter(error => error !== before)], [...errors.recent, entry], deps);
+    saveErrors(hash, [{ code: entry.code, at, repository, repo_root, issue, assignment, turns, turn: lost ? before?.turn : deps.turn, returned, ...(why ? { why: why.slice(0, 300) } : {}) }, ...open.filter(error => error !== before)], [...errors.recent, entry], deps);
   } catch { /* the hook never fails because its error log could not be written */ }
 }
 
@@ -145,26 +145,24 @@ function collectFacts(repoRoot, deps = {}) {
   };
 }
 
-// The requests older Toolkit copies refuse in a journal: recorded only once the binding's min_toolkit
-// reads them (programme-readers.cjs RETURN_VERDICTS_READERS_SINCE, INT-TK421-1638).
-const GATED_VERDICTS = ['READY_FOR_G2', 'PLAN_READY'];
-
 // The executor's typed return, from the last ```toolkit-return block its final message shows as one of its own: one
 // inside another code block, a comment or a quote is somebody's old one or a sample, and is no return and no error.
 //   return_id: g1-r2
-//   verdict_requested: ACCEPT        (or WAITING_OWNER, READY_FOR_G2, PLAN_READY, or none)
+//   verdict_requested: ACCEPT        (one of programme-state.cjs REQUESTED_VERDICTS and no word more, or none)
 //   at_head: <full 40-character SHA>
 //   next_action: one line
 //   blockers: first; second
 // A line more, `name: value` with a name of one word, is passed over (#1808 row 445: 171 of 920 builders' returns had one, as
 // `pr:` or `tier:`), beside all five of these only, and it changes none of them. Refused: a name given twice, one of the five in
-// another spelling, and a line with no such name or set in deeper than the first, which may go on with the line above it.
+// another spelling, and a line with no such name or set in deeper than the first, which may go on with the line above it. `why` says
+// what was wrong in a refused one, never with its own words.
 function parseReturnBlock(message) {
-  if (typeof message !== 'string' || !message.includes('```toolkit-return')) return { entry: null, error: null };
+  if (typeof message !== 'string' || !message.includes('```toolkit-return')) return { entry: null, error: null, why: null };
+  const refused = why => ({ entry: null, error: 'RETURN_BLOCK_INVALID', why });
   const own = require('./github-page.cjs').readPage(message).lines.filter(line => line.text.includes('```toolkit-return') && !(line.sure && (line.kind === 'code' || line.hidden || line.quote)));
   const blocks = own.filter(line => line.kind === 'mark').map(line => RETURN_BLOCK.exec(message.slice(line.start))).filter(found => found?.index <= found?.input.indexOf('\n'));
   // One it shows in another way, as below a raw tag, is said to be unreadable.
-  if (!blocks.length) return { entry: null, error: own.length ? 'RETURN_BLOCK_INVALID' : null };
+  if (!blocks.length) return own.length ? refused('it does not stand as a closed code block of its own') : { entry: null, error: null, why: null };
   const fields = {};
   const names = new Set();
   const lines = blocks.at(-1)[1].split(/\r?\n/).filter(line => line.trim());
@@ -172,11 +170,13 @@ function parseReturnBlock(message) {
     const [, indent, label, value] = /^(\s*)([A-Za-z][\w-]*)\s*:\s*(.*?)\s*$/.exec(line) || [];
     const name = label?.toLowerCase().replaceAll('-', '_');
     const own = RETURN_KEYS.includes(label);
-    if (!label || names.has(name) || (!own && indent.length > lines[0].search(/\S/))) return { entry: null, error: 'RETURN_BLOCK_INVALID' };
+    if (names.has(name)) return refused(`${RETURN_KEYS.includes(name) ? name : 'a name that is none of the five'} is given twice`);
+    if (!label || (!own && indent.length > lines[0].search(/\S/))) return refused('a line of it is no `name: value` line of its own');
     names.add(name);
     if (own) fields[label] = value;
   }
-  if (names.size > Object.keys(fields).length && !RETURN_KEYS.every(key => Object.hasOwn(fields, key))) return { entry: null, error: 'RETURN_BLOCK_INVALID' };
+  const missing = RETURN_KEYS.find(key => !Object.hasOwn(fields, key));
+  if (names.size > Object.keys(fields).length && missing) return refused(`${missing} is missing, or spelled another way, beside a line that is none of the five`);
   const verdict = !fields.verdict_requested || /^none$/i.test(fields.verdict_requested) ? null : fields.verdict_requested.toUpperCase();
   const entry = {
     return_id: fields.return_id || '',
@@ -185,10 +185,25 @@ function parseReturnBlock(message) {
     next_action: fields.next_action || null,
     blockers: (fields.blockers || '').split(';').map(item => item.trim()).filter(item => item && !/^none$/i.test(item)),
   };
+  const problem = returnProblem(entry);
+  return problem ? refused(problem) : { entry, error: null, why: null };
+}
+
+// What is wrong with a return, opening on its field, or null: the journal's own check, in the words of who writes the block.
+function returnProblem(entry) {
   const state = require('./programme-state.cjs');
   const probe = { schema: state.SCHEMA.journal, repository: 'probe/probe', issue: 1, assignment: 'probe', session_hash: '0'.repeat(16),
     completion_mode: 'native', route: null, seq: 1, checkpoint: null, returns: [entry], last_error: null };
-  return state.validateJournal(probe).length ? { entry: null, error: 'RETURN_BLOCK_INVALID' } : { entry, error: null };
+  return state.validateJournal(probe)[0]?.replace('returns[0].', '').replace(/ or null$/, ' or none, with no word more') ?? null;
+}
+
+// The controller reads a failure from the journal, which holds its code and time alone: the code of a refused return names the
+// field, or the min_toolkit it waits for, and journalWhy says what counts there. Null for any other code.
+const journalCode = ({ code, why }) => (part => (part ? `${code}_${part.toUpperCase()}` : code))([...RETURN_KEYS, 'min_toolkit'].find(key => why?.startsWith(key)));
+function journalWhy(code) {
+  const part = /^RETURN_BLOCK_INVALID_(.+)$/.exec(code)?.[1].toLowerCase();
+  if (part === 'min_toolkit') return 'min_toolkit is below the first release that reads what it requests';
+  return RETURN_KEYS.includes(part) ? returnProblem({ return_id: 'r', verdict_requested: null, at_head: null, next_action: null, blockers: [], [part]: '' }) : null;
 }
 
 function newJournal({ repository, issue, assignment, hash, route, facts = null }) {
@@ -381,8 +396,9 @@ function runCheckpoint({ sessionId, message = null }, given = {}) {
   if (!local.repo_root || !fs.existsSync(path.join(local.repo_root, state.BINDING_FILE))) return { outcome: 'UNBOUND' };
   const current = governanceStateOf(local.repo_root, deps);
   const parsed = parseReturnBlock(message);
+  const sayRefused = () => { if (parsed.error) recordError(hash, parsed.error, `The toolkit-return block could not be read, so it was not recorded: ${parsed.why}.`, deps, { why: parsed.why }); };
   const queueTurn = () => {
-    if (parsed.error) recordError(hash, parsed.error, 'The toolkit-return block could not be read; it was not recorded.', deps);
+    sayRefused();
     const facts = collectFacts(local.repo_root, deps);
     // Each turn names the repository, issue and assignment it belongs to; a replay skips any other.
     const queued = queueEntry(hash, { at: deps.now ? deps.now() : new Date().toISOString(), repository: String(local.repository).toLowerCase(), repo_root: local.repo_root, issue: local.issue, assignment: local.assignment, facts, entry: parsed.entry }, deps);
@@ -413,12 +429,11 @@ function runCheckpoint({ sessionId, message = null }, given = {}) {
   }
   const { doc: previous, sha } = read;
   if (!previous) throw new ProgrammeError('JOURNAL_MISSING', `The journal for assignment ${local.assignment} is missing from the store; bind again.`);
-  if (parsed.error) recordError(hash, parsed.error, 'The toolkit-return block could not be read; it was not recorded.', deps);
+  sayRefused();
   // A request older copies refuse waits for the binding's min_toolkit (readers first): until then the
   // return is not recorded, this turn's or a queued one's, and the error says why.
   const readers = require('./programme-readers.cjs');
-  const returnsRead = readers.readersReady(binding, readers.RETURN_VERDICTS_READERS_SINCE);
-  const waits = entry => Boolean(entry) && !returnsRead && GATED_VERDICTS.includes(entry.verdict_requested);
+  const waits = entry => (since => Boolean(since) && !readers.readersReady(binding, since))(readers.verdictReadersSince(entry?.verdict_requested));
   const allowed = entry => (waits(entry) ? null : entry || null);
   const facts = collectFacts(local.repo_root, deps);
   // Queued turns first, in order, then this one, folded into one journal write.
@@ -431,14 +446,15 @@ function runCheckpoint({ sessionId, message = null }, given = {}) {
   const hadQueue = loaded.entries.length || loaded.expired.length || loaded.invalid.length;
   const held = [...queued.map(item => item.entry), parsed.entry].filter(waits);
   if (held.length) {
-    recordError(hash, 'RETURN_BLOCK_INVALID', `The toolkit-return block requests ${[...new Set(held.map(entry => entry.verdict_requested))].join(' and ')}, which Toolkit copies before ${readers.RETURN_VERDICTS_READERS_SINCE} cannot read, and the repository's min_toolkit is below it, so the return was not recorded; report it in the thread for the controller's return --record.`, deps, { entry: held.length === 1 ? held[0] : null });
+    const asks = [...new Set(held.map(({ verdict_requested: asked }) => `requests ${asked}, which Toolkit copies before ${readers.verdictReadersSince(asked)} cannot read`))].join(' and ');
+    recordError(hash, 'RETURN_BLOCK_INVALID', `The toolkit-return block ${asks}, and the repository's min_toolkit is below it, so the return was not recorded; report it in the thread for the controller's return --record.`, deps, { entry: held.length === 1 ? held[0] : null, why: `min_toolkit is too low: it ${asks}` });
   }
   // Only a failure of the work this journal is for is told in it, and ended by it.
   const pending = openErrors(readErrors(hash, deps)).find(error => workKey(workOf(error, local)) === workKey(local));
   let next = previous;
   let changed = false;
   let lastIdError = null;
-  for (const item of [...queued, { facts, entry: parsed.entry, lastError: pending && { code: pending.code, at: pending.at } }]) {
+  for (const item of [...queued, { facts, entry: parsed.entry, lastError: pending && { code: journalCode(pending), at: pending.at } }]) {
     const step = nextJournal(next, { facts: item.facts, entry: allowed(item.entry), lastError: item.lastError || null });
     if (step.error) lastIdError = step.error;
     if (step.doc) { next = step.doc; changed = true; }
@@ -487,10 +503,10 @@ function localSessionsFor(root, deps = {}) {
 // that very turn's own, as another says nothing of what was lost.
 const FAILED_RECORD = /^record-[0-9a-f]{16}-\d{0,20}$/;
 const failedRecords = (deps = {}) => localBindings(deps).flatMap(binding => openErrors(readErrors(binding.session_hash, deps)).map(error => {
-  const [{ code, at, turns, returned = null }, hash, work] = [error, binding.session_hash, workOf(error, binding)];
+  const [{ code, at, turns, returned = null, why = null }, hash, work] = [error, binding.session_hash, workOf(error, binding)];
   const task = work.issue ? `#${work.issue}, assignment ${work.assignment || '(none)'}` : `a task it does not name (its chat is on #${binding.issue} now)`;
   const others = turns > 1 ? `, after ${turns - 1} other failed turn${turns > 2 ? 's' : ''} there` : '';
-  return { name: `record-${hash}-${String(at ?? '').replace(/\D/g, '').slice(0, 20)}`, hash, ...work, code, at, returned, whose: `${task}, at ${String(at).slice(0, 16)}Z${others}`,
+  return { name: `record-${hash}-${String(at ?? '').replace(/\D/g, '').slice(0, 20)}`, hash, ...work, code, why, at, returned, whose: `${task}, at ${String(at).slice(0, 16)}Z${others}`,
     byHand: returned ? `Its own return, ${returned.id} ${returned.at_head ? `at ${returned.at_head.slice(0, 7)}` : 'with no head'}, recorded by hand ends the line.` : 'It is not known which return was lost, so none recorded by hand ends the line.' };
 }));
 const failedRecordsAt = (root, deps = {}) => failedRecords(deps).filter(entry => samePath(entry.repo_root, root));
@@ -530,6 +546,6 @@ function runHook(input, deps = {}) {
 
 module.exports = Object.freeze({
   BINDING_SCHEMA, HOOK_DEADLINE_MS, sessionHash, sessionsDir, bindingFile, errorsFile, readLocalBinding, writeLocalBinding,
-  readErrors, recordError, sameReturn, clearPending, collectFacts, parseReturnBlock, newJournal, nextJournal, runCheckpoint, runHook, githubGovernanceOn,
+  readErrors, recordError, sameReturn, clearPending, collectFacts, parseReturnBlock, journalWhy, newJournal, nextJournal, runCheckpoint, runHook, githubGovernanceOn,
   queueFile, readQueue, QUEUE_LIMIT, QUEUE_MAX_AGE_MS, localBindings, localSessionsFor, FAILED_RECORD, failedRecords, failedRecordsAt, queueSummary, discardQueuesFor,
 });

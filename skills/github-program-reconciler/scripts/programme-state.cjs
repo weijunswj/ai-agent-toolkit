@@ -124,7 +124,7 @@ const ROTATION_PASSES = 12;
 const BOARD_REDRAW_MS = 60 * 60 * 1000;
 const VERDICTS = ['ACCEPT', 'REOPEN', 'WAITING_OWNER'];
 const RETURN_MODES = ['native', 'toolkit_assisted'];
-const REQUESTED_VERDICTS = ['ACCEPT', 'WAITING_OWNER', 'READY_FOR_G2', 'PLAN_READY'];
+const REQUESTED_VERDICTS = ['ACCEPT', 'WAITING_OWNER', 'READY_FOR_G2', 'PLAN_READY', 'PASS', 'FAIL'];
 const ASSIGNMENT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$/;
 const RETURN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
 const SESSION_HASH = /^[0-9a-f]{16}$/;
@@ -2227,7 +2227,7 @@ function validateJournal(doc) {
     check(errors, isObject(entry) && RETURN_ID.test(String(entry.return_id)), `returns[${index}].return_id must be a return id`);
     check(errors, !ids.has(entry?.return_id), `returns[${index}].return_id is repeated`);
     ids.add(entry?.return_id);
-    check(errors, optional(entry?.verdict_requested, value => REQUESTED_VERDICTS.includes(value)), `returns[${index}].verdict_requested must be ACCEPT, WAITING_OWNER, READY_FOR_G2, PLAN_READY or null`);
+    check(errors, optional(entry?.verdict_requested, value => REQUESTED_VERDICTS.includes(value)), `returns[${index}].verdict_requested must be ${REQUESTED_VERDICTS.join(', ')} or null`);
     check(errors, optional(entry?.at_head, isSha), `returns[${index}].at_head must be a full 40-character SHA or null`);
     check(errors, isOptionalText(entry?.next_action), `returns[${index}].next_action must be text of at most ${JOURNAL_TEXT_LIMIT} characters or null`);
     check(errors, Array.isArray(entry?.blockers) && entry.blockers.every(value => isText(value) && value.length <= JOURNAL_TEXT_LIMIT), `returns[${index}].blockers must be a list of text`);
@@ -2755,7 +2755,7 @@ function interruptJob(doc, { reason }) {
 function gateReturns() {
   const { GateReturns } = require('./programme-gate-returns.cjs');
   return new GateReturns({ LIVE_GATE_STATES, ASSIGNMENT_ID, RETURN_ID, SESSION_HASH, VERDICTS, isDecisionHolder, jobsOf, shortSha,
-    changeJob, keepHeads, assignmentRole, logGate, needsReason, clone, optional, isInt, isObject, isSha, isText });
+    changeJob, keepHeads, assignmentRole, logGate, needsReason, clone, journalWhy: code => require('./programme-checkpoint.cjs').journalWhy(code), optional, isInt, isObject, isSha, isText });
 }
 const recordReturn = (...args) => gateReturns().recordReturn(...args);
 const consumeReturn = (...args) => gateReturns().consumeReturn(...args);
@@ -12757,7 +12757,7 @@ module.exports = Object.freeze({
   get IssueClosureGuard() { return require('./issue-closure.cjs').IssueClosureGuard; },
   // The closing check's row readers (programme-rows.cjs), for callers that load only this module.
   get closureRows() { return require('./programme-rows.cjs').closureRows; },
-  SCHEMA, ASSIGNMENT_ID, BINDING_FILE, HELD_PACKAGE, RETIRED_BINDING_KEYS, withoutRetiredKeys, withoutRetiredKeysText, CLASSES, LIFECYCLES, PATCHABLE_CHILD_FIELDS, PATCHABLE_PARENT_FIELDS, BLOCK_SOURCE, BLOCK_NAME, TRACE_BLOCK_NAME,
+  SCHEMA, ASSIGNMENT_ID, BINDING_FILE, HELD_PACKAGE, RETIRED_BINDING_KEYS, withoutRetiredKeys, withoutRetiredKeysText, CLASSES, LIFECYCLES, REQUESTED_VERDICTS, PATCHABLE_CHILD_FIELDS, PATCHABLE_PARENT_FIELDS, BLOCK_SOURCE, BLOCK_NAME, TRACE_BLOCK_NAME,
   ProgrammeError, stopIfRunsRefused, graphqlData, GitHubTransport, StateStore, STORE_BACKENDS, ProgrammeGraphReader, GitHubMutator, Reconciler,
   canonical, canonicalText, contentDigest, sameState, validateParent, validateChild, validateBinding, bindingEnabled, assertValid, loadBinding,
   REFRESH_MARK, workingChats, ghFailure, storedFile, graphPr, claimsIssue, claimsFor,

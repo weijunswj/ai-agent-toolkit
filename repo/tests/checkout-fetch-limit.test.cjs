@@ -217,6 +217,7 @@ const IN_SCRIPTS = Object.freeze({
   'repo/scripts/toolkit-cloud-workflows-land.cjs fetch': [1, `${PERSON}the branches a refresh lands`],
   'repo/scripts/toolkit-cloud-workflows-refresh.cjs fetch': [1, `${PERSON}the default branch's head, where the checkout lacks it`],
   'repo/scripts/toolkit-attribution-guard.cjs fetch': [1, 'nothing: a list of Git words'],
+  'repo/scripts/toolkit-gate-chats.cjs fetch': [1, 'nothing: the name of a setting it reads in the config of a clone'],
   'repo/scripts/generate-n8n-stack-launcher-flow.cjs pull': [1, 'nothing of Git: Docker images, on a computer'],
   'skills/secure-ci-cd/scripts/ci-checkup.cjs fetch': [1, 'nothing: a list of words of package managers'],
 });

@@ -110,7 +110,7 @@ blockers: none yet; owner UAT pending
 ```
 ````
 
-`verdict_requested` is `ACCEPT`, `WAITING_OWNER`, `READY_FOR_G2`, `PLAN_READY` or empty; `blockers` are separated by `;`. A line more, `name: value` with a one-word name, is passed over beside all five; a name given twice, or a line with none, makes the block unreadable. The hook records a return that requests `READY_FOR_G2` or `PLAN_READY` only once the merged binding's `min_toolkit` is at or above `RETURN_VERDICTS_READERS_SINCE` (`programme-readers.cjs`), as older copies refuse those values; until then the return is not recorded and its error says why. A request is only a request: the controller decides with `return --consume`.
+`verdict_requested` is one word: `READY_FOR_G2` from a builder, `PLAN_READY` from a planner, `PASS` or `FAIL` from a reviewer, `ACCEPT` or `WAITING_OWNER` where one of those is asked for, or `none`. A link, a commit or a note beside the word makes the block unreadable: put it in `next_action`. `blockers` are separated by `;`. A line more, `name: value` with a one-word name, is passed over beside all five; a name given twice, or a line with none, makes the block unreadable. The hook records a return with one of the first four only once the merged binding's `min_toolkit` is at or above `RETURN_VERDICTS_READERS_SINCE`, or for `PASS` and `FAIL` `RETURN_RESULTS_READERS_SINCE` (`programme-readers.cjs`), as older copies refuse those values. A return that is not recorded is told to the controller, with the field that was wrong and the values that count. A request is only a request: the controller decides with `return --consume`.
 
 ## 3. Completion mode
 

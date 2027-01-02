@@ -125,18 +125,18 @@ function startedModel(entries) {
   return null;
 }
 
-// The skill names a main-thread entry loads: a Skill tool call's `skill`, or a typed
-// `/<skill>` command.
-function loadedSkills(entry) {
+// The skill names a main-thread entry loads: a Skill tool call's `skill`, unless its answer in `entries` says that it failed, or
+// a typed `/<skill>` command, which opens the app's own message.
+function loadedSkills(entry, entries) {
   if (entry.isSidechain) return [];
   const content = entry.message && entry.message.content;
   if (entry.type === 'assistant' && Array.isArray(content)) {
-    return content.filter(part => part && part.type === 'tool_use' && part.name === 'Skill' && part.input && typeof part.input.skill === 'string')
+    return content.filter(part => part && part.type === 'tool_use' && part.name === 'Skill' && part.input && typeof part.input.skill === 'string' && !entries.some(({ message }) => Array.isArray(message?.content) && message.content.some(each => each?.tool_use_id === part.id && each.is_error === true)))
       .map(part => part.input.skill.trim().replace(/^\//, ''));
   }
   if (entry.type !== 'user') return [];
   const texts = typeof content === 'string' ? [content] : Array.isArray(content) ? content.filter(part => part && part.type === 'text').map(part => String(part.text)) : [];
-  return texts.flatMap(text => [...text.matchAll(/<command-name>\/?([^<\s]+)<\/command-name>/g)].map(match => match[1]));
+  return texts.filter(text => /^\s*<command-/.test(text)).flatMap(text => [...text.matchAll(/<command-name>\/?([^<\s]+)<\/command-name>/g)].map(match => match[1]));
 }
 
 const isCompaction = entry => entry.type === 'system' && entry.subtype === 'compact_boundary';
@@ -150,9 +150,31 @@ function skillLoadedSinceCompaction(tail, skill) {
   for (let index = tail.entries.length - 1; index >= 0; index -= 1) {
     const entry = tail.entries[index];
     if (isCompaction(entry)) return false;
-    if (loadedSkills(entry).some(wanted)) return true;
+    if (loadedSkills(entry, tail.entries).some(wanted)) return true;
   }
   return false;
 }
 
-module.exports = Object.freeze({ EFFORTS, entriesBack, lineStart, readTail, servedRoute, startedModel, skillLoadedSinceCompaction });
+const LOG_BYTES = 4 * 1024 * 1024, BACKGROUND_MS = 60 * 60 * 1000;
+// Whether the tool call `id`, sent at `at`, may still be running: false once its answer is in the log `file`, null where that cannot
+// be read. An answer that never comes, as the app was closed or the log was cut, ends with the chat's next message: the
+// app writes none while a call of the one before has no answer. A call in the background is answered at once, and a later
+// notice names it at its end; with none it counts as over an hour after it was sent.
+function callRuns(file, { id, at, background }, now) {
+  const entries = readTail(file, LOG_BYTES)?.entries;
+  if (!entries) return null;
+  const having = (type, key) => entries.find(entry => Array.isArray(entry.message?.content) && entry.message.content.some(part => part?.type === type && part[key] === id));
+  const answer = having('tool_result', 'tool_use_id'), call = having('tool_use', 'id');
+  if (answer ? answer.toolUseResult?.backgroundTaskId : background) return now - Date.parse(at) < BACKGROUND_MS && !entries.some(entry => entry.type !== 'assistant' && JSON.stringify(entry).includes(`<tool-use-id>${id}</tool-use-id>`));
+  return !answer && !entries.some(entry => entry.type === 'assistant' && !entry.isSidechain && entry.timestamp > (call?.timestamp ?? at) && entry.message?.id !== (call?.message?.id ?? null));
+}
+
+// Whether the answer of the tool call `call` in the log `file` holds git's own line that it has no branch `branch`, whole, and nothing beside it that
+// shows the name on GitHub. No other words count: an answer tells of one thing that a call did, and never that nothing else went out.
+function notSent(file, { call, branch }) {
+  const part = readTail(file, LOG_BYTES)?.entries.flatMap(entry => entry.message?.content ?? []).find(each => each?.type === 'tool_result' && each.tool_use_id === call);
+  const lines = [part?.content].flat().map(each => each?.text ?? each).join('\n').split(/\r?\n/), rest = lines.filter(line => line !== `error: src refspec ${branch} does not match any`);
+  return rest.length < lines.length && !rest.some(line => /up-to-date|\/pull\//.test(line) || line.includes(`-> ${branch}`) || line.includes(`/${branch}`));
+}
+
+module.exports = Object.freeze({ EFFORTS, callRuns, entriesBack, lineStart, notSent, readTail, servedRoute, startedModel, skillLoadedSinceCompaction });

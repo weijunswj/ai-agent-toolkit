@@ -33,7 +33,7 @@ function asksNow(rows) {
     if (row.type === 'user') {
       const answers = parts(row).filter(part => part?.type === 'tool_result');
       if (answers.length < parts(row).length || !answers.length) open = null;
-      else if (open?.tool === 'question' && answers.some(part => part.tool_use_id === open.id)) open = null;
+      else if (answers.some(part => part.tool_use_id === open?.id && (open.tool === 'question' || part.is_error === true))) open = null;
     }
     for (const part of row.type === 'assistant' ? parts(row) : []) {
       if (part?.type !== 'tool_use') continue;
@@ -114,7 +114,7 @@ class ClaudeChats {
   #parked(rows) {
     const opened = rows.filter(row => row.type === 'user' && !parts(row).some(part => part?.type === 'tool_result') && (row.isMeta !== true || row.origin?.kind === 'peer'));
     const text = typeof opened[0]?.message?.content === 'string' ? opened[0].message.content : parts(opened[0]).map(part => part?.text || '').join('\n');
-    return opened.length === 1 && require('./toolkit-gate-brief.cjs').heldBrief(text);
+    return opened.length === 1 && require('./toolkit-gate-route.cjs').parseBrief(text).held;
   }
 
   // The app's own record of the chat, or null when there is none or more than one.
