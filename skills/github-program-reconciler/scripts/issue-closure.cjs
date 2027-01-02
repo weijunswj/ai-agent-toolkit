@@ -175,7 +175,7 @@ const OWNER_TEST_RECORD = /^(?:[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-[1-9][0-9]* )?OWNER
 function ownerTestRecord(comment) {
   const login = comment?.user?.login;
   if (typeof login !== 'string' || typeof comment.body !== 'string') return null;
-  const [first, second] = comment.body.split('\n', 2).map(line => line.replace(/\r$/, '').replace(/[ \t]+$/, ''));
+  const [first, second] = comment.body.split('\n', 2).map(line => line.replace(/\r$/, '').replace(/(?<![ \t])[ \t]+$/, ''));
   const match = OWNER_TEST_RECORD.exec(first);
   const pr = Number(match?.[1]);
   const at = Date.parse(comment.created_at);

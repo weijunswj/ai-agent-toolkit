@@ -37,10 +37,12 @@ function underTopic(body, { spaced = false } = {}) {
   return match && { topic: match[1].trim().replace(/\s+/g, ' '), text: text.slice(match[0].length).replace(/\r\n?/g, '\n') };
 }
 
+const isTag = topic => TAG.test(topic);
+
 // The tag as written (spaces collapsed), or null when the comment has none.
 function commentTagLabel(body) {
   const topic = underTopic(body)?.topic;
-  return topic !== undefined && TAG.test(topic) ? topic : null;
+  return topic !== undefined && isTag(topic) ? topic : null;
 }
 
 // The comment's tag in upper case, or null when it has none.
@@ -78,4 +80,4 @@ function groupByTag(entries) {
   return { tags, other };
 }
 
-module.exports = Object.freeze({ OTHER_COMMENTS, isArchiveComment, commentTag, commentTagLabel, underTopic, splitTag, byTime, groupByTag });
+module.exports = Object.freeze({ OTHER_COMMENTS, isArchiveComment, isTag, commentTag, commentTagLabel, underTopic, splitTag, byTime, groupByTag });
