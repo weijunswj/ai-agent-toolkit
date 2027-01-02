@@ -32,6 +32,7 @@ const KINDS = {
   returned: { own: 'OPEN', works: true, seldom: true },
   checked: { own: 'OPEN', works: true, runs: true, seldom: true }, // Its review is at work.
   left: { own: 'OPEN', seldom: true }, // Returned, then stopped.
+  seen: { own: 'OPEN', runs: true, late: true, seldom: true }, // Only its review returned on that one, which was opened after every other job began.
   plan: { works: true, seldom: true },
   reads: { works: true, reads: true },
   looked: { works: true, reads: true }, // A review back at a head no pass has recorded.
@@ -69,6 +70,7 @@ function jobParts(kind, key, own, at) {
     fix: () => ({ gate: gate(last, 'G1', 'ASSIGNED', [back(first, null), { ...back(review, 'REOPEN') }]), review: judged('NOT_PASSED'), fix: { assignment: last, pr: own },
       history: [over, { assignment: review, at: iso(at + 4), ended: 'CONSUMED', return_id: `ret-${review}`, role: 'G2', verdict: 'REOPEN' }, { assignment: review, ended: 'SUPERSEDED', reason: 'goes on', role: 'G2' }], chats: [...chats, chat(last, 'G1', at + 5)] }),
     returned: () => ({ gate: gate(first, 'G1', 'SUBMITTED', [back(first, null)]), review: none, history: [], chats: [chat(first, 'G1', at)] }),
+    seen: () => ({ gate: gate(review, 'G2', 'RETIRED', [back(review, 'ACCEPT')]), review: judged('PASSED'), history: [], chats: [chat(review, 'G2', at)] }),
     looked: () => ({ gate: gate(review, 'G2', 'SUBMITTED', [{ ...back(review, null), at_head: headOf(190 + at) }]), review: none, history: [], chats: [chat(review, 'G2', at)] }),
     left: () => ({ gate: gate(first, 'G1', 'INTERRUPTED', [back(first, null)]), review: none, history: [{ assignment: first, ended: 'INTERRUPTED', reason: 'ended', role: 'G1' }], chats: [chat(first, 'G1', at)] }),
   };
@@ -133,7 +135,7 @@ function ordersFor({ kinds, pulls }) {
 function answer(world, { own, order, pulls, turned }, { valid = false } = {}) {
   const named = [...(own === null ? [] : [[own, 'main']]), ...order.map(at => [at, `job-${at}`])];
   const jobs = named.map(([at, name]) => ({ kind: world.kinds[at], key: `a${at}`, own: ownOf(at), at: began(at), name })), of = new Map(named.map(([at, name]) => [name, at]));
-  const mine = world.kinds.flatMap((kind, at) => (KINDS[kind].own ? [{ number: ownOf(at), state: KINDS[kind].own, checks: KINDS[kind].runs ? 'RUNNING' : 'GREEN', opened: iso(began(at) + 1), pushed: iso(began(at) + 1) }] : []));
+  const mine = world.kinds.flatMap((kind, at) => (KINDS[kind].own ? [{ number: ownOf(at), state: KINDS[kind].own, checks: KINDS[kind].runs ? 'RUNNING' : 'GREEN', opened: iso(KINDS[kind].late ? 58 : began(at) + 1), pushed: iso(began(at) + 1) }] : []));
   const free = pulls.map(nth => { const pull = world.pulls[nth], opened = iso(openedAt(pull.slot, nth)); return { number: 140 + nth, state: 'OPEN', checks: checksOf(pull), draft: isDraft(pull), opened: pull.unread ? null : opened, pushed: opened }; });
   const other = { number: ELSEWHERE, state: 'OPEN', checks: 'GREEN', opened: iso(0), pushed: iso(0) }, second = SECOND[world.second], beside = secondOf(world);
   const turn = list => (turned ? [...list].reverse() : list);
@@ -154,7 +156,7 @@ function answer(world, { own, order, pulls, turned }, { valid = false } = {}) {
   const rows = [A, beside].map(issue => state.graphRow(outcomes.find(outcome => outcome.issue === issue), docs.get(issue), null, facts, null).text.split('|').slice(3, 5));
   return { lanes: cycles.length, by: [A, beside].map(issue => cycles.filter(cycle => cycle.issue === issue).length), drawn: rows.reduce((sum, [status]) => sum + Number(/ (\d+) lanes?\s*$/.exec(status)?.[1] ?? 0), 0),
     whose: facts.makers ? Object.fromEntries(free.map(({ number }) => [number, facts.makers().of(number).map(({ issue, name }) => jobOf(issue, name)).sort().join('+') || 'nobody']).sort(([x], [y]) => x - y)) : null,
-    shown: cycles.filter(cycle => cycle.pr !== null).map(cycle => `${cycle.pr}: ${cycle.assignment ? `gate of ${gateOf(cycle.assignment)}` : `no gate, ${jobOf(cycle.issue, cycle.slice ?? (order.length || world.kinds.length > 1 ? null : makerOf(cycle)))}`}`).sort(),
+    shown: cycles.filter(cycle => cycle.pr !== null).map(cycle => `${cycle.pr}: ${cycle.assignment ? `gate of ${gateOf(cycle.assignment)}` : `no gate, ${jobOf(cycle.issue, world.kinds.length > 1 ? cycle.slice ?? (order.length ? null : makerOf(cycle)) : null)}`}`).sort(),
     gates: cycles.filter(cycle => cycle.pr !== null && cycle.assignment).map(cycle => [cycle.pr, gateOf(cycle.assignment)]),
     lines: rows.map(cells => cells.join('|').trim()) };
 }
@@ -179,7 +181,7 @@ function truth(world) {
 
 // What of a board line is asked in every order: its status with its lanes and, where it counts any, the pull requests it names with those a gate at work is on. The
 // words on a piece nobody is at work on, its place in the line and the words of a row with no lane are not about whose a pull request is.
-const drawn = line => { const [status, words] = line.split('|'); return [status, ...new Set((/ lanes?$/.test(status) && words.match(/PR #\d+( - G[012](?! (?:returned|interrupted)))?|new (?:build|plan)/g)) || [])].sort().join(' '); };
+const drawn = line => { const [status, words] = line.split('|'); return [status, ...new Set((/ lanes?$/.test(status) && words.match(/PR #\d+( - G[012](?! (?:returned|interrupted)|, (?:waits|chat)))?|new (?:build|plan)/g)) || [])].sort().join(' '); };
 
 // What is wrong with the answers to `world`, in words, asked in every order of its jobs with the orders of the rest taken in turn, or in every order of all (`whole`).
 function wrongs(world, { whole = false } = {}) {
