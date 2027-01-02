@@ -971,7 +971,7 @@ function answerFacts(context, deps) {
   const request = (...args) => context.transport.request(...args), repository = context.repository;
   const reader = new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository });
   return new (require('./programme-blockers.cjs').BlockerFacts)({ request, repository, version: () => installedToolkit(context, deps) || null, pageRows: require('./programme-moved-rows.cjs').rowReader({ request, repository }),
-    prefix: context.binding.record_prefix, history: require('./decision-history.cjs'), readComments: n => reader.comments(n) });
+    prefix: context.binding.record_prefix, history: require('./decision-history.cjs'), readComments: n => reader.comments(n), searches: true });
 }
 
 const governanceStart = (context, parent, deps) => require('./programme-governance-start.cjs').GovernanceStart.of({ transport: context.transport, binding: context.binding, parent, now: () => nowText(deps), rules: state });
@@ -994,7 +994,7 @@ function answer(args, context, deps, answerState) {
   const drawn = result.doc ? paint(context, deps, painter => painter.paintAttention({ parentDoc: result.doc, finding: entry })) : null;
   const kept = result.outcome === 'NOOP' && answerState === 'acknowledged' && entry?.due
     ? { note: `Already acknowledged until ${entry.due} with this next step; nothing changed.` } : {};
-  return { ...writeResult('parent', context.binding.parent_issue, result, writer), finding: args.finding, state: answerState, ...(entry?.due && answerState === 'acknowledged' ? { due: entry.due } : {}), ...(entry && answerState === 'disposed' ? { comes_back: require('./programme-answers.cjs').comesBack(entry, args.reason) } : {}), ...kept,
+  return { ...writeResult('parent', context.binding.parent_issue, result, writer), finding: args.finding, state: answerState, ...(entry?.due && answerState === 'acknowledged' ? { due: entry.due } : {}), ...(entry && answerState === 'disposed' ? { comes_back: `${require('./programme-answers.cjs').comesBack(entry, args.reason)}${facts.unsearched.size ? `. GitHub's search did not answer, so a comment on a task other than #${entry.issue} and #${context.binding.parent_issue} that replaces ${[...facts.unsearched].join(', ')} was not looked for: one there brings this back at the next pass` : ''}` } : {}), ...kept,
     attention: state.attentionLine(result.doc.attention, nowText(deps)), ...painted(drawn) };
 }
 

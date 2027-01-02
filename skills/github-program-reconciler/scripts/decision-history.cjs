@@ -97,12 +97,12 @@ function traced(issue, comments, options) {
 const decisions = (issue, comments, options) => traced(issue, comments, options).filter(({ entry }) => (entry.tag || entry.owner) && entry.tag !== CONFIRMATION_TAG);
 // A decision's topic as a list prints it: a tag as it stands, any other topic as one safe line, or null for none.
 const topicOf = ({ tag }) => (tag && !isTag(tag) ? summaryOf(tag) : tag);
-// The comments whose first line, or first under their topic, opens as an owner record does (its ID, its kind) but is none, and that no
-// list shows as a decision: whoever wrote one may think that it was heard, so the reader names it.
+// The comments whose first line, or first under their topic, opens as an owner record does (its ID, its kind) but is none: whoever
+// wrote one, or sees it on a list under its topic, may think that it was heard, so each reader names it.
 function unheard(issue, comments, options) {
-  const series = seriesOf(issue, options.prefix), shown = new Set(decisions(issue, comments, options).map(({ comment }) => comment));
+  const series = seriesOf(issue, options.prefix);
   const opens = new RegExp(`^[\\s#*_\`]*(?:(?:${series.map(escapeRegExp).join('|')})\\d.*?)?${OWNER_KIND}`);
-  return series.length ? entriesOf(issue, comments, options).filter(({ comment, entry }) => !shown.has(comment) && entry.tag !== CONFIRMATION_TAG
+  return series.length ? traced(issue, comments, options).filter(({ entry }) => !entry.owner && entry.tag !== CONFIRMATION_TAG
     && [entry.text, underTopic(entry.text, { spaced: true })?.text].some(text => opens.test(firstLine(text)))) : [];
 }
 

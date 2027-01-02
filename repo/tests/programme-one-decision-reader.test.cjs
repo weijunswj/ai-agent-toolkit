@@ -154,6 +154,12 @@ test('(421) a tagged decision without an ID stays on the lists that show it, and
   const got = readers(`${TOPIC}\n---\nThe price stays.`);
   assert.deepEqual([got.wait.takes, got.handover.takes, got.trace.takes], [false, true, true]);
 });
+test('red-first (421): one that a list shows under its topic and no wait hears is named as that', () => {
+  const fx = waiting(), id = say(fx, `${TOPIC}\n---\n${ID} OWNER-DECISION the price stays.`);
+  fx.look();
+  assert.equal(fx.open('UNBLOCKED'), null);
+  for (const text of [handed(fx), frozen(fx)]) assert.match(text, new RegExp(`^(?:- )?Not read as an owner decision: \\[this comment\\]\\([^)]*${link(id)}\\)`, 'm'));
+});
 
 test('red-first (421): a topic is one topic with or without blank lines, and records without one never hide each other', () => {
   const fx = world();
@@ -200,4 +206,67 @@ test('red-first (421): rows finds the owner\'s confirmation under blank lines, a
     assert.ok(said.includes(`${link(id)} does not count as one`), `${body}: ${said}`);
   }
   assert.doesNotMatch(set('Nothing of the kind.')[0], /does not count as one/);
+});
+
+// ---- row 428: an answer that the next pass would bring back is refused, and says which comment stands against it ----
+
+const WHOLE = 'BLOCKER_WHOLE_TASK', THIRD = 32;
+const by = (on, body = `${TOPIC}\n---\nINT-TK421-79 (OWNER-DECISION) SUPERSEDES=${ID}\n\nAll go as they come.`) => fx => say(fx, body, on);
+// #30 waits on the whole of #31, as the owner decided on the programme's parent; then what happens.
+function waitsWhole(then = () => {}) {
+  const fx = world();
+  fx.github.issues.get(OTHER).body = page(row(1), row(2, '**PR 60 G2 L1 (wording, row):** three texts are out of date.'));
+  fx.github.addIssue(THIRD, { body: page(row(1)) });
+  fx.patch(doc => { doc.blockers = [`task #${OTHER}: first that one`]; });
+  fx.look();
+  say(fx, `${TOPIC}\n---\n${ID} (OWNER-DECISION)\n\n#${OTHER} closes whole first.`, 421);
+  const id = then(fx);
+  fx.look();
+  return { fx, id };
+}
+// What the command says, and whether the next pass brings the finding back.
+function answered(fx, code, reason) {
+  let said;
+  try { said = `taken: ${fx.ok(`dispose --finding ${fx.open(code).id}`, '--reason', reason).comes_back}`; } catch (error) { said = `${error.code}: ${error.message}`; }
+  if (said.startsWith('taken')) { fx.look(); said = `${fx.open(code) ? 'back, ' : 'stays, '}${said}`; }
+  return said;
+}
+const REPLACES_IT = {
+  'a record on a third task': by(OTHER), 'a request there': by(OTHER, `${TOPIC}\n---\nINT-TK421-79 OWNER-DECISION WANTED: SUPERSEDES=${ID}`),
+  'second in a list there': by(OTHER, `INT-TK421-79 OWNER-DECISION: SUPERSEDES=${OLD}, ${ID}. All go as they come.`), 'a task the programme does not hold': by(THIRD),
+  'behind another comment that only names it': fx => { say(fx, `About ${ID}.`, OTHER); say(fx, `SUPERSEDES=${ID} was my idea.`, THIRD); return by(OTHER)(fx); },
+};
+for (const [what, then] of Object.entries(REPLACES_IT)) test(`red-first (428): dispose refuses an answer whose record is replaced elsewhere, and names the comment: ${what}`, () => {
+  const { fx, id } = waitsWhole(then), said = answered(fx, WHOLE, `${ID}: the owner closes that task whole first`);
+  assert.match(said, /^FINDING_REASON_UNCHECKED: /);
+  assert.ok(said.includes(`${ID} is named as replaced in https://github.com/acme/app/issues/`) && said.includes(link(id)), said);
+  assert.match(said, /name the record that stands, or if none does, post the owner's decision as a new record/);
+});
+test('(428) an answer that no pass brings back is taken, whatever else names its record', () => {
+  for (const then of [() => {}, by(OTHER, `About ${ID}: see there.`), by(OTHER, `The note says SUPERSEDES=${ID}.`), fx => say(fx, `INT-TK421-79 OWNER-DECISION: SUPERSEDES=${ID}. No.`, OTHER, { association: 'NONE', login: 'passer-by' }), by(OTHER, `INT-TK421-79 OWNER-DECISION: SUPERSEDES=${ID}0. No.`)]) {
+    assert.match(answered(waitsWhole(then).fx, WHOLE, `${ID}: the owner closes that task whole first`), /^stays, taken: once the owner decision it names no longer covers it$/);
+  }
+});
+test('(428) a search that did not answer stops no answer and is said; comments that could not be read stop it', () => {
+  const { fx } = waitsWhole();
+  fx.fails = (method, endpoint) => endpoint.startsWith('search/');
+  assert.match(answered(fx, WHOLE, `${ID}: the owner closes that task whole first`), new RegExp(`^stays, taken: .*GitHub's search did not answer, so a comment on a task other than #${TASK} and #421 that replaces ${ID} was not looked for`));
+  const unread = waitsWhole(by(OTHER)).fx;
+  unread.fails = (method, endpoint) => method === 'GET' && endpoint.includes(`issues/${OTHER}/comments`);
+  assert.match(answered(unread, WHOLE, `${ID}: the owner closes that task whole first`), /could not be read, so nothing was written: run the command again/);
+});
+test('red-first (428): a comment that is not read as the record an answer names is named with the form that works', () => {
+  const { fx } = waitsWhole(), id = say(fx, `${TOPIC}\n---\nINT-TK421-78 OWNER-DECISION #${OTHER} closes whole first.`, 421);
+  const said = answered(fx, WHOLE, 'INT-TK421-78: the owner closes that task whole first');
+  assert.ok(said.startsWith('FINDING_REASON_UNCHECKED') && said.includes(`${link(id)} is not read as that record: its own line has to read "INT-TK421-78 OWNER-DECISION: <text>"`), said);
+  say(fx, `${TOPIC}\n---\nINT-TK421-78 OWNER-DECISION: #${OTHER} closes whole first.`, 421);
+  assert.match(answered(fx, WHOLE, 'INT-TK421-78: the owner closes that task whole first'), /^stays, taken/);
+});
+test('red-first (428): the turn-end status names the comment that a wait for the owner did not hear', () => {
+  const fx = waiting(), id = say(fx, `${ID} OWNER-DECISION the price stays.`);
+  const wait = () => JSON.parse(fx.prints('status --turn-end --json')).blocked.find(task => task.issue === TASK).entries[0];
+  assert.equal(wait().result, 'unmet');
+  assert.match(wait().why || '', new RegExp(`${link(id)} is not read as an owner record`));
+  say(fx, `${ID} OWNER-DECISION: the price stays.`);
+  assert.deepEqual([wait().result, wait().why], ['met', undefined]);
 });

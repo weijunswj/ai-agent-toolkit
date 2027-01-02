@@ -178,9 +178,10 @@ function checkBlocker(text, facts, compare, own = {}) {
   if (fact === null) return { text, ...wait, ...(wait.kind === 'toolkit' ? { result: 'unreadable' } : { result: 'dead', why: wait.kind === 'pr' ? `there is no pull request #${wait.target} here` : wait.kind === 'owner' ? `there is no #${wait.target} here` : `#${wait.target} is no task here` }) };
   if (wait.row) return { text, ...wait, result: { ticked: 'met', open: 'unmet', gone: 'dead', unsure: 'unreadable' }[fact.state], ...(fact.why ? { why: fact.why } : {}) };
   if (wait.kind === 'pr' && fact.merged !== true && fact.closed === true) return { text, ...wait, result: 'dead', why: `PR #${wait.target} was closed unmerged` };
+  const meant = wait.kind === 'owner' && !fact && facts.unheardSince?.(wait.target, wait.after);
   const met = wait.kind === 'task' ? fact.state === 'closed' : wait.kind === 'pr' ? fact.merged === true
     : wait.kind === 'toolkit' ? compare(fact, wait.target) >= 0 : fact === true;
-  return { text, ...wait, ...(wait.kind === 'toolkit' && !met ? { installed: fact } : {}), result: met ? 'met' : 'unmet' };
+  return { text, ...wait, ...(wait.kind === 'toolkit' && !met ? { installed: fact } : {}), ...(meant ? { why: `${meant} is not read as an owner record: its own line has to read "<record ID> OWNER-DECISION: <text>" and ask nothing` } : {}), result: met ? 'met' : 'unmet' };
 }
 
 // One row of a task page as a blocker names it: { state, number?, why? }, read from the rows the closing check reads
@@ -232,11 +233,11 @@ function recheck(blockers, facts, compare, own = {}) {
 // GitHub transport's request, `comments(n)` reads an issue's comments, `issues` and `comments` maps hold
 // what the caller read already, and `version` gives the version to compare against (a function
 // returning 'x.y.z', null when none applies, undefined when unread), else this repository's main
-// version file is read. `pageRows` reads the rows of a page (programme-rows.cjs; with the task named, programme-moved-rows.cjs rowReader). A read that fails is undefined (not read); a missing (404) or deleted (410)
+// version file is read. `searches`: this caller reads few tasks, so GitHub's search names the others that may replace a record (namedOn). `pageRows` reads the rows of a page (programme-rows.cjs; with the task named, programme-moved-rows.cjs rowReader). A read that fails is undefined (not read); a missing (404) or deleted (410)
 // issue, pull request or version file null. An error whose code is in `stops` (a pass stop) is never swallowed.
 class BlockerFacts {
-  constructor({ request, repository, prefix, history, readComments, issues = new Map(), comments = new Map(), version = null, stops = new Set(), pageRows }) {
-    Object.assign(this, { request, repository, prefix, history, readComments, seenIssues: issues, seenComments: comments, versionOf: version, stops, pageRows });
+  constructor({ request, repository, prefix, history, readComments, issues = new Map(), comments = new Map(), version = null, stops = new Set(), pageRows, searches = false }) {
+    Object.assign(this, { request, repository, prefix, history, readComments, seenIssues: issues, seenComments: comments, versionOf: version, stops, pageRows, searches, unsearched: new Set() });
     this.cache = new Map();
     this.parsed = new Map();
   }
@@ -328,6 +329,9 @@ class BlockerFacts {
   // Whether there is one; null when there is no such issue.
   hasRecord(n, wanted) { const found = this.newest(n, wanted); return found === undefined ? null : found !== null; }
 
+  // The newest comment on issue n of that day or later that opens as an owner record and is none (decision-history unheard), or null.
+  unheardSince(n, day) { return this.once(`unheard ${n} ${day}`, () => this.said(n, since(day, null, null), 'unheard')?.[0]?.entry.url) ?? null; }
+
   // Whether issue n has an owner record made that day or later; with `naming`, one that names that task (`#<n>`); with
   // `record`, that very one; with `issues`, one that is not replaced (`replaced`).
   ownerSince(n, day, naming = null, record = null, issues = null) {
@@ -342,21 +346,35 @@ class BlockerFacts {
       && !this.replaced(record, issues));
   }
 
+  // The tasks whose comments may replace `record`, by GitHub's search: none for a pass, which has read every task's. A search that
+  // did not answer leaves the record in `unsearched`, for the command to say so.
+  namedOn(record) {
+    if (!this.searches) return [];
+    const query = encodeURIComponent(`repo:${this.repository} is:issue in:comments SUPERSEDES "${record}"`);
+    const found = this.once(`search ${record}`, () => { const { status, json } = this.request('GET', `search/issues?per_page=100&q=${query}`); return status === 200 && !json?.incomplete_results && Array.isArray(json?.items) ? json.items.map(item => item.number) : undefined; });
+    if (!found) this.unsearched.add(record);
+    return found || [];
+  }
+
   // The comment made after `after` that replaced `record` (ownerReplacements), or null: on `issues`, or on any task whose comments
-  // this pass has read.
+  // this pass has read, or that the search names.
   replaced(record, issues, after = -Infinity) {
     const naming = [...this.seenComments].filter(([, list]) => list?.some(({ body }) => String(body).includes('SUPERSEDES=') && body.includes(record))).map(([n]) => n);
     let by = null;
-    [...new Set([...issues, ...naming])].some(n => Boolean(by = this.newest(n, entry => entry.supersedes.includes(record) && Date.parse(entry.created_at) > after, 'ownerReplacements')));
+    const on = numbers => numbers.some(n => Boolean(by = this.newest(n, entry => entry.supersedes.includes(record) && Date.parse(entry.created_at) > after, 'ownerReplacements')));
+    if (!on([...new Set([...issues, ...naming])])) on(this.namedOn(record).filter(n => !issues.includes(n)));
     return by;
   }
 
-  // What to write where the record an answer about task `issue` rests on is replaced: `record`, else the newest on `issues` that
-  // names the task. '' where none is, or where that could not be read.
+  // What to write where the record an answer about task `issue` rests on is replaced or not read as one: `record`, else the newest
+  // on each of `issues` that names the task. '' where none is, or where that could not be read.
   replacedNote(record, issue, issues) {
     return this.once(`note ${record} ${issue} ${issues}`, () => {
-      const [old] = issues.flatMap(n => (this.said(n, entry => (record ? entry.record === record : n === issue || namesTask(entry, issue))) || []).slice(0, 1)), by = old && this.replaced(old.entry.record, issues);
-      return by ? `. ${old.entry.record} is named as replaced in ${by.url}: name the record that stands, or if none does, post the owner's decision as a new record and name that one` : '';
+      const stood = issues.flatMap(n => (this.said(n, entry => (record ? entry.record === record : n === issue || namesTask(entry, issue))) || []).slice(0, 1)).map(({ entry }) => entry);
+      const old = stood.find(entry => this.replaced(entry.record, issues)), by = old && this.replaced(old.record, issues);
+      const [meant] = record && !stood.length ? issues.flatMap(n => this.said(n, entry => entry.text.includes(record), 'unheard') || []) : [];
+      if (meant) return `. ${meant.entry.url} is not read as that record: its own line has to read "${record} OWNER-DECISION: <text>" and ask nothing`;
+      return by ? `. ${old.record} is named as replaced in ${by.url}: name the record that stands, or if none does, post the owner's decision as a new record and name that one` : '';
     }) ?? '';
   }
 
