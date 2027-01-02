@@ -136,6 +136,38 @@ for (const [place, inputs] of Object.entries(PLACES)) for (const [what, [right, 
   assert.deepEqual({ queue, end, start }, { queue: right === UNKNOWN ? counted(w) : right, end: right, start: 'LANE_CAP' }, `main said ${main ?? 'the same'}, the branch before ${branch ?? 'the same'}`);
 });
 
+// The places that use the number, each asked what it says itself. [what it must say, the world, what came after the whole read, what it is asked].
+const broken = w => { const [file] = S.marks(w); S.rewrite(w, file, '{'); };
+const landingOf = (live, ...prs) => w => { w.lanes(live); return S.step(w, ...prs); };
+const free = live => w => { w.lanes(live); return inherits(w); };
+const TWO = w => { build(w, 'a'); opens(w, 140, [A], false); opens(w, 141, [A], false); w.pass(A, 141, [140]); };
+const USES = {
+  'programme-lane-cycles.cjs holds: a landing goes on at the limit where it adds no lane to the steps under way': {
+    'the builder that can have made it stands for another step': ['waits', TWO, step(140), landingOf(1, 141)],
+    'nothing else is under way': ['goes on', TWO, none, landingOf(1, 141)],
+    'a second builder beside it, and two steps': ['waits', w => { build(w, 'a'); build(w, 'b'); for (const number of [140, 141, 142]) opens(w, number, [A], false); w.pass(A, 142, [140, 141]); }, all(step(140), step(141)), landingOf(2, 142)],
+    'another step of its own train': ['goes on', still(train(A, 140, 'GREEN'), train(B, 145, 'GREEN')), step(140), landingOf(1, 145)],
+    'one that runs is open beside it': ['waits', w => { build(w, 'a'); opens(w, 140, [A], false); opens(w, 141); w.pass(A, 141, [140]); }, none, landingOf(1, 140)],
+  },
+  'programme-takeover-work.cjs slots: the landing steps under way here hold a lane, and a note that does not read leaves the number open': {
+    'a step': [0, finished(A, 140), step(140), free(1)],
+    'a step that a builder stands for': [1, TWO, step(140), free(2)],
+    'its pull request was closed since': [1, finished(A, 140), all(step(140), w => { w.github.prs.get(140).state = 'CLOSED'; }), free(1)],
+    'its note does not read': [UNKNOWN, finished(A, 140), all(step(140), broken), free(1)],
+    'one of two does not': [UNKNOWN, all(finished(A, 140), finished(B, 145)), all(step(140), step(145), broken), free(3)],
+  },
+  'toolkit-keep-this.cjs: a compacted chat is told a number only where it is known': {
+    'a step': [1, finished(A, 140), step(140), keptThrough],
+    'a write on a task that waits': [UNKNOWN, all(returned(A, 140), waits(A, B), plan(C)), S.patched(A, { next_action: 'Controller: reads it' }), keptThrough],
+    'a note that does not read': [UNKNOWN, all(finished(A, 140), plan(C)), all(step(140), broken), keptThrough],
+    'a step beside the builder that can have made two': [2, TWO, all(step(140), step(141)), keptThrough],
+  },
+};
+for (const [place, inputs] of Object.entries(USES)) for (const [what, [right, before, after, ask]] of Object.entries(inputs)) test(`${place}: ${what}: ${right}`, () => {
+  const w = world(); w.cached(); before(w); later(w); w.cached(); later(w); after(w); later(w);
+  assert.equal(ask(w) ?? UNKNOWN, right);
+});
+
 // Siblings: every place that shows or uses the lanes in use, asked in one world after a whole read, after one write and with landing steps under way. bump-version, toolkit-rebump-prs and the merge train ask as the landing at the end does
 // (programme.cjs landingLane). A step has no row of its own on the board. [the world, its number, one write, its number then, the steps, its number then].
 const SIBLINGS = {

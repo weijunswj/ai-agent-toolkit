@@ -463,7 +463,10 @@ class TakeoverWork {
     catch (error) { if (!error.code) throw error; work.unread.slots = error.code; }
     Object.assign(work, this.left(this.openGates(parent, docs, reader.times), { docs, pulls, reader, epoch, unread: work.unread }));
     work.merges = state.laneChores(parent, docs, board, { limit: Infinity }).items.filter(chore => chore.kind === 'merge').map(({ issue }) => ({ issue, pr: docs.get(issue)?.pr?.number ?? null }));
-    if (pulls) work.slots = this.slots(parent, docs, board, lanes, work.unreadable, pulls);
+    // A landing note on this computer that does not read may hold a lane, so how many are free is not known.
+    const marks = pulls && this.marks?.read(pulls.open);
+    if (marks?.unread) work.unread.slots = 'LANDING_NOTES_UNREAD';
+    else if (pulls) work.slots = this.slots(parent, docs, board, lanes, work.unreadable, pulls, marks ? LandingMarks.landings(marks.steps) : []);
     return work;
   }
 
@@ -547,9 +550,9 @@ class TakeoverWork {
   // What to start in the free lanes. A task whose own open pull request is not a draft is named to land, never to
   // start. A task whose document could not be read may be at work, so it counts as a lane in use. `lanes` is this
   // computer's lane cap, or null where it is not known: then every next task is named and no lane is counted free.
-  slots(parent, docs, board, lanes, unreadable, { open, account }) {
+  // `steps` are the landing steps under way here, which hold a lane too.
+  slots(parent, docs, board, lanes, unreadable, { open, account }, steps) {
     const { recordedOn } = require('./own-account.cjs');
-    const steps = this.marks ? LandingMarks.landings(this.marks.read(open).steps) : [];
     const free = Number.isInteger(lanes) ? Math.max(0, lanes - state.lanesInUse(parent, docs, board, steps) - unreadable.length) : null;
     // A task's own pull request: the one its record tracks, or one that claims the task and no pass has
     // recorded yet. Another account's pull request claims none (own-account.cjs).

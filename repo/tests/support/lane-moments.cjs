@@ -44,11 +44,11 @@ function keptThrough(w) {
   const said = /- Lanes: (\d+) in use/.exec(text);
   return said && Number(said[1]);
 }
-// How many of `w.live` lanes a takeover finds free, by its own dry run.
+// How many of `w.live` lanes a takeover finds free, by its own dry run, or null where it does not know.
 function inherits(w) {
   let output = '';
   cli.main(['takeover', '--session', 'controller-2', '--surface', 'a test', '--next', 'read the page', '--json'], w.deps(text => { output += text; }));
-  return JSON.parse(output).work.slots.free;
+  return JSON.parse(output).work.slots?.free ?? null;
 }
 // What each place says of world `w`, whose right number is `right`: the queue, a start at that limit, and the turn end there and with one lane more.
 const said = (t, w, right) => {
