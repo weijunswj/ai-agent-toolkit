@@ -477,11 +477,11 @@ class OpenTags {
 // opens and ends nothing) and raw HTML as written. It keeps what each source line shows.
 class HtmlStream {
   constructor(lines, doubt, names) {
-    Object.assign(this, { lines, doubt, names, comment: false, tags: new OpenTags(), container: null, from: null, began: 0, work: 0, part: 0, cut: 0, cell: false });
+    Object.assign(this, { lines, doubt, names, comment: false, tags: new OpenTags(), container: null, from: null, began: 0, work: 0, part: 0, cut: 0, cell: false, head: false });
   }
 
   // The start of a paragraph or a heading, or of a `cell` or other `block` that holds no paragraph which a tag in it could end.
-  begins(block, cell = false) { this.part += 1; this.cut = block ? this.part : 0; this.cell = cell; }
+  begins(block, cell = false, head = false) { this.part += 1; this.cut = block ? this.part : 0; this.cell = cell; this.head = head; }
 
   // The raw tags open where `container` stands: one opened inside a quote or item ends with it, if it is not a lasting one.
   within(container) {
@@ -493,9 +493,9 @@ class HtmlStream {
     this.tags.end(entry => LASTING.test(entry.word) || !holds.has(entry.container), entry => LASTING.test(entry.word));
   }
 
-  // The end of a paragraph, or of a table's cell, with which all that was opened in it ends.
+  // The end of a paragraph, or of a heading or a table's cell, with which all that was opened in it ends, blocks included.
   ends() {
-    if (this.cell || this.cut !== this.part) this.tags.end(entry => entry.part === this.part, entry => !this.cell && !PASSING.test(entry.word));
+    if (this.cell || this.cut !== this.part) this.tags.end(entry => entry.part === this.part, entry => this.head ? LASTING.test(entry.word) : !this.cell && !PASSING.test(entry.word));
   }
 
   // Page text on line `index`; `code` when Markdown draws it as inline code that runs over lines.
@@ -581,7 +581,7 @@ class HtmlStream {
   #tag(word, closes, index) {
     // Whether one that ends no open block ends the paragraph, and with it a tag left open there, hangs on what comes later in it.
     if (closes && BLOCK_TAG.test(word) && !this.tags.of(word).length && PASSING_NAMES.some(name => this.tags.of(name).at(-1)?.part === this.part)) this.doubt(index, `a \`</${word}>\` there ends no block`);
-    if (this.cut !== this.part && (BLOCK_TAG.test(word) || closes && word === 'p')) { this.ends(); this.begins(true); }
+    if (this.cut !== this.part && !this.head && (BLOCK_TAG.test(word) || closes && word === 'p')) { this.ends(); this.begins(true); }
     if (!closes) {
       if (VOID.test(word)) return;
       // A browser opens no more than three of a name again behind their paragraph, and no end tag then ends one of an earlier paragraph.
@@ -821,7 +821,7 @@ class GitHubPage {
       const first = this.lines[rows[0].index];
       first.starts = true;
       const drawn = !stream.comment;
-      stream.begins(leaf.type === 'html');
+      stream.begins(leaf.type === 'html', false, leaf.type === 'heading');
       if (leaf.type === 'html') {
         stream.raw(rows.map(row => [row.index, row.text]), true);
       } else if (leaf.type === 'code') for (const row of rows) stream.text(row.index, row.text);
