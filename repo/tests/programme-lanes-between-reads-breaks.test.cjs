@@ -56,8 +56,8 @@ const PLACES = {
     'a second one that runs on both': [2, w => { plan(C)(w); returned(A, 140)(w); stop(w, null); runs(B, 140)(w); w.checking.delete(140); opens(w, 141, [A, B]); w.pass(A, 140, [141]); w.pass(B, 141); }, none],
     'the other never read it': [1, w => { plan(C)(w); returned(A, 140)(w); stop(w, null); w.pass(A, 140); w.pass(B, 140); unseen(w, B); }, none],
     'the lower task never read it': [1, w => { plan(C)(w); returned(B, 140)(w); stop(w, null, B); w.pass(B, 140); w.pass(A, 140); unseen(w, A); }, none],
-    'only the lower task read that its checks run': [1, w => { returned(B, 140)(w); stop(w, null, B); w.pass(B, 140); runs(A, 140)(w); }, none],
-    'only the higher one did': [1, w => { returned(A, 140)(w); stop(w, null); w.pass(A, 140); runs(B, 140)(w); }, none],
+    'only the lower task read that its checks run': [1, w => { returned(B, 140)(w); stop(w, null, B); w.pass(B, 140); runs(A, 140)(w); }, none, '1/0', null],
+    'only the higher one did': [1, w => { returned(A, 140)(w); stop(w, null); w.pass(A, 140); runs(B, 140)(w); }, none, '1/0', null],
     'a job of the other is on it': [2, w => { plan(C)(w); returned(A, 140)(w); stop(w, null); runs(A, 140)(w); w.checking.delete(140); w.pass(B, 140); review(w, 'r', B); }, none, '2/3', null],
   },
   'programme-lane-cycles.cjs pulls: a landing under way moves': {
@@ -112,17 +112,17 @@ const PLACES = {
     'a task that does not have it': [2, w => { landing(A, 140)(w); w.pass(B, 140); }, plan(C), '2/1', null],
     'no other task has it': [2, landing(A, 140), all(plan(B), S.patched(A, { next_action: 'Controller: lands it' })), '2/1', null],
     'the builder of another returns at its head, and its page does not list it': [2, w => { build(w, null, B); landing(A, 140)(w); }, w => { later(w); w.back(B, `g1-${B}`, head(140, 2)); }],
-    'the other task is finished': [UNKNOWN, w => { landing(A, 140)(w); plan(C)(w); w.pass(B, 140); }, done(B)],
-    'a fix round of another task starts on it': [UNKNOWN, w => { landing(A, 140, [A, B])(w); opens(w, 145, [B], false); w.pass(B, 145, [140]); }, w => go(w, B, 'G1', 'g1-fix-140', { fix: 140 })],
-    'the builder of another task returns on it, which its page lists': [UNKNOWN, w => { landing(A, 140, [A, B])(w); opens(w, 145, [B], false); build(w, null, B); w.pass(B, 145, [140]); }, w => { later(w); w.back(B, `g1-${B}`, head(140, 2)); }],
-    'the page of the other task only lists it': [2, w => { landing(A, 140)(w); opens(w, 145, [B], false); w.pass(B, 145, [140]); }, plan(B)],
+    'the other task is finished': [UNKNOWN, w => { landing(A, 140)(w); plan(C)(w); w.pass(B, 140); }, done(B), '2/2', '2/2'],
+    'a fix round of another task starts on it': [UNKNOWN, w => { landing(A, 140, [A, B])(w); opens(w, 145, [B], false); w.pass(B, 145, [140]); }, w => go(w, B, 'G1', 'g1-fix-140', { fix: 140 }), '1/1', '1/1'],
+    'the builder of another task returns on it, which its page lists': [UNKNOWN, w => { landing(A, 140, [A, B])(w); opens(w, 145, [B], false); build(w, null, B); w.pass(B, 145, [140]); }, w => { later(w); w.back(B, `g1-${B}`, head(140, 2)); }, '1/2', '1/1'],
+    'the page of the other task only lists it': [2, w => { landing(A, 140)(w); opens(w, 145, [B], false); w.pass(B, 145, [140]); }, plan(B), '2/1', null],
   },
   'programme-attention-cache.cjs withPatched: a write that came while a whole read ran stays in what it saves': {
     'a plan started': [1, none, S.midPass(plan(B)), '1/0', null],
     'two did': [2, none, S.midPass(plan(B), plan(C)), '2/0', null],
     'a builder returned on one that another task\'s builder can have made': [2, w => { build(w, 'a'); build(w, null, B); opens(w, 140, [A, B]); w.pass(A, 140); w.pass(B, 140); }, S.midPass(w => w.back(B, `g1-${B}`, head(140)))],
     'the task that another waits on was done': [UNKNOWN, all(returned(A, 140), plan(C), waits(A, B)), S.midPass(done(B)), '2/1', '2/1'],
-    'one came when the number was not known already': [UNKNOWN, all(returned(A, 140), plan(C), waits(A, B)), all(done(B), S.midPass(S.patched(A, { next_action: 'Controller: reads it' })))],
+    'one came when the number was not known already': [UNKNOWN, all(returned(A, 140), plan(C), waits(A, B)), all(done(B), S.midPass(S.patched(A, { next_action: 'Controller: reads it' }))), '2/2', '2/1'],
   },
 };
 
@@ -136,36 +136,36 @@ for (const [place, inputs] of Object.entries(PLACES)) for (const [what, [right, 
   assert.deepEqual({ queue, end, start }, { queue: right === UNKNOWN ? counted(w) : right, end: right, start: 'LANE_CAP' }, `main said ${main ?? 'the same'}, the branch before ${branch ?? 'the same'}`);
 });
 
-// The places that use the number, each asked what it says itself. [what it must say, the world, what came after the whole read, what it is asked].
+// The places that use the number, each asked what it says itself. [what it must say, the world, what came after the whole read, what it is asked, what main said, what the branch said before this].
 const broken = w => { const [file] = S.marks(w); S.rewrite(w, file, '{'); };
 const landingOf = (live, ...prs) => w => { w.lanes(live); return S.step(w, ...prs); };
 const free = live => w => { w.lanes(live); return inherits(w); };
 const TWO = w => { build(w, 'a'); opens(w, 140, [A], false); opens(w, 141, [A], false); w.pass(A, 141, [140]); };
 const USES = {
   'programme-lane-cycles.cjs holds: a landing goes on at the limit where it adds no lane to the steps under way': {
-    'the builder that can have made it stands for another step': ['waits', TWO, step(140), landingOf(1, 141)],
+    'the builder that can have made it stands for another step': ['waits', TWO, step(140), landingOf(1, 141), 'goes on', 'goes on'],
     'nothing else is under way': ['goes on', TWO, none, landingOf(1, 141)],
-    'a second builder beside it, and two steps': ['waits', w => { build(w, 'a'); build(w, 'b'); for (const number of [140, 141, 142]) opens(w, number, [A], false); w.pass(A, 142, [140, 141]); }, all(step(140), step(141)), landingOf(2, 142)],
-    'another step of its own train': ['goes on', still(train(A, 140, 'GREEN'), train(B, 145, 'GREEN')), step(140), landingOf(1, 145)],
+    'a second builder beside it, and two steps': ['waits', w => { build(w, 'a'); build(w, 'b'); for (const number of [140, 141, 142]) opens(w, number, [A], false); w.pass(A, 142, [140, 141]); }, all(step(140), step(141)), landingOf(2, 142), null, 'goes on'],
+    'another step of its own train': ['goes on', still(train(A, 140, 'GREEN'), train(B, 145, 'GREEN')), step(140), landingOf(1, 145), 'waits', 'waits'],
     'one that runs is open beside it': ['waits', w => { build(w, 'a'); opens(w, 140, [A], false); opens(w, 141); w.pass(A, 141, [140]); }, none, landingOf(1, 140)],
   },
   'programme-takeover-work.cjs slots: the landing steps under way here hold a lane, and a note that does not read leaves the number open': {
-    'a step': [0, finished(A, 140), step(140), free(1)],
+    'a step': [0, finished(A, 140), step(140), free(1), '1', '1'],
     'a step that a builder stands for': [1, TWO, step(140), free(2)],
     'its pull request was closed since': [1, finished(A, 140), all(step(140), w => { w.github.prs.get(140).state = 'CLOSED'; }), free(1)],
-    'its note does not read': [UNKNOWN, finished(A, 140), all(step(140), broken), free(1)],
-    'one of two does not': [UNKNOWN, all(finished(A, 140), finished(B, 145)), all(step(140), step(145), broken), free(3)],
+    'its note does not read': [UNKNOWN, finished(A, 140), all(step(140), broken), free(1), '1', '1'],
+    'one of two does not': [UNKNOWN, all(finished(A, 140), finished(B, 145)), all(step(140), step(145), broken), free(3), '3', '3'],
   },
   'toolkit-keep-this.cjs: a compacted chat is told a number only where it is known': {
-    'a step': [1, finished(A, 140), step(140), keptThrough],
-    'a write on a task that waits': [UNKNOWN, all(returned(A, 140), waits(A, B), plan(C)), S.patched(A, { next_action: 'Controller: reads it' }), keptThrough],
-    'a note that does not read': [UNKNOWN, all(finished(A, 140), plan(C)), all(step(140), broken), keptThrough],
-    'a step beside the builder that can have made two': [2, TWO, all(step(140), step(141)), keptThrough],
+    'a step': [1, finished(A, 140), step(140), keptThrough, '0', '0'],
+    'a write on a task that waits': [UNKNOWN, all(returned(A, 140), waits(A, B), plan(C)), S.patched(A, { next_action: 'Controller: reads it' }), keptThrough, '1', '1'],
+    'a note that does not read': [UNKNOWN, all(finished(A, 140), plan(C)), all(step(140), broken), keptThrough, '1', '1'],
+    'a step beside the builder that can have made two': [2, TWO, all(step(140), step(141)), keptThrough, '1', '1'],
   },
 };
-for (const [place, inputs] of Object.entries(USES)) for (const [what, [right, before, after, ask]] of Object.entries(inputs)) test(`${place}: ${what}: ${right}`, () => {
+for (const [place, inputs] of Object.entries(USES)) for (const [what, [right, before, after, ask, main, branch]] of Object.entries(inputs)) test(`${place}: ${what}: ${right}`, () => {
   const w = world(); w.cached(); before(w); later(w); w.cached(); later(w); after(w); later(w);
-  assert.equal(ask(w) ?? UNKNOWN, right);
+  assert.equal(ask(w) ?? UNKNOWN, right, `main said ${main ?? 'the same'}, the branch before ${branch ?? 'the same'}`);
 });
 
 // Siblings: every place that shows or uses the lanes in use, asked in one world after a whole read, after one write and with landing steps under way. bump-version, toolkit-rebump-prs and the merge train ask as the landing at the end does
