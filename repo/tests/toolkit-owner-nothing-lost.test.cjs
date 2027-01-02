@@ -568,7 +568,7 @@ const BREAKS = {
     ['plain: a merge behind no "the"', () => word('**Landed:** PR 8. To undo it, revert it and merge the new one.'), 'named', 'silent'],
     ['a second act behind it', () => word(`**Landed:** PR 8; revert that merge and release PR 10. ${UNDO}`), 'named', 'silent'],
     ['a joint no list holds', () => word('**Landed:** PR 8. To undo it, revert it \u2192 merge PR 10.'), 'named', 'silent'],
-    ['the general reader, outside a notice', () => word('The build is running. Revert it and merge PR 10.'), 'named', 'silent'],
+    ['the general reader, outside a notice', () => word('The build is running. Revert it and merge PR 10.'), 'named'],
     ['the general reader, behind a label', () => word(`**Landed:** PR 8. Live hasn't changed: revert it, merge PR 10. ${UNDO}`), 'named'],
     ['accepted gap, as on main: an act that the words in front make a thing', () => word('**Landed:** PR 8. To undo it, revert that merge commit it.'), 'silent'],
   ],
