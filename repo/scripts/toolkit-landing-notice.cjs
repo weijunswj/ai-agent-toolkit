@@ -8,7 +8,8 @@
 // what is harmless by what it is gets taken out of the line (withoutHarmless), and the general reader judges the rest as it
 // judges any line behind a landing. What is harmless is a short closed list: how to undo the landing, the other ways
 // out that Toolkit's own notice prints, the number of a pull request, of its commit or of a Toolkit version, that older
-// copies of Toolkit update and every computer runs it, that they will see no change, and "no longer" and "instead" in a sentence whose every part
+// copies of Toolkit update and every computer runs it, that they will see no change or that live has none, where a change
+// shows, what staff do with a thing, the names of a few checks, and "no longer" and "instead" in a sentence whose every part
 // is a statement with no duty, day or wait in it. The known gap is that last one: "The bill is no longer paid by the shop."
 // is told as the change it is, though the owner may have to act on it.
 //
@@ -29,8 +30,8 @@ const { headingKind, isOwnWords, instructs, mayAsk, minds, opens, orders, staysO
 // A landing at the start of a line, its links cut to their words, under a mark, a bullet or an emoji.
 const LANDED = /^\W*(?:also )?(?:(?:task )?auto-merge\b[^.]{0,40}\blanded\b|(?:(?:merge )?trains?|PRs?|pull requests?)\b(?:[^.]|\.(?=\S)){0,160}\b(?:landed|merged)\b|(?:landed|merged)\b)/i;
 // Every word a way back needs; with any other word in it the words are about something else ("Undo the setting first").
-const BACK = /^\W*(?:(?:to|you can|you['\u2019]d|it can be|and|can be)\s+)*(?:undo(?:ne)?|revert(?:ing|ed)?)\b/i;
-const BACK_WORDS = /\b(?:to|you(?:['\u2019]d)?|can|be|undo(?:es|ne)?|revert(?:s|ing|ed)?|the|that|this|it|its|them|both|each|either|all|by|with|an?|new|one|merges?|commits?|landing|trains?|PRs?(?! ?#?\d)|pull requests?|on|in|through|via|main|or|of|and|set|back|version|release|patch|own)\b|https?:\/\/\S+|(?:#|\bPRs? #?)\d+\b|\b[0-9a-f]{7,40}\b/gi;
+const BACK = /^\W*(?:(?:to|you can|you['\u2019]d|it can be|and|can be|(?:just )?(?:tell|ask) me to)\s+)*(?:undo(?:ne)?|revert(?:ing|ed)?)\b/i;
+const BACK_WORDS = /\b(?:to|you(?:['\u2019]d)?|can|be|undo(?:es|ne)?|revert(?:s|ing|ed)?|the|that|this|it|its|them|both|each|either|all|by|with|an?|new|one|merges?|commits?|landing|trains?|PRs?(?! ?#?\d)|pull requests?|on|in|through|via|main|or|of|and|set|back|version|release|patch|own|just|tell|ask|me)\b|https?:\/\/\S+|(?:#|\bPRs? #?)\d+\b|\b[0-9a-f]{7,40}\b/gi;
 const isBack = words => (BACK.test(words) || /^\W*(?:and\s+)?reverting\b.*\bundoes\b/i.test(words)) && !/[\p{L}\p{N}]/u.test(words.replace(BACK_WORDS, ' '));
 const linkless = text => unmarked(text).replace(/\s+/g, ' ').replace(/\]\([^()\s]*\)/g, ']').replace(/\[([^[\]]*)\]/g, '$1');
 const sentencesOf = text => text.split(/(?<=[.!?][)\]]?)\s+/);
@@ -59,9 +60,18 @@ const HARMLESS = [
   [new RegExp(String.raw`\(merge(?: commit)? ${HASH}\)`, 'g'), ''],
   // What Toolkit does by itself on every computer: an older copy updates, and all run the version asked for.
   [/\b(?:older (?:Toolkit )?copies|(?:an?|any|every) computer (?:on|with) an older (?:Toolkit|copy)) (?:must|ha(?:s|ve) to|needs? to|(?:is|are) (?:asked|told) to) (?:update|refresh)(?=\W*$|[;)]|,\s+(?:and|but|so|then|which)\b| first\b| before (?:it|they)\b)/gi, 'older copies update'],
-  [/\bevery(?: governed)? computer(?= (?:runs at least|reads the programme records|to run Toolkit)\b)/g, 'every copy'],
+  [/\bevery(?: governed)? computer(?= (?:runs at least|reads the programme records|to run Toolkit|for (?:at least )?Toolkit)\b)/g, 'every copy'],
   [/\bToolkit(?: or newer)? on every computer\b/g, 'Toolkit'],
+  // A merge that needed no tap, and where a change shows, while nobody is asked to look there (LOOKS).
+  [/\blet it through without a card(?=[.,;]|$)/gi, 'let it through'],
+  // The names of a few checks in brackets, and the work that one of them waits for.
+  [/\b((?:two|three|four|five|its|these|both)(?: \p{L}+){0,2} (?:checks|tests|jobs)) \((?![^()]*\b(?:you|your|then|first|please)\b)[^(),;:.!?\d]{1,80}\)(?= (?:now|run|pass|are|still)\b)/giu, '$1'],
+  [/\b(?:a|the|each|every|any) (?:job|check|build|test|run) (?:that )?it waits for\b/gi, 'its job'],
+  // What staff or users do with a thing, behind its name ("a line that staff copy or reset").
+  [/\b(?:that|which) (?:staff|users?|clients|people|someone|somebody) (?:\p{L}+(?: (?:back|in|out|up|on|off|away))?, ){0,4}\p{L}+(?: (?:back|in|out|up|on|off|away))? or \p{L}+(?= (?:keeps?|gets?|stays?|now|is|are|shows?)\b)/giu, ''],
 ];
+const ON_A_SCREEN = /\bon (?:a|any) (?:small )?(?:phone|computer|laptop|tablet)\b/gi;
+const LOOKS = /\b(?:test|try|check|look|sign|ready)\b/i;
 // The change itself: what is no longer so, and what came instead.
 const CHANGE = [[/\bno longer\b(?! than\b)/gi, 'now'], [/\s*\binstead\b(?: of\b)?/gi, '']];
 
@@ -72,7 +82,9 @@ const isPart = piece => !instructs(piece) && !orders(piece) && (opens(piece) || 
 
 // That the owner will see nothing of it, which holds only where nothing is waited for: "If you do not sign in again, you won't
 // see any change." tells them what to do.
-const UNSEEN = /\byou won['\u2019]t (?:see|notice) any (?:change|difference)(?=\W*$)/i;
+const UNSEEN = /(?:\byou won['\u2019]t (?:see|notice) any (?:change|difference)|^(?:the )?live(?: app| site)? (?:(?:is|stays) (?:unchanged|as it (?:was|is))|has(?:n['\u2019]t| not) changed))(?=\W*$)/i;
+// What they see of it, told as what the app shows.
+const SEEN = /^You now see\b/;
 const WAITS = /\b(?:until|till|if|when|once|before|after|unless|as soon as|as long as|while|without|assuming|provided|providing|pending(?=,| an? | the )|on condition|in case|barring|due(?! to))\b/i;
 // A wait that holds all of its sentence, and a day or a time (with those of `minds`).
 const HOLDS = /\b(?:until|till|unless|as soon as|as long as|pending(?=,| an? | the )|on condition|in case)\b/i;
@@ -89,7 +101,8 @@ function withoutHarmless(sentence) {
   const left = withoutBack(sentence);
   let plain = left;
   for (const [span, word] of HARMLESS) plain = plain.replace(span, word);
-  if (!WAITS.test(plain)) plain = plain.replace(UNSEEN, 'nothing changes');
+  if (!LOOKS.test(plain)) plain = plain.replace(ON_A_SCREEN, 'on a screen');
+  if (!WAITS.test(plain)) plain = plain.replace(UNSEEN, 'nothing changes').replace(SEEN, 'It shows');
   let told = plain;
   for (const [span, word] of CHANGE) told = told.replace(span, word);
   if (HOLDS.test(told) || (told !== plain && (minds(told) || DAY.test(plain)))) return left;

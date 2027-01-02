@@ -67,6 +67,9 @@ test('rows 331, 347: an order in a landing notice is named, wherever it stands',
 const HARMLESS = [
   'The page no longer jumps.', 'Drafts no longer carry old prices, and a typed price survives.', 'A box no longer covers the button; the menu stays open instead.', 'The button now says "Sign in again" instead of "Retry".',
   'It lands with no change to the app, instead of the old way.', "You won't see any change.", 'It makes Toolkit 3.1.0 the oldest version, so older copies must update first.', 'It came through train PR 9, merged as 0123abc4.',
+  // The notice of PR 2528 and the other right notices that main sent back, in made-up words.
+  'The hall file now asks every computer for Toolkit 3.1.0 or newer (it was 3.0.0), and older copies update themselves.', 'Live is unchanged.', 'Live stays as it is.', "Live hasn't changed.", 'The list no longer jumps on a phone.', 'You now see one line for each lamp.',
+  "Its two lamp checks (press count and `night`) now run once, and the press count fails when a job it waits for didn't pass.", 'A lamp that staff move, copy or reset keeps its place, so there are fewer names to type.', 'The check had said it would wait for your typed merge, but the merge hold let it through without a card.',
   'The programme file now asks every computer to run Toolkit 3.1.0 or newer.', 'It needs Toolkit 3.1.0 or newer on every computer.', 'It brings in PRs 5, 6 and 7 (Toolkit 3.1.0).', 'A computer on an older Toolkit must update before it can write records.',
 ];
 // What holds something for the owner, or may: named, as on main.
@@ -172,6 +175,16 @@ test('red-first (rows 353, 354): the turn end itself names the ask and lets the 
   for (const [reply, right] of [
     [beside('- PR 9 is open: the last tap is yours.'), 'STEP_UNCLEAR'], [landed("Until the app is restarted, you won't see any change."), 'STEP_UNCLEAR'], [landed('Dismiss the old alert instead.'), 'STEP_UNCLEAR'],
     [under(HEAD, "**Effect:** the split that broke PR 7 won't happen again."), 'passes'], [under('Merged PR 8, sign in again:', 'The page is faster.'), 'STEP_UNCLEAR'],
+  ]) assert.equal(outcomeOf(fx.end(`${needs(SIGN.replace('**Sign', '**N1: Sign'))}\n\n${reply}`)), right, reply);
+});
+
+test('red-first (rows 331, 364): the turn end lets the notice of PR 2528 pass, a way back told as an ask too, and names the line beside it', t => {
+  const fx = own(SIGN)(t);
+  const notice = 'PR 8 is merged: the hall file now asks every computer for Toolkit 3.1.0 or newer (it was 3.0.0), and older copies update themselves. To undo it, revert merge commit 0123abc.';
+  for (const [reply, right] of [
+    [notice, 'passes'], ['PR 8 landed by itself: the lamp is steadier. To undo it, tell me to revert PR 8.', 'passes'], ['PR 8 landed: the lamp is steadier. Live is unchanged; to undo it, revert merge commit `0123abc`.', 'passes'],
+    [`${notice}\n- PR 9 is open.`, 'passes'], [`${notice}\n- PR 9 is merged after your tap.`, 'STEP_UNCLEAR'], [`${notice}\n- PR 9 is open, and the invoice is due on 3 January.`, 'STEP_UNCLEAR'],
+    [notice.replace('themselves.', 'themselves. Sign in again.'), 'STEP_UNCLEAR'], ["PR 8 landed: the lamp is steadier. It isn't live until Wednesday's update. To undo it, revert that merge.", 'STEP_UNCLEAR'],
   ]) assert.equal(outcomeOf(fx.end(`${needs(SIGN.replace('**Sign', '**N1: Sign'))}\n\n${reply}`)), right, reply);
 });
 
@@ -374,6 +387,17 @@ const BREAKS = {
     ['a second one open', t => heard(t, needs(POINTER, '**The size:** choose an option below.')), BOXLESS, ''],
     ['its read failed: the box has no words', t => heard(t, needs(POINTER), box('')), BOXLESS, ''],
     ['right: the question stands in the reply', t => heard(t, `${needs(POINTER)}\n\nWhich colour do you want?`), ''],
+  ],
+  'what a landing leaves as it was (HARMLESS, UNSEEN, SEEN, ON_A_SCREEN)': [
+    ['plain: a computer of theirs', () => word(landed('It asks every computer for a new password.')), 'named'],
+    ['a second ask behind the way back', () => word('**Landed:** PR 8. To undo it, tell me to revert PR 8 and sign the form.'), 'named'],
+    ['a second one open: it is told by a wait', () => word(landed('Live is unchanged until you restart it.')), 'named'],
+    ['a look on a phone', () => word(landed('The page is ready to look at on a phone.')), 'named'],
+    ['a card of theirs', () => word(landed('The shop let it through without a card number.')), 'named'],
+    ['names in brackets that ask', () => word(landed('Its two checks (then sign the form) now run once.')), 'named'],
+    ['what staff do, and an order', () => word(landed('A lamp that staff move or copy keeps its place, so sign the form.')), 'named'],
+    ['what they see is a wait', () => word(landed('You now see it once you restart the app.')), 'named'],
+    ['"tell me" for something else', () => word('**Landed:** PR 8. Tell me to revert the setting on the phone.'), 'named'],
   ],
   'a line on another pull request stays with its work (staysOnWork, THEY_LANDED)': [
     ['plain: something that waits, in brackets', () => word(beside('- PR 9 is open (the form is unsigned).')), 'named', 'silent'],
