@@ -593,13 +593,14 @@ function wordsOf(text) {
 // what stands in it together, a ; or a line break too, and so does one glued to an option (--subject="a; b"). One that never closes ends
 // the script the merge stands in (sh -c "..."): a value keeps that quote and then names nothing, an option does not. `spreads` says the shell may make several words of one of them, which then hold options nobody sees
 // here, or that an option stands in the comment, which is none to cmd or to a zsh somebody types in.
-const rawWords = text => text.match(/(?:"(?:[^"\\]|\\[^])*"|'[^']*'|\\(?:[^]|$)|["'][^]*$|[^\s"'\\])+/g) || []; const UNCLOSED = /^(?=((?:"(?:[^"\\]|\\[^])*"|'[^']*'|\\[^]|[^"'\\])*))\1(["'])[^]*$/; const QUOTED = /"((?:[^"\\]|\\[^])*)"|'([^']*)'/g;
-const quotedWords = text => rawWords(text).map(word => word.replace(QUOTED, (_, double, single) => double ?? single));
+const rawWords = text => text.match(/(?:"(?:[^"\\]|\\[^])*"|'[^']*'|\\(?:[^]|$)|["'][^]*$|[^\s"'\\])+/g) || []; const UNCLOSED = /^(?=((?:"(?:[^"\\]|\\[^])*"|'[^']*'|\\[^]|[^"'\\])*))\1(["'])[^]*$/; const QUOTED = /\\[^]|"((?:[^"\\]|\\[^])*)"|'([^']*)'/g; // a sign behind a backslash opens none
+const eachQuoted = (text, as) => text.replace(QUOTED, (whole, double, single) => (whole[0] === '\\' ? whole : as(double ?? single, whole)));
+const quotedWords = text => rawWords(text).map(word => eachQuoted(word, inner => inner));
 const beforeNote = words => { const note = words.findIndex((word, at) => at > 0 && word.startsWith('#')); return note < 0 ? words : words.slice(0, note); };
 function mergeArguments(text, start) {
   const end = /(?:"(?:[^"\\]|\\[^])*"|'[^']*'|\\[^]|[<>][&|]|&>|["'][^\n;&|]*|[^\n;&|"'\\])*/y; end.lastIndex = start; const raw = rawWords(end.exec(text)[0]).map(word => word.replace(UNCLOSED, (_, before, mark) => (/^--?[A-Za-z][\w-]*$/.test(before) ? before : before + mark)));
   const said = beforeNote(raw); const words = said.filter(isPlain);
-  return [words.flatMap(quotedWords), raw.slice(said.length).some(word => /^--?[A-Za-z]/.test(word)) || words.some(word => /[$`{(]|^@/.test(word.replace(QUOTED, '')) || /\$\{?\w*\[?@/.test(word.replace(/'[^']*'/g, '')))];
+  return [words.flatMap(quotedWords), raw.slice(said.length).some(word => /^--?[A-Za-z]/.test(word)) || words.some(word => /[$`{(]|^@/.test(eachQuoted(word, () => '')) || /\$\{?\w*\[?@/.test(word.replace(/'[^']*'/g, '')))];
 }
 const mergeStart = match => match.index + match[0].length - match[2].length;
 
@@ -651,7 +652,7 @@ const wrappedMerge = (wrapper) => `this command runs \`gh pr merge\` through \`$
 function unjudgedMerge(text, shell) {
   // The merge reader keeps a closing quote on a word (bash -c "gh pr merge 7 ... <sha>" reads `<sha>"`);
   // the comparison drops it, as the shell does.
-  const bare = words => words.map(word => word.replace(/^["']+|["']+$/g, ''));
+  const bare = words => words.map(word => word.replace(/^["']+|(?<!["'])["']+$/g, ''));
   // A merge counts as judged when one the merge reader found names the same target and carries every
   // option it does (a spelled --admin or --squash cannot ride a plain merge's approval).
   const options = merge => new Set(merge.flags.map(flag => flag.replace(/=[\s\S]*$/, '')).filter(flag => /^--?[A-Za-z][A-Za-z-]*$/.test(flag)));
@@ -824,7 +825,7 @@ function shellMerges(text, cwd, environment = {}) {
   if (/\bgh(?:\.exe)?\s+api\b/i.test(text)) {
     const pulls = [...text.matchAll(new RegExp(PULL_MERGE_PATH.source, 'g'))];
     const shas = [...text.matchAll(/(?:^|\s)(?:-f|-F|--field|--raw-field)(?:\s+|=)["']?sha=([0-9a-f]{7,40})\b/gi)];
-    const open = text.replace(QUOTED, quoted => ' '.repeat(quoted.length)); const apart = () => /[\n;|&]|\s#/.test(open.slice(...[pulls[0].index, shas[0].index].sort((one, other) => one - other)));
+    const open = eachQuoted(text, (_, quoted) => ' '.repeat(quoted.length)); const apart = () => /[\n;|&]|\s#/.test(open.slice(...[pulls[0].index, shas[0].index].sort((one, other) => one - other)));
     const pinned = pulls.length === 1 && shas.length === 1 && text.replace(/["'\\^`]/g, '').split('sha=').length === 2 && !/--input\b/.test(text) && !apart();
     for (const pull of pulls) {
       const placeholder = /^(?:\{owner\}|:owner)$/.test(pull[1]) || /^(?:\{repo\}|:repo)$/.test(pull[2]);

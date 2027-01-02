@@ -819,6 +819,7 @@ test('push check: the pushed branch and the pull request head are read, not the 
   assert.match(outgoingRefusal('git push origin leaky', repo, quiet()), /src\/leak\.js:1 /);
   assert.match(outgoingRefusal('git push origin leaky:main', repo, quiet()), /src\/leak\.js:1 /);
   assert.match(outgoingRefusal('gh pr create --head leaky --base main', repo, quiet()), /src\/leak\.js:1 /);
+  for (const title of ['-dHfeature', '-Hfeature', '--dry-run']) assert.match(outgoingRefusal(`gh pr create --head leaky --base main --title "${title}"`, repo, quiet()), /src\/leak\.js:1 /, title);
   assert.equal(outgoingRefusal('gh pr create --head no-such-branch', repo, quiet()), '');
   const before = fs.readdirSync(repo).sort();
   assert.deepEqual(pushCheck.checkOutgoing({ folder: repo, sources: ['--output=x'] }), {}, 'a source that reads as an option is never passed to git');

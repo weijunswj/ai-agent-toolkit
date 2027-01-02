@@ -61,10 +61,13 @@ function guardFor(repository, cwd, options = {}) {
     stateBlock: body => { const { block } = findStateBlock(body); return block && !block.tampered ? block.body : null; } });
 }
 function explicit(value) { if (typeof value === 'string' && /[$`]|__inert_block__/.test(value)) throw new Error('Generated GitHub text or identity cannot be inspected.'); return value; }
+// A query without its comments and strings. A string that never closes stays, with the comments in it taken out: asked at each of its signs again, it took
+// time that grew with the square.
+const withoutStrings = query => query.replace(/#[^\r\n]*|"""[\s\S]*?"""|"(?:\\.|[^"\\])*(?:"|(\\?$))/g, (whole, open) => (open === undefined ? ' ' : whole.replace(/#[^\r\n]*/g, ' ')));
 // Comments and string contents are data; mutation fields (including aliases) are executable.
 function graphqlRelevant(query) {
   if (typeof query !== 'string' || query.length > 1024 * 1024) throw new Error('GraphQL query is unreadable.');
-  const stripped = query.replace(/#[^\r\n]*|"""[\s\S]*?"""|"(?:\\.|[^"\\])*"/g, ' ');
+  const stripped = withoutStrings(query);
   const tokens = stripped.match(/[A-Za-z_][A-Za-z_0-9]*|[{}():!$]/g) || [];
   if (!tokens.length) throw new Error('GraphQL query is unreadable.');
   if (!tokens.includes('mutation')) {
@@ -124,7 +127,7 @@ function queryText(value, expanding, command, call, commands, index) {
     if (assignments.length !== 1 || commands.indexOf(assignments[0]) >= index || matches.length !== 1 || call.text.slice(0, matches[0].index).trim()) throw new Error('GraphQL query variable is unresolved. Put its literal assignment first, or use single quotes or a readable query file.');
     return matches[0][1].replace(/''/g, "'");
   }
-  const stripped = String(value).replace(/#[^\r\n]*|"""[\s\S]*?"""|"(?:\\.|[^"\\])*"/g, ' ');
+  const stripped = withoutStrings(String(value));
   if (/^\s*(?:query\b|\{)/.test(stripped)) {
     let depth = 0; let opened = false;
     for (let i = 0; i < stripped.length; i++) {
