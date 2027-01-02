@@ -18,6 +18,7 @@ const { CLOSE, GUARDS, LAUNCH, PUSH, READERS, closes, context, held } = require(
 // next four (both of them r refused, p passed, in the order of READERS) and a push to the default branch in the last four, asked of the merge
 // hold: before the change, then now. PowerShell has no here-string of bash's kind and runs nothing of such a line: it is held there as a named limit where a shell in it is given a text, else a p stands there. A push from /dev or / is one from no
 // repository. A twin's text that names a push beside a shell is refused by the hold as before.
+const SAME_ANSWERS = 'answers that stay as they are';
 const PLACES = {
   'a loop runs the lines of a here-string': [
     ['pppp pppp pppp', 'rrrp rrrp rrrp', "while read -r l; do $l; done <<< 'X'"],
@@ -438,7 +439,7 @@ const PLACES = {
     ['pppp pppp rrrr', 'pppp pppp rrrr', "echo 'X' | sh -c 'tee >(cat)'; sh -c 'tee >(cat)'"], // passes
     ['pppp pppp rrrr', 'pppp pppp rrrr', "sh -c 'cat | (ls; cat)'; echo 'X' | sh -c 'cat | (ls; cat)'"], // passes
   ],
-  'once gaps, read or held now': [
+  'more forms, read or held': [
     ['pppp pppp rrrr', 'rrrr rrrr rrrr', "echo 'X' | sh ${x%% #*}"],
     ['pppp pppp pppp', 'rrrr rrrr rrrr', "env -S \"$s\" -c 'X'"],
     ['pppp pppp pppp', 'rrrr rrrr rrrr', "s\\h -c 'X'"],
@@ -464,7 +465,7 @@ const PLACES = {
     ['pppp pppp pppp', 'rrrr rrrr rrrr', "echo 'X' | xargs -I{} watch {}"],
     ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | sh -c 'eval \"$1\" > log; sh' x '# a'"],
   ],
-  'gaps kept in the private record': [
+  [SAME_ANSWERS]: [
     ['rrrp rrrp rrrr', 'rrrp rrrp rrrr', "Write-Output --% <# a\nX\n#>"],
     ['pppp pppp pppp', 'pppp pppp pppp', "fish -C 'X'"],
     ['pppp prrr rrrr', 'pppp prrr rrrr', "iex @('X')[0]"],
@@ -685,14 +686,14 @@ test('a folder move in the words behind a script takes no push to the default br
 });
 
 // The forms refused now, with what the other readings must refuse in them.
-const REFUSED = Object.entries(PLACES).filter(([place]) => !place.startsWith('gaps')).flatMap(([, rows]) => rows.filter(([, now, form]) => now.startsWith('rrr')).map(([, , form]) => form));
+const REFUSED = Object.entries(PLACES).filter(([place]) => place !== SAME_ANSWERS).flatMap(([, rows]) => rows.filter(([, now, form]) => now.startsWith('rrr')).map(([, , form]) => form));
 const checked = (repo, command) => READERS.map(([host, tool_name]) => (guard.attributionDecision({ cwd: repo, tool_name, tool_input: { command } }, { host, check: () => ({}) }).hookSpecificOutput?.permissionDecision === 'deny' ? 'r' : 'p')).join('');
-test('the push check refuses a push in each of those forms, and in each form that is known as a gap', t => {
+test('the push check refuses a push in each of those forms, and in the forms whose answers stay as they are', t => {
   const { repo } = context(t);
   assert.deepEqual(REFUSED.filter(form => checked(repo, form.replaceAll('X', PUSH)) !== 'rrrr'), []);
   // What stands behind PowerShell's --% or an escaped quote is text to a shell that is not PowerShell, or to PowerShell alone.
   const odd = ['Write-Output --% <#', "Write-Output \\' <<A", 'Write-Output \\"<<A'];
-  assert.deepEqual(PLACES['gaps kept in the private record'].filter(([, , form]) => checked(repo, form.replaceAll('X', PUSH)) !== 'rrrr' && !odd.some(start => form.startsWith(start))), []);
+  assert.deepEqual(PLACES[SAME_ANSWERS].filter(([, , form]) => checked(repo, form.replaceAll('X', PUSH)) !== 'rrrr' && !odd.some(start => form.startsWith(start))), []);
   for (const command of ['watch git status', "watch 'git status; ls -l'", 'watch -n 5 gh pr checks 5', 'git commit -m "watch the push to main"']) assert.equal(checked(repo, command), 'pppp', command);
 });
 for (const [name, act] of [['a merge', 'gh pr merge 5 --merge'], ['an API merge', 'gh api -X PUT repos/o/r/pulls/5/merge']]) test(`${name} in those forms is refused`, t => {
