@@ -651,7 +651,7 @@ function documentsRun(source, places, shells) {
   const scriptReads = (program, rest, depth) => {
     const words = [program, ...rest]; const { kind, script: at } = shellParts(words); const script = (kind === 'expression' ? expressionWords(words) : at < 0 ? [] : words.slice(at, kind === 'posix' ? at + 1 : undefined)).join(' ');
     const plain = /^eval$/i.test(program) ? rest.join(' ') : rest[rest.findIndex(word => /^-[A-Za-z]*c[A-Za-z]*$/.test(word)) + 1 || rest.length];
-    return [...new Set([script, plain])].some(one => Boolean(one) && shellCommands(one, { braces: braceBudget(one) }).some(command => look(command, one, depth + 1).reads));
+    return [...new Set([plain, script])].some(one => Boolean(one) && shellCommands(one, { braces: braceBudget(one) }).some(command => look(command, one, depth + 1).reads));
   };
   const look = ({ words, expanding, offsets }, from, depth = 0) => {
     const asWritten = (at, start) => from.startsWith(start, offsets[at]);
@@ -669,7 +669,7 @@ function documentsRun(source, places, shells) {
       if (read.words !== programs[0]) programs.push(read.script === undefined ? read.words : ['sh']);
       for (const [program = '', ...rest] of programs) {
         const says = readsStdin([program, ...rest]); const shell = SHELLS.test(program) || says; const { kind, file } = shellParts([program, ...rest]);
-        found.runs ||= shell || MAKES_SCRIPT.test(program); found.reads ||= says || shell && ((kind !== 'cmd' && (file < 0 || rest.slice(file - 1).every(word => GIVES_NO_SCRIPT.test(word)))) || rest.every((word, at) => GIVES_NO_SCRIPT.test(word) || SHELL_VALUE.test(rest[at - 1] || '')) || (depth < MOST_SCRIPT_DEPTH && scriptReads(program, rest, depth)));
+        found.runs ||= shell || MAKES_SCRIPT.test(program); found.reads ||= says || shell && (rest.every((word, at) => GIVES_NO_SCRIPT.test(word) || SHELL_VALUE.test(rest[at - 1] || '')) || (kind !== 'cmd' && (file < 0 || rest.slice(file - 1).every(word => GIVES_NO_SCRIPT.test(word)))) || (depth < MOST_SCRIPT_DEPTH && scriptReads(program, rest, depth)));
       }
     }
     return found;
