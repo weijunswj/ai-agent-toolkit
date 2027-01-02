@@ -30,12 +30,12 @@ const { headingKind, isLeft, isOwnWords, instructs, mayAsk, minds, opens, orders
 // A landing at the start of a line, its links cut to their words, under a mark, a bullet or an emoji.
 const LANDED = /^\W*(?:also )?(?:(?:task )?auto-merge\b[^.]{0,40}\blanded\b|(?:(?:merge )?trains?|PRs?|pull requests?)\b(?:[^.]|\.(?=\S)){0,160}\b(?:landed|merged)\b|(?:landed|merged)\b)/i;
 // Every word a way back needs; with any other word in it the words are about something else ("Undo the setting first"). What was
-// merged or released is a thing only behind "the", "that" and their like, else it is a second act ("Revert it and merge PR 10.").
-// A reply with such a way back is a landing notice all the same (ANY_BACK), and its line is named (actsToo).
+// merged or released is a thing only behind "the", "that" and their like, or as a commit by its own number, else it is a second
+// act ("Revert it and merge PR 10."): a landing notice all the same (ANY_BACK), with its line named (actsToo).
 const BACK = /^\W*(?:(?:to|you can|you['\u2019]d|it can be|and|can be)\s+)*(?:undo(?:ne)?|revert(?:ing|ed)?)\b/i;
 const THINGS = '(?:(?:merge )?(?:commits?|trains?)|merges?|landing|version|release|patch)';
 const backWords = things => new RegExp(String.raw`\b(?:to|you(?:['\u2019]d)?|can|be|undo(?:es|ne)?|revert(?:s|ing|ed)?|the|that|this|it|its|them|both|each|either|all|by|with|an?|new|one|${things}|PRs?(?! ?#?\d)|pull requests?|on|in|through|via|main|or|of|and|back|own)\b|https?://\S+|(?:#|\bPRs? #?)\d+\b|\b[0-9a-f]{7,40}\b`, 'gi');
-const [BACK_WORDS, ANY_BACK] = [String.raw`(?<=\b(?:undo|revert(?:ing)?|the|that|this|its|both|each|either|all|an?|new|one) )${THINGS}`, `${THINGS}|set`].map(backWords);
+const [BACK_WORDS, ANY_BACK] = [String.raw`(?<=\b(?:undo|revert(?:ing)?|the|that|this|its|both|each|either|all|an?|new|one) )${THINGS}|(?:merge )?commit(?= [0-9a-f]{7,40}\b)`, `${THINGS}|set`].map(backWords);
 // A way back told through the controller is one only as a whole sentence: "Tell me to revert it; your tap is next." asks for more.
 const TOLD = /^[^\p{L}\p{N}]*(?:to (?:undo|revert) (?:it|this|that), )?tell me to (?:undo|revert) (?:it|this|that|PR #?\d+)[^\p{L}\p{N}]*$/iu;
 const isBack = (words, known = BACK_WORDS) => (BACK.test(words) || /^\W*(?:and\s+)?reverting\b.*\bundoes\b/i.test(words)) && !/[\p{L}\p{N}]/u.test(words.replace(known, ' '));
@@ -53,7 +53,7 @@ function withoutBack(sentence) {
 const backsIn = sentence => [sentence, ...sentence.split(JOINTS)].filter(piece => isBack(piece, ANY_BACK));
 const hasBack = sentence => TOLD.test(sentence) || backsIn(sentence).length > 0;
 // Whether a way back holds a second act: the line is named, whatever the general reader makes of it, for that one is looser.
-const actsToo = line => sentencesOf(line).some(sentence => !isBack(sentence) && backsIn(sentence).some(piece => !isBack(piece)));
+const actsToo = line => sentencesOf(plainOf(line)).some(sentence => !isBack(sentence) && backsIn(sentence).some(piece => !isBack(piece)));
 
 // ---- what is harmless ----
 
