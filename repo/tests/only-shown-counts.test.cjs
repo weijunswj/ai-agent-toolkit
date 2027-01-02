@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const closure = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
-const { readPage } = require('../../skills/github-program-reconciler/scripts/github-page.cjs');
+const { readPage, shownLines } = require('../../skills/github-program-reconciler/scripts/github-page.cjs');
 const rows = require('../../skills/github-program-reconciler/scripts/programme-rows.cjs');
 const eligible = require('../scripts/toolkit-auto-merge-eligible.cjs');
 const finder = require('../scripts/toolkit-merge-train-finder.cjs');
@@ -325,6 +325,50 @@ Object.assign(TAKES, {
     [`Refs #7\n\n${DOUBT}Closes #7`, ['Refs #7']], ['Fixes #7\n\n~~a\nRefs #7\nb~~', ['Fixes #7']]]],
   'a rows line that a train leaves': [unseen, [
     [`Refs #7\n\n${DOUBT}Rows: 1`, ['5 Rows: 1']], ['Refs #7\n\n~~a\nRows: 1\nb~~\n\nRows: 1', []], [`Closes #7\n\n${DOUBT}Refs #7\n\nRows: 1`, ['7 Rows: 1']], ['Refs #7\n\nRows: 1', []]]],
+});
+// What the page reader says of a line that does not count: "hidden" only where GitHub surely does not draw its words as plain ones, so a line that takes something
+// back does so in each other place, as the plain one does, and is told. GitHub's own answers, asked of its Markdown API. It draws some lines
+// of the second list as plain words and some not, which the reader does not tell apart.
+const NOT_COUNTED = {
+  hidden: {
+    'a comment': ['<!--\nX\n-->', '<!-- a\n\nX\nb -->', 'a <!-- b\nX\n--> c', '- a <!-- b\nX\n-->'],
+    'an instruction or a declaration': ['<?a\nX\n?>', '<!A\nX\n>', '<![CDATA[\nX\n]]>', 'a <?b\nX\n?>'],
+    'a tag\'s value': ['<a title="\nX\n">b</a>', 'a <b title="\nX\n">b</b>', '<p title="\nX\n">b</p>', 'a <img alt="\nX\n">'],
+    'a definition\'s title': ['[a]: b\n"c\nX\nd"', "[a]: b\n'c\nX\nd'", '[a]: <b>\n"c\nX\nd"', '[a]\n\n[a]: b\n"c\nX\nd"'],
+    'a block of code': ['```\nX\n```', '~~~\nX\n~~~', '<div><pre>\n\nX\n\n</pre></div>', '```a\nb\nX'],
+    'code over lines': ['`a\nX\nb`', 'a ``b\nX\nc`` d', 'a <code>b\nX\nc</code>', '<tt>\n\nX\n\n</tt>'],
+    'a raw tag that strikes out': ['<del>\n\nX\n\n</del>', 'a <del>b\nX\nc</del>', 'a <s>b\n\nX\n\n</s>', 'a <strike>b\nX\nc</strike>'],
+    'waves that strike out': ['~~a\nX\nb~~', '~a\nX\nb~', 'a ~~b\nX\nc~~ d', '~~![a](b)\nX\nb~~'],
+    'a link\'s address and title': ['[a](b "c\nX\nd")', "[a](b 'c\nX\nd')", '![a](b "c\nX\nd")', '![a\nb](c "d\nX\ne")'],
+    'a link\'s name': ['[a][\nX\n]\n\n[X]: b', '[a][b\nX\nc]\n\n[b X c]: d', '![a][\nX\n]\n\n[X]: b', '[a **b**][\nX\n]\n\n[X]: <b>'],
+    'a formula': ['$$\nX\n$$', '$$ a\nX\nb $$', 'a\n\n**$$\nX\n$$**\n\nb', '$$\n$a$\nX\n$$'],
+  },
+  unsure: {
+    'a line that goes on a quote above it': ['> a\nX', '> - a\nX', '> [!NOTE]\n> a\nX', '> a\n> b\nX\nc'],
+    'a raw quote': ['<blockquote>\n\nX\n\n</blockquote>', '<blockquote>\n\na\n\nX\n\n</blockquote>', '<div><blockquote>\n\nX\n\n</blockquote></div>', '<blockquote><p>a</p>\n\nX\n\n</blockquote>'],
+    'a formula in a list': ['- $$\nX\n$$', '1. $$\nX\n  $$', '- a\n- $$\nX\n$$', '- a\n\n- $$\nX\n$$'],
+    'a formula behind a raw tag': ['<b>\n\n$$\nX\n$$\n\n</b>', 'a <b>b\n\n$$\nX\n$$', '# <b>a\n\n$$\nX\n$$', '- a <em>b\n\n$$\nX\n$$'],
+    'waves round a tag that ends the paragraph': ['~~a </p>\nX\nb~~', '~~a <div>\nX\nb~~', '~~a <hr>\nX\nb~~', '~~a <li>\nX\nb~~'],
+    'a struck tag in one that the next block ends': ['<p><del>a\n\nX', '<p>\n<del>\n\nX\n\n</del>', '<dl><dt><del>a<dd>\n\nX', '<ul><li><del>a<li>b\n\nX'],
+    'a struck tag in the words of a picture or a link': ['![a <s>b](c)\n\nX', '![a <pre>b](c)\n\nX', '![a <code>b](c)\n\nX', '[a <del>b](c)\nX'],
+    'a struck tag on a page with a formula': ['- <s>b\n\n  c\nX\n\n  $d$', '- a &#36;d$\n\n- <s>b\n\n  c\nX', '- a &dollar;d$\n\n- <strike>b\n\n  c\nX', '- a $b$\n- <s>c\n\nX'],
+    'marks in a picture\'s words': ['![~~a\nX\nb~~](c)', '![a `b\nX\nc` d](e)', '![a <b title="\nX\n"> b](c)', '![a ![b](c "d\nX\ne") f](g)'],
+    'a picture\'s words': ['![a\nX\nb](c)', 'a ![b\nX\nc](d "e") f', '![a\nX\nb][c]\n\n[c]: d', '[![a\nX\nb](c)](d)'],
+    'a picture whose name the reader cannot find': ['![a\nX\nb][c]\n\n[c]:\nhttps://a.example', '![a\nX\nb][d]\n\n[c]:\nhttps://a.example', '![a\nX\nb]\n\n[c]:\nhttps://a.example', '![a][\nX\n]\n\n[c]:\nhttps://a.example'],
+    'a key or a program\'s words': ['a <kbd>b\nX\nc</kbd>', '<kbd>\n\nX\n\n</kbd>', 'a <samp>b\nX\nc</samp>', '<samp>\n\nX\n\n</samp>'],
+  },
+};
+for (const [word, places] of Object.entries(NOT_COUNTED)) for (const [place, forms] of Object.entries(places)) test(`a line that does not count is ${word}, and takes back ${word === 'unsure' ? 'as a plain one does' : 'nothing'}: ${place}`, () => {
+  const unsure = word === 'unsure';
+  for (const form of forms) {
+    const put = line => form.replaceAll('X', line), at = put('Refs #7').split('\n').findIndex(line => line === 'Refs #7');
+    assert.equal(shownLines(put('Refs #7'))[at].seen, word, form);
+    assert.deepEqual(settled(`Rows #7: 2\n\n${put('Rows #7: 1')}`), ['Rows #7: 2'], `${form}: a claim, and the plain one above it`);
+    assert.equal(stateOf(['Rows: 1', put('Rows: 1 (undo)')]), unsure ? 'not started' : 'done', `${form}: an undo in a record comment`);
+    assert.equal(described(`Refs #7\n\nRows: 2\n\n${put('Rows: 2')}`), unsure ? `-; two lines; line ${at + 5}` : '2 done', `${form}: a second rows line`);
+    assert.deepEqual(links(`Closes #7\n\n${put('Refs #7')}`), unsure ? ['Closes #7', 'Refs #7'] : ['Closes #7'], `${form}: a Refs beside a closing line`);
+    assert.deepEqual(unseen(`Closes #7\n\n${put('Refs #7')}`), unsure ? [] : [`${at + 3} Refs #7`], `${form}: what is told`);
+  }
 });
 test('the line that is told is counted in the description as written, its own blocks with it', () => {
   const block = '<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN NAV v2 toolkit=3.0.0 sha256=000000000000 -->\na\nb\n<!-- AI-AGENT-TOOLKIT:programme-state:END NAV -->\n';

@@ -426,6 +426,9 @@ const CONTAINER = /^(?:blockquote|ul|ol|li|section|div|details|article|main|cent
 // The tags that draw what they hold as struck out or as a block of code, and the ones that draw it as code.
 const STRUCK = /^(?:del|s|strike|pre)$/;
 const CODED = /^(?:code|tt|kbd|samp)$/;
+const KEYS = /^(?:kbd|samp)$/; // a key or a program's words: still words of the page, in a type of their own
+// Behind these alone is it certain that a struck tag still holds and that GitHub draws a formula: another one (`<p>`, `<li>`, `<b>`) may end the first or keep the second from being drawn.
+const PLAIN = /^(?:del|s|strike|pre|code|tt|kbd|samp|div|details|summary)$/;
 // Of those, the ones that a browser opens again behind the block they were left open in, and the ones that end with their paragraph, unless a block in it ended that first, and that no end tag in another paragraph, item or block ends.
 const LASTING = /^(?:s|strike|code|tt)$/;
 const PASSING_NAMES = ['del', 'kbd', 'samp'];
@@ -436,12 +439,13 @@ const ODD = /^(?:blockquote|q|cite|del|s|strike|pre|code|tt|kbd|samp|a|h[1-6]|ta
 // The raw tags that are open, in the order in which they opened. Each is counted as it opens and as it ends. Tags end from the last one back, and no more
 // than three of a name go on behind that, so a tag is not looked at again for each tag, paragraph or item that comes after it.
 class OpenTags {
-  constructor() { Object.assign(this, { list: [], names: new Map(), struck: new Set(), coded: new Set(), odds: 0, quotes: 0, items: 0, blocks: 0 }); }
+  constructor() { Object.assign(this, { plain: true, list: [], names: new Map(), struck: new Set(), coded: new Set(), odds: 0, quotes: 0, items: 0, blocks: 0 }); }
 
   of(word) { return this.names.get(word) ?? []; }
 
   open(entry) {
     entry.blocks = this.blocks; // how many that open a block stand before it
+    this.plain &&= PLAIN.test(entry.word);
     this.list.push(entry);
     if (this.names.has(entry.word)) this.names.get(entry.word).push(entry); else this.names.set(entry.word, [entry]);
     this.#count(entry, 1);
@@ -505,8 +509,8 @@ class HtmlStream {
     if (!text) return;
     const line = this.lines[index];
     if (this.comment) { if (text.trim()) line.covered = true; return; }
-    const { odds, quotes, items, struck, coded } = this.tags, words = text.trim();
-    if (words && !line.begun) { line.begun = true; line.odd = odds > 0; line.quote ||= quotes > 0; line.aside ||= struck.size > 0 || coded.values().next().value?.index < index; }
+    const { odds, quotes, items, struck, coded } = this.tags, words = text.trim(), above = coded.values().next().value;
+    if (words && !line.begun) { line.begun = true; line.odd = odds > 0; line.quote ||= quotes > 0; if (struck.size > 0 || above?.index < index) line.aside ||= this.tags.plain && !this.signs && (struck.size > 0 || !KEYS.test(above.word)) || 'unsure'; }
     if (items && words) line.listed = true;
     line.parts[line.parts.length - 1] += text;
     line.shown += text;
@@ -628,9 +632,10 @@ const PUNCTUATION = /[!-/:-@[-`{-~]/;
 const SIGN = /[\p{P}$+<=>^`|~]/u;
 
 // What one paragraph over several lines draws otherwise than as its own words: a link's address and title, a picture's words, struck-out text and a
-// formula. `inline` gives it each mark it reads as text, in order; `done` then marks every line that starts within one of them (`aside`).
+// formula. `inline` gives it each mark it reads as text, in order; `done` then marks every line that starts within one of them (`aside`). `formulas`: whether
+// GitHub draws one in this paragraph, 'unsure' where the reader cannot tell. `loose` holds what it may draw as plain words: a picture's, which a browser shows in its place, and what stands struck out round a tag, which may end that.
 class AsideMarks {
-  constructor(text, names, unread, formulas) { Object.assign(this, { text, names, unread, spans: [], brackets: [], tags: [], dead: 0, runs: [], only: formulas }); }
+  constructor(text, names, unread, formulas) { Object.assign(this, { text, names, unread, spans: [], loose: [], brackets: [], tags: [], dead: 0, runs: [], only: formulas }); }
 
   // Reads the mark at `at` and gives where to read on.
   read(at) {
@@ -646,15 +651,17 @@ class AsideMarks {
   }
 
   #closes(at) {
-    const { text, names, brackets } = this; const open = brackets.pop(), place = brackets.length;
+    const { text, names, brackets, spans, loose } = this; const open = brackets.pop(), place = brackets.length;
     // No link holds another one: the brackets below `dead` opened before a link that has ended, so they can only be a picture's.
     const live = open && (open.picture || place >= this.dead); this.dead = Math.min(this.dead, place); if (!live) return at + 1;
-    let end = targetEnd(text, at); const target = end > 0;
+    let end = targetEnd(text, at); const target = end > 0; let known = target;
     if (!target) {
       const from = open.at + (open.picture ? 2 : 1), name = (NAME.lastIndex = at, NAME.exec(text)); const words = name?.[1] ? name[1] : at - from <= MAX_NAME ? text.slice(from, at) : ''; end = name ? NAME.lastIndex : at + 1;
-      if (!words.trim() || !(names.has(nameOf(words)) || open.picture && this.unread())) return at + 1;
+      known = names.has(nameOf(words));
+      if (!words.trim() || !(known || open.picture && this.unread())) return at + 1;
     }
-    this.spans.push([open.picture ? open.at : at, end]); this.#strikes(open.runs);
+    if (open.picture) loose.push([open.at, at + 1]);
+    (known ? spans : loose).push([at, end]); this.#strikes(open.runs);
     if (!open.picture) { this.only = false; this.dead = brackets.length; }
     // A `<` in the address or the title is left to the reader of tags, which then says that it cannot tell.
     return target && text.slice(at, end).includes('<') ? at + 1 : end;
@@ -671,22 +678,26 @@ class AsideMarks {
         let at = open.length - 1; while (at >= floor && !fits(open[at])) at -= 1;
         if (at < floor) { none.set(kind, open.length); break; }
         const [one] = open.splice(at); for (const [other, place] of none) if (place > at) none.set(other, at);
-        if (run.sign === '~') { if (one.size === run.size) this.spans.push([one.at, run.end]); run.size = 0; } else { const used = Math.min(2, one.size, run.size); one.size -= used; run.size -= used; if (one.size) open.push(one); }
+        if (run.sign === '~') { if (one.size === run.size) (this.tags.length ? this.loose : this.spans).push([one.at, run.end]); run.size = 0; } else { const used = Math.min(2, one.size, run.size); one.size -= used; run.size -= used; if (one.size) open.push(one); }
       }
       if (run.opens && run.size > 0) open.push(run);
     }
   }
 
-  // `rows` are [line index, text], `rowAt` tells which of them holds a place; `mark` is told each line that starts within a mark, `doubt` one in a
+  // `rows` are [line index, text], `rowAt` tells which of them holds a place; `mark` is told each line that starts within a mark and whether GitHub surely draws it otherwise, `doubt` one in a
   // formula with a tag: the tag may split the paragraph, and which ones GitHub draws a formula round hangs on the tag.
   done(rows, rowAt, mark, doubt) {
-    this.#strikes(0); const change = new Array(rows.length + 1).fill(0);
-    for (const [from, to] of this.spans) { change[rowAt(from) + 1] += 1; change[rowAt(to - 1) + 1] -= 1; }
+    this.#strikes(0); const change = rows.concat([0]).map(() => [0, 0]);
+    for (const [kind, spans] of [this.spans, this.loose].entries()) for (const [from, to] of spans) { change[rowAt(from) + 1][kind] += 1; change[rowAt(to - 1) + 1][kind] -= 1; }
     // GitHub draws a formula only in a paragraph that starts and ends with its sign and holds no code, link or address. In a list with no blank
-    // line between its items it draws none: such a line counts for nothing here all the same, as this reader does not tell the two lists apart.
+    // line between its items it draws none, and behind some raw tags: this reader does not tell those apart, so a line there is in doubt.
     let plain = '', from = 0; for (const [at, end] of this.tags) { plain += this.text.slice(from, at) + this.text.slice(at, end).replace(/[^\n]+/g, ''); from = end; } plain += this.text.slice(from);
     const drawn = this.only && (this.tags.length ? /\$\$[^]*\$\$/ : /^[*_\s\\]*\$\$[^]*\$\$[*_\s]*$/).test(asDrawn(plain)) && !ADDRESS.test(plain) ? plain.split('\n').map(words => asDrawn(words).split('$$').length - 1) : [];
-    rows.reduce(({ deep, formula }, [index], row) => { deep += change[row]; if (deep > 0 || formula && !this.tags.length) mark(index); else if (formula) doubt(index, 'a formula there holds a tag'); return { deep, formula: formula !== (drawn[row] % 2 === 1) }; }, { deep: 0, formula: false });
+    rows.reduce(({ deep, loose, formula }, [index], row) => {
+      deep += change[row][0]; loose += change[row][1];
+      if (deep > 0 || loose > 0 || formula && !this.tags.length) mark(index, loose <= 0 && (deep > 0 || this.only === true)); else if (formula) doubt(index, 'a formula there holds a tag');
+      return { deep, loose, formula: formula !== (drawn[row] % 2 === 1) };
+    }, { deep: 0, loose: 0, formula: false });
   }
 }
 
@@ -712,14 +723,14 @@ function inline(rows, stream, doubt, formulas = false) {
   };
   const show = (from, to) => each(from, to, (index, words) => stream.text(index, words));
   const aside = rows.length > 1 && new AsideMarks(text, stream.names, () => stream.unsure(), formulas);
-  const leave = () => aside && aside.done(rows, rowAt, index => { stream.lines[index].aside = true; }, doubt);
+  const leave = () => aside && aside.done(rows, rowAt, (index, sure) => { stream.lines[index].aside = sure || stream.lines[index].aside || 'unsure'; }, doubt);
   // Each run of backticks by its length, so a run with no partner is found at once.
   const runs = new Map();
   for (const { 0: { length }, index } of text.matchAll(/`+/g)) if (runs.has(length)) runs.get(length).push(index); else runs.set(length, [index]);
   const used = new Map();
   // Where the last address and title that began before the reading point ends and how far any of them goes, and the marks with no end left on the text.
   let at = 0, from = 0, ended = 0, reach = 0, nextLink = text.indexOf('](');
-  const endless = new Set();
+  const endless = new Set(), bracket = text.indexOf('[');
   const lastComment = text.lastIndexOf('-->');
   while (at < text.length) {
     const next = aside ? /[\\`<[\]!~*_]/g : /[\\`<]/g;
@@ -767,6 +778,7 @@ function inline(rows, stream, doubt, formulas = false) {
     for (; nextLink >= 0 && nextLink < at; nextLink = text.indexOf('](', nextLink + 1)) { ended = targetEnd(text, nextLink); reach = Math.max(reach, ended); }
     if (ended < 0 || reach > at) { show(from, at); doubt(rows[rowAt(at)][0], 'HTML there may be part of a link'); leave(); return; }
     show(from, at);
+    if (bracket >= 0 && bracket < at) stream.tags.plain = false; // a link ends what opened in its words, and a picture holds no tag at all
     const pieces = [];
     each(at, end, (index, words) => pieces.push([index, words]));
     stream.raw(pieces);
@@ -789,7 +801,7 @@ function inline(rows, stream, doubt, formulas = false) {
 //   hidden    the line holds words and an HTML comment or an unused footnote hides them all;
 //   covered   a comment hides some of it; `comments` a comment starts on it; `comment` it is part of an HTML block that opens
 //             with a comment; `tagged` some of it is a raw tag, its values included; `aside` GitHub draws the words it starts with, and not as a line of the page: in a link's title or a
-//             picture's words, as code or a formula over lines, struck out, or not at all, in a link definition; `opens` a comment starts it, in an HTML block and in no other comment; `level` a heading's level;
+//             picture's words, as code or a formula over lines, struck out, or not at all, in a link definition ('unsure' where GitHub may still draw them as plain words); `opens` a comment starts it, in an HTML block and in no other comment; `level` a heading's level;
 //   depth     how many quotes, lists, items and footnotes hold it (a top list's item is at 2); `odd` a raw tag
 //             that changes how words read (ODD) holds its first words; `top` neither; `quote` it is in a quote, Markdown's or a raw one; `lazy` it goes on the
 //             quote or item above it with no mark of its own; `starts` it is its block's first line with words;
@@ -805,7 +817,7 @@ class GitHubPage {
     const doubt = (line, why) => { if (!this.unsure || line < this.unsure.line) this.unsure = { line, why }; };
     this.lines = blocks.lines.map(line => ({ ...line, kind: line.text.trim() ? 'mark' : 'blank', shown: '', parts: [''], tags: '', hidden: false, begun: false, covered: false, tagged: false, aside: false, comments: false, opens: false,
       level: 0, top: true, quote: false, lazy: false, odd: false, code: false, listed: false, comment: false, starts: false, item: null, depth: 0, sure: true, fenced: false }));
-    const stream = Object.assign(new HtmlStream(this.lines, doubt, blocks.names), { unsure: () => Boolean(this.unsure) });
+    const stream = Object.assign(new HtmlStream(this.lines, doubt, blocks.names), { unsure: () => Boolean(this.unsure), signs: /\$|&(?:#|dollar;)/.test(text) }); // `signs`: GitHub may draw a formula, and a struck tag then does not go on everywhere
     this.footnotes = blocks.leaves.some(leaf => within(leaf.container, 'footnote'));
     for (const leaf of blocks.leaves) {
       stream.within(leaf.container);
@@ -832,7 +844,7 @@ class GitHubPage {
         if (at) this.lines[row.index].parts.push('');
         stream.begins(true, true); inline([[row.index, cell.trim()]], stream, doubt); stream.ends();
       });
-      else { inline(rows.map(row => [row.index, row.text]), stream, doubt, leaf.type === 'paragraph'); stream.ends(); }
+      else { inline(rows.map(row => [row.index, row.text]), stream, doubt, leaf.type === 'paragraph' && (leaf.container.type === 'item' || !stream.tags.plain ? 'unsure' : true)); stream.ends(); }
       const container = leaf.container;
       if (container.type === 'item' && leaf.first) {
         const box = leaf.type === 'paragraph' && drawn ? BOX.exec(rows[0].text) : null;
@@ -885,12 +897,12 @@ function readPage(text) {
 }
 
 // Each line of a description: { line, seen, head, opens }. "line" is the line without what a comment or a tag hides, which is what every check reads; a line
-// that is hidden whole keeps its words, so that a check can name it. "seen" says whether GitHub draws it as a line of the page: "hidden" in a
-// comment, a tag's value or a link's title, as code, struck out or a formula, or as words of a quote above it, "unsure" where the reader is not certain, else "shown". "head" is a heading's words in small letters, "opens" whether a comment starts the line.
+// that is hidden whole keeps its words, so that a check can name it. "seen" says whether GitHub draws it as a line of the page: "hidden" only where its
+// page surely does not say it, in a comment, a tag's value or a link's title, as code, struck out or a formula; "unsure" where the reader is not certain and where GitHub says it, but not as the writer's own line: words of a quote above it, a picture's, a key's; else "shown". "head" is a heading's words in small letters, "opens" whether a comment starts the line.
 function shownLines(body) {
   return readPage(body).lines.map(({ text, shown, covered, tagged, hidden, kind, level, quote, depth, sure, aside, opens }) => {
     const words = shown.trim(); const sign = quote ? '> ' : kind === 'table' ? '| ' : '';
-    return { line: hidden ? text.split('<!--').at(-1).split('-->')[0].trim() : (covered || tagged) && words ? sign + words : text.trim(), seen: !sure && text.trim() ? 'unsure' : words && kind !== 'code' && !aside && !(quote && !/^\s*>/.test(text)) ? 'shown' : 'hidden', head: level > 0 && !depth && words.toLowerCase(), opens };
+    return { line: hidden ? text.split('<!--').at(-1).split('-->')[0].trim() : (covered || tagged) && words ? sign + words : text.trim(), seen: !sure && text.trim() ? 'unsure' : kind === 'code' || aside === true || !words && !aside ? 'hidden' : aside || quote && !/^\s*>/.test(text) ? 'unsure' : 'shown', head: level > 0 && !depth && words.toLowerCase(), opens };
   });
 }
 
