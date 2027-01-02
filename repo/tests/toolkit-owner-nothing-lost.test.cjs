@@ -16,6 +16,8 @@ const ROOT = process.env.OWNER_STEPS_ROOT || path.join(__dirname, '..', '..');
 const HERE = !process.env.OWNER_STEPS_ROOT;
 const { needsYouLists } = require(path.join(ROOT, 'repo/scripts/toolkit-needs-you-list.cjs'));
 const { OwnerSteps, lineOf } = require(path.join(ROOT, 'repo/scripts/toolkit-owner-steps.cjs'));
+const { WHOLE_ONLY = [] } = require(path.join(ROOT, 'repo/scripts/toolkit-landing-notice.cjs'));
+const { isOwnWords } = require(path.join(ROOT, 'repo/scripts/toolkit-own-words.cjs'));
 const merges = require(path.join(ROOT, 'repo/scripts/toolkit-needs-you-merge.cjs'));
 const { heldAs } = require(path.join(ROOT, 'repo/scripts/toolkit-owner-held-steps.cjs'));
 const { NOW, SESSION, iso } = require(path.join(ROOT, 'repo/tests/support/owed-check-fixture.cjs'));
@@ -173,6 +175,19 @@ const PLACES = {
       'Tell me to undo both or one of them.', 'Tell me to revert this one or that one.', 'Tell me to undo PR 9 or PR 10.', 'Ask me to undo it by the new version.',
     ].map(text => [`**Landed:** PR 8. ${text}`, 'named', 'named']),
   ],
+  'right words that cost one reply since a way back has to be one from end to end (row 331)': [
+    ['**PR 9 landed:** the page is faster. The page is small; to undo it, tell me to revert PR 9.', 'named', 'named'],
+    ...['To undo it, revert that PR and set the version back.', 'To undo it, revert it by a new PR and merge that one.', 'To undo it, revert 0123abc4, merge commit of PR 9.'].map(text => [`**PR 9 landed:** the page is faster. ${text}`, 'named', 'silent']),
+  ],
+  'a second act in the way back (row 331)': [
+    ...['revert it and merge PR 10', 'revert it, merge PR 10', 'revert it or release PR 10', 'revert it & merge PR 10', 'revert it / merge PR 10', 'revert it and you can merge PR 10', 'revert it by merge PR 10', 'merge PR 10 to undo it', 'undo it and set PR 10 back', 'revert it and patch PR 10', 'revert it and commit it', 'revert it; merge PR 10', 'revert it (merge PR 10)'].map(back => [`**PR 9 landed:** the page is faster. To undo it, ${back}.`, 'named', 'silent']),
+    ...['revert it and merge PR 10', 'revert it or release PR 10', 'undo it and set PR 10 back'].map(back => [`**PR 9 landed:** the page is faster; ${back}. ${UNDO}`, 'named', 'silent']),
+  ],
+  'the ways back that Toolkit prints and controllers write (row 331)': [
+    ...['revert that merge', 'revert that merge in a pull request', 'revert the merge', 'revert the merge commit 0123abc4', 'revert merge 0123abc4', 'revert commit 0123abc4', 'revert that PR', 'revert PR 9', 'revert that train', 'revert the merge train', 'revert the landing', 'revert the release', 'revert the merge commit and the release', 'revert the PR, the merge and the release', 'revert one or both merges', 'revert either merge', 'revert it by a new release'].map(back => [`**PR 9 landed:** the page is faster. To undo it, ${back}.`, 'silent', 'silent']),
+    [`**Landed owner/a#9: its Toolkit copies (a.yml, b.yml) now match Toolkit main at 0123abc4, under this repository's task auto-merge. To undo it, revert that merge in a pull request${WAYS_OUT}.**`, 'silent', 'silent'],
+    ["Auto-merge notice: PR #9 landed (merge 0123abc4). It is safe to land alone: this repository's programme file (toolkit-programme.json) is brought up to date, with min_toolkit 3.1.0. To undo it, revert that merge in a pull request.", 'silent', 'silent'],
+  ],
   'a line that starts with a pull request (row 353)': [
     [beside('- PR 9 is open: the last tap is yours.'), 'named', 'silent'], [beside('- PR 9 is open, and the last tap is yours.'), 'named', 'silent'], [beside('- PR 9 is on hold: the invoice is due on 3 January.'), 'named', 'silent'],
     [beside('- PR 9: the last tap is yours.'), 'named', 'silent'], [beside('- [PR 9](https://example.com/9) is open: the hall is dark.'), 'named', 'silent'], [beside('- PRs 8 and 9 are open: the hall is dark.'), 'named', 'silent'],
@@ -237,6 +252,45 @@ test('red-first (row 331): the turn end names an ask of the owner in words that 
     'The form on a phone is not signed.', 'The new app is not installed on a phone.', 'You now see two open questions in the box.', 'You now see the next step in the box.',
   ].map(words => `PR 9 landed: the page is faster. ${words} To undo it, revert merge commit abc1234.`);
   assert.deepEqual([...asks, '**PR 9 landed:** the page is faster. Tell me to revert it or to merge PR 10.'].filter(text => end(text) !== 'STEP_UNCLEAR'), []);
+});
+
+// An ask in one sentence with the way back told through the controller, and one in letters of another script (the third review of
+// PR 2531 found both silent).
+test('red-first (row 331): the turn end names an ask joined to a harmless sentence, in any script', t => {
+  const fx = own(SIGN)(t), end = text => outcomeOf(fx.end(`${needs(SIGN.replace('**Sign', '**N1: Sign'))}\n\n**PR 9 landed:** the page is faster. ${text}`));
+  const told = [
+    'Tell me to revert it; your tap is next.', 'Tell me to revert it, and your yes merges PR 10.', 'Tell me to revert it; two taps are left.', 'Tell me to revert it, but the contract is not signed.', 'Tell me to revert it; the bill is not paid.',
+    'Tell me to revert it; PR 10 waits for your tap.', 'Tell me to revert it; PR 10 awaits you.', 'Tell me to revert it; the next step is a login.', 'Tell me to revert it - your tap is next.', 'Tell me to revert it (your tap is next).', 'To undo it, tell me to revert PR 9; your tap is next.',
+    'To undo it, tell me to revert PR 9; one box is not ticked.', 'To undo it, tell me to revert PR 9, but your yes is not in.', 'Two taps are left; to undo it, tell me to revert PR 9.', 'The form is not signed; tell me to revert it.', 'Your tap is next - tell me to revert it.',
+  ];
+  const scripts = ['\u8bf7\u7b7e\u5b57', '\u043f\u043e\u0434\u043f\u0438\u0448\u0438\u0442\u0435'].flatMap(ask => [
+    `Tell me to revert it ${ask}.`, `To undo it, tell me to revert PR 9 ${ask}.`, `${ask}; tell me to revert it.`, `Live is unchanged ${ask}. ${UNDO}`, `The programme file now asks every computer for Toolkit 3.1.0 or newer ${ask}. ${UNDO}`,
+  ]);
+  const acts = ['Live is unchanged; revert it and merge PR 10.', "Live hasn't changed: revert it, merge PR 10. To undo it, revert that merge."];
+  assert.deepEqual([...told, ...scripts, ...acts].filter(text => end(text) !== 'STEP_UNCLEAR'), []);
+});
+
+// The rule, asked of every shape that is harmless only as a whole sentence (WHOLE_ONLY): alone it is silent, and with an ask in
+// front of it, behind it or in brackets the shape counts for nothing, at each joint the reader knows and at others, in any script:
+// it is named, but where the general reader lets the whole sentence pass as it stands (row 518). A shape added there with no
+// sample here fails, so the next one is asked the same.
+const SAMPLES = [
+  'tell me to revert it', 'to undo it, tell me to revert PR 9', 'live is unchanged', "live hasn't changed", 'the programme file now asks every computer for Toolkit',
+  "Toolkit's check had said this PR would wait for your typed merge, but the merge hold let it through without a card", 'a line that staff put back, copy or reset keeps its place and gets its price again, so there are fewer prices to retype',
+  "its two required checks (click budget and `lint`) now run once per commit, and the click budget fails when a job it waits for didn't pass",
+];
+const wide = text => text.replace(/[a-z0-9]/gi, letter => String.fromCodePoint(letter.codePointAt(0) + 0xFEE0));
+const BESIDE = ['your tap is next', 'it is not signed', '\u8bf7\u7b7e\u5b57', '\u043f\u043e\u0434\u043f\u0438\u0448\u0438\u0442\u0435', wide('sign it'), wide('2'), 'revert it and merge PR 10', 'revert it & release PR 10'];
+const JOINED = ['; ', ': ', ', and ', ', but ', ', so ', ', which ', ', to ', ', ', ' - ', ' \u2013 ', ' \u2014 ', ' / ', '/', ' ', '', ' and ', ' | ', '\u2026 ', '\u3002', '\uff0c', '\uff1b', ' \u2192 ', '\u00b7 '];
+const asNotice = text => `**PR 9 landed:** the page is faster. ${text[0].toUpperCase()}${text.slice(1)}. ${UNDO}`;
+test('the rule (row 331): each harmless sentence has a sample, and alone it is silent', () => {
+  assert.ok(WHOLE_ONLY.length || !HERE);
+  assert.deepEqual(WHOLE_ONLY.filter(shape => !SAMPLES.some(text => shape.test(text))).map(String), []);
+  assert.deepEqual(SAMPLES.filter(text => word(asNotice(text)) !== 'silent'), []);
+});
+for (const text of SAMPLES) test(`red-first, the rule (row 331): with an ask at any joint it counts for nothing: ${text.slice(0, 40)}`, () => {
+  const forms = BESIDE.flatMap(ask => [...JOINED.flatMap(joint => [text + joint + ask, ask + joint + text]), `${text} (${ask})`, `(${ask}) ${text}`, `${text} "${ask}"`, `${ask}; ${text}; ${ask}`]);
+  assert.deepEqual(forms.filter(form => word(asNotice(form)) !== 'named' && !isOwnWords(`PR 9 landed: the page is faster. ${form}.`, { after: true, landed: true })).slice(0, 10), []);
 });
 
 // ---- rows 321 to 323: what the owner is asked outside the list ----
@@ -506,6 +560,17 @@ const BREAKS = {
     ['it goes on', () => word('**Landed:** PR 8. Tell me to revert it and two taps.'), 'named'],
     ['another thing to undo', () => word('**Landed:** PR 8. Tell me to undo PR 9 or PR 10.'), 'named'],
     ['a link as what to undo', () => word('**Landed:** PR 8. Tell me to undo it or https://github.com/a/b/pull/10.'), 'named'],
+    ['an ask in front of it', () => word('**Landed:** PR 8. Two taps are left; tell me to revert it.'), 'named'],
+    ['another script in front of it', () => word('**Landed:** PR 8. \u8bf7\u7b7e\u5b57\uff1btell me to revert it.'), 'named'],
+    ['a digit of another script behind it', () => word('**Landed:** PR 8. Tell me to revert it \uff12.'), 'named'],
+  ],
+  'merge, release and their like are things in a way back (UNDONE)': [
+    ['plain: a merge behind no "the"', () => word('**Landed:** PR 8. To undo it, revert it and merge the new one.'), 'named', 'silent'],
+    ['a second act behind it', () => word(`**Landed:** PR 8; revert that merge and release PR 10. ${UNDO}`), 'named', 'silent'],
+    ['a joint no list holds', () => word('**Landed:** PR 8. To undo it, revert it \u2192 merge PR 10.'), 'named', 'silent'],
+    ['the general reader, outside a notice', () => word('The build is running. Revert it and merge PR 10.'), 'named', 'silent'],
+    ['the general reader, behind a label', () => word(`**Landed:** PR 8. Live hasn't changed: revert it, merge PR 10. ${UNDO}`), 'named'],
+    ['accepted gap, as on main: an act that the words in front make a thing', () => word('**Landed:** PR 8. To undo it, revert that merge commit it.'), 'silent'],
   ],
   'an older copy updates by itself (NAMES)': [
     ['plain: a duty beside it', () => word(landed('Older copies must update first, and the lid must be shut.')), 'named'],
