@@ -10,6 +10,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { CODE, DAY, HOUR, MINUTE, TASK, load, row, world } = require('./support/row-checks-fixture.cjs');
+const { inUse } = require('./support/lane-work.cjs');
 const { sha } = require('./support/stale-findings-fixture.cjs');
 const { DONE, OTHER, THIRD, merged, picks, queue, record, shared, shown, waitOn } = require('./support/row-waits-fixture.cjs');
 
@@ -170,7 +171,7 @@ for (const [what, { role = 'G1', slice = null, planned = false }] of Object.entr
   fx.confirm(planned ? '1-3' : '2-3', 'live');
   fx.prints('attention', '--json');
   const held = () => load('programme-attention-cache.cjs').readCache('acme/app', { attentionDir: fx.deps().attentionDir, now: fx.now });
-  const asks = (command, lanes) => { const was = held().as_of; fx.later(MINUTE); assert.doesNotMatch(fx.prints(command), /unknown \(/); assert.notEqual(held().as_of, was, command); assert.equal(held().lanes.in_use, lanes, command); };
+  const asks = (command, lanes) => { const was = held().as_of; fx.later(MINUTE); assert.doesNotMatch(fx.prints(command), /unknown \(/); assert.notEqual(held().as_of, was, command); assert.equal(inUse(held().lanes), lanes, command); };
   const assign = () => fx.ok(`assign --issue ${TASK} --role ${role} --assignment a-1${slice ? ` --slice ${slice}` : ''}`).outcome;
   assert.deepEqual([assign(), assign()], ['WRITTEN', 'NOOP']);
   assert.equal(fx.ok(`gate-session --issue ${TASK} --assignment a-1 --host codex-app --host-session chat-of-a-1`).outcome, 'WRITTEN');
