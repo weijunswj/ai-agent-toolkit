@@ -20,6 +20,12 @@ const go = (w, issue, role, id, more) => { later(w); w.gate(issue, role, id, mor
 const build = (w, slice, issue = A) => go(w, issue, 'G1', `g1-${slice ?? issue}`, slice ? { slice } : {});
 const stop = (w, slice, issue = A) => w.ok(`interrupt --issue ${issue}${slice ? ` --slice ${slice}` : ''} --reason ended`);
 const opens = (w, number, names = [A], run = true) => { later(w); w.pr(number, names); w.github.prs.get(number).createdAt ??= w.now(); if (run) w.checking.add(number); };
+// A pass reads `issue`'s page, which tracks `number` and lists `more`, and writes that GitHub has closed `number`.
+const readsShut = (issue, number, ...more) => w => {
+  w.pass(issue, number, more);
+  const closed = pr => (pr.number === number ? { ...pr, state: 'CLOSED' } : pr);
+  w.change(issue, doc => ({ ...doc, pr: closed(doc.pr), prs: doc.prs.map(closed), private: { ...doc.private, open_prs: doc.private.open_prs.filter(({ pr }) => pr !== number) } }));
+};
 // Task `issue`'s pull requests, each in the train that `trains` names for it.
 const aboard = (w, issue, trains, checks = 'RUNNING') => { const numbers = Object.keys(trains).map(Number); w.pass(issue, numbers[0], numbers.slice(1), new Map(numbers.map(number => [number, { train: { pr: trains[number], checks, owner: false, pushed: w.now() } }]))); };
 const world = () => { const w = new LaneWorld({ tasks: [A, B, C, FREE] }); w.github.clock = NOW; return w; };
@@ -63,4 +69,4 @@ const answers = (t, w, right) => {
 };
 const ALL = right => ({ queue: right, start: 'LANE_CAP', none: 0, free: 1 });
 
-module.exports = Object.freeze({ A, B, C, ALL, UNKNOWN, answers, later, go, build, stop, opens, aboard, world, counted, ends, inherits, keptThrough, offers, rehearsed, said });
+module.exports = Object.freeze({ A, B, C, ALL, UNKNOWN, answers, later, go, build, stop, opens, readsShut, aboard, world, counted, ends, inherits, keptThrough, offers, rehearsed, said });

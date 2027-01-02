@@ -9,7 +9,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { head } = require('./support/lane-world.cjs');
 const S = require('./support/lane-steps.cjs');
-const { A, B, C, UNKNOWN, answers, build, ends, go, inherits, keptThrough, later, opens, rehearsed, stop, world } = require('./support/lane-moments.cjs');
+const { A, B, C, UNKNOWN, answers, build, ends, go, inherits, keptThrough, later, opens, readsShut, rehearsed, stop, world } = require('./support/lane-moments.cjs');
 
 const all = (...acts) => w => { for (const act of acts) act(w); };
 const none = () => {};
@@ -49,6 +49,10 @@ const merged = a => w => { w.built(A, 141); a(w); later(w); w.built(B, 140, { na
 const done = w => S.patched(B, { lifecycle: 'DONE', completed_at: w.now() })(w), failed = w => w.reviewed(A, 141, 'FAIL'), lands = w => { w.passed(A, 141); S.pushed(A, 141, { checks: 'GREEN' })(w); };
 // A is back on 141 and waits for 140, which was opened by hand, and which B's page lists second.
 const byHand = w => { w.built(A, 141); opens(w, 140, [A, B], false); opens(w, 142, [B], false); w.pass(A, 141, [140]); w.pass(B, 142, [140]); waits(A, 'pr #140')(w); };
+// B's 140 was closed, which a pass wrote on B's page; it was opened again since and runs, and A's page lists it.
+const again = w => { w.built(B, 140, { names: [A, B] }); later(w); stop(w, null, B); const pr = w.github.prs.get(140); pr.state = 'CLOSED'; readsShut(B, 140)(w); later(w); pr.state = 'OPEN'; w.checking.add(140); w.pass(A, 140); };
+// B's builder is back on 140, which only A's page lists, and B's page lists 142 too, which somebody opened since.
+const beside = w => { opens(w, 139, [B], false); w.pass(B, 139); build(w, null, B); opens(w, 140, [A], false); w.pass(A, 140); w.back(B, `g1-${B}`, head(140)); opens(w, 142, [B]); w.pass(B, 139, [142]); w.pass(A, 140); };
 const unsaid = live => ({ live, end: UNKNOWN });
 
 const PLACES = {
@@ -162,6 +166,9 @@ const SIBLINGS = {
   'a fix round on one that only another page lists, and then it is stopped': [all(listed(), fix()), 2, w => { later(w); stop(w, null, B); }, 2, true, 3],
   'a return that names only a head, and then its review starts': [all(theirs({ older: true }), back(140)), 2, w => go(w, B, 'G2', 'g2-140', { over: true }), 2, true, 3],
   'a task that waits for another\'s pull request, and then a note on it': [held, 1, note(A), 1, false, 2],
+  'one that its builder\'s page calls closed, and that runs again by another page': [again, 1, note(B), 1, true, 2],
+  'a builder back on one that only another page lists, and its page lists one opened since': [beside, 1, note(B), 1, true, 2],
+  'one that has landed by its builder\'s page, and still runs by another, beside a build': [all(landed, w => build(w, null, C)), 1, note(A), 1, true, 2],
 };
 for (const [name, [before, whole, write, written, known, stepped]] of Object.entries(SIBLINGS)) test(`every place says one number: ${name}: ${whole}, ${written} and ${stepped}`, t => {
   const w = world(); w.cached(); before(w); later(w); w.cached();

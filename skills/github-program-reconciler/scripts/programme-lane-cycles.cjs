@@ -46,8 +46,8 @@ class LaneCount {
   on(job) { return this.#first(job.own) ?? (this.#seeks(job) && job.own.some(said => isSha(this.number(said))) ? null : this.#first(job.reads)); }
   // Whether `job` of task `issue` can have made open pull request `number`: it has none of its own, its task's page has that one, opened since it began, no builder returned on it and no other job has a return or a review on it.
   made(issue, job, number) { return this.#open.has(number) && this.#seeks(job) && this.#work.some(task => task.issue === issue && (task.closed.includes(number) || task.pulls.some(({ pr }) => pr === number))) && !(this.#open.get(number).opened < job.build.since) && !(this.#named.get(number) ?? []).some(by => by.job !== job || by.built); }
-  // Whether open pull request `number` is the work of task `issue`: its record names it, it tracks it, its record says that its landing is under way, or one of its jobs can have made it.
-  works(issue, number) { return this.#open.has(number) && ((this.#named.get(number) ?? []).some(by => by.issue === issue) || this.#work.some(task => task.issue === issue && (task.tracks === number || task.pulls.some(({ pr, landing }) => pr === number && landing) || task.jobs.some(job => this.made(issue, job, number))))); }
+  // The open pull requests that are the work of task `issue`, whichever page lists them: its record names it, it tracks it, its record says that its landing is under way, or one of its jobs can have made it.
+  workOf(issue) { return [...this.#open.keys()].filter(number => (this.#named.get(number) ?? []).some(by => by.issue === issue) || this.#work.some(task => task.issue === issue && (task.tracks === number || task.pulls.some(({ pr, landing }) => pr === number && landing) || task.jobs.some(job => this.made(issue, job, number))))); }
   // Whether `job`, one that moves, stands for it: the one it is on, or where there is none each that its builder can have made.
   #standsFor({ issue, job, on }, number) { return !job.plan && (on === null ? this.made(issue, job, number) : on === number); }
 
@@ -61,7 +61,7 @@ class LaneCount {
   // A step is one piece more, a merge train's too, where none of its pull requests moves already, and no train they are in. How many pieces are left `over` is the same whichever are asked first; which ones is for the names, so `inOrder` puts
   // those a job's lane is shown with first, and the steps come last.
   of(steps = [], inOrder = pieces => pieces) {
-    const movers = this.#work.flatMap(({ issue, jobs }) => jobs.filter(job => job.moves).map(job => ({ issue, job, on: job.plan ? null : this.on(job) }))), pulls = new Map([...this.#open].filter(([number]) => this.#work.some(({ issue }) => this.works(issue, number))));
+    const movers = this.#work.flatMap(({ issue, jobs }) => jobs.filter(job => job.moves).map(job => ({ issue, job, on: job.plan ? null : this.on(job) }))), ofTasks = new Set(this.#work.flatMap(({ issue }) => this.workOf(issue))), pulls = new Map([...this.#open].filter(([number]) => ofTasks.has(number)));
     const trains = new Map([...grouped([...pulls].filter(([, { aboard }]) => aboard), ([, { aboard }]) => aboard.pr)].map(([train, members]) => [train, { train, numbers: members.map(([number]) => number), moves: members.map(([, pull]) => pull.aboard.moves ?? (pull.landing ? 'landing' : null)).find(Boolean) ?? null }]));
     const worked = train => movers.some(({ on }) => on === train), moves = number => pulls.get(number)?.moves || trains.get(number)?.moves;
     const pieces = [...[...pulls].map(([number, pull]) => ({ train: null, numbers: [number], moves: pull.moves })), ...[...trains.values()].filter(({ train }) => !pulls.get(train)?.moves && !worked(train))].filter(piece => piece.moves);

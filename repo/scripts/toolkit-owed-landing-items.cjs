@@ -111,7 +111,7 @@ function lanesNow({ cache, landing, cover, live, governed = [], here: { marks = 
   const known = ({ assignment, task, prs = [] }) => {
     const own = lanes.work.find(({ issue }) => issue === task), bare = /^g2/i.test(assignment ?? '') && !prs.length, held = lanesOf(under);
     if (lanes.work.some(({ jobs }) => jobs.some(job => assignment && job.assignment === assignment)) || (bare && own?.jobs.some(({ moves }) => moves))) return true;
-    under.push({ prs: bare ? own?.pulls.map(({ pr }) => pr).filter(number => count.works(task, number)) ?? [] : prs });
+    under.push({ prs: bare ? count.workOf(task) : prs });
     return lanesOf(under) === held;
   };
   const unseen = (recorded ?? []).filter(({ issue, assignment, closed, at }) => !closed && Date.parse(at) > seen(issue) && !known({ assignment, task: issue, prs: assignmentPrs(assignment) }));

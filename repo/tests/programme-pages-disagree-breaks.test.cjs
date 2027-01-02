@@ -9,7 +9,8 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { head } = require('./support/lane-world.cjs');
 const S = require('./support/lane-steps.cjs');
-const { A, B, C, aboard, answers, build, go, later, opens, stop, world } = require('./support/lane-moments.cjs');
+const { lanesNow } = require('../scripts/toolkit-owed-landing-items.cjs');
+const { A, B, C, aboard, answers, build, go, later, opens, readsShut, stop, world } = require('./support/lane-moments.cjs');
 
 const all = (...acts) => w => { for (const act of acts) { act(w); later(w); } };
 const late = (live, end) => ({ live, end });
@@ -22,12 +23,6 @@ const pushed = (number, turn = 2) => w => w.pr(number, [], turn);
 const runs = number => w => { w.checking.add(number); w.onGitHub(number, { checks: 'RUNNING' }); };
 const rests = number => w => { w.checking.delete(number); w.onGitHub(number, {}); };
 const merges = number => w => w.merged(number);
-// The same, and GitHub has closed `number`, which the pass writes too.
-const readsShut = (issue, number, ...more) => w => {
-  w.pass(issue, number, more);
-  const closed = pr => (pr.number === number ? { ...pr, state: 'CLOSED' } : pr);
-  w.change(issue, doc => ({ ...doc, pr: closed(doc.pr), prs: doc.prs.map(closed), private: { ...doc.private, open_prs: doc.private.open_prs.filter(({ pr }) => pr !== number) } }));
-};
 // What a page says with its reading of `number`, or the heads it knows of it, left out.
 const without = (issue, number, part = 'open_prs') => w => w.change(issue, doc => ({ ...doc, private: { ...doc.private, [part]: doc.private[part].filter(({ pr }) => pr !== number) } }));
 const rides = (issue, trains, checks) => w => aboard(w, issue, trains, checks);
@@ -115,4 +110,22 @@ for (const [place, inputs] of Object.entries(PLACES)) for (const [what, [right, 
   const live = right.live ?? right, end = right.end ?? right, got = answers(t, w, live);
   if (process.env.SAY) console.log(`SAY ${what} = ${got.queue}/${got.end}/${got.start === 'starts' ? 'starts' : 'waits'}`);
   assert.deepEqual(got, { queue: live, end, start: live ? 'LANE_CAP' : 'starts' }, `main said ${main ?? 'the same'}, the branch before ${branch ?? 'the same'}`);
+});
+
+// A review that was recorded here since the last whole read, and whose start names no pull request, is on the one of its task, whichever page lists that. [the right number, the world].
+// The failure it prevents: it was taken for one more piece beside the pull request that it reads, so the turn end named one free lane too few.
+const REVIEWS = {
+  'its own page lists it': [1, all(built(B, 140), stops(B), runs(140), reads(B, 140))],
+  'only another page lists it': [1, all(opened(139, [B], false), reads(B, 139), fixes(B, 140), stops(B), reads(A, 140))],
+  'its own page calls it closed, and it runs again by another': [1, all(built(B, 140), stops(B), shut(140), readsShut(B, 140), again(140), runs(140), reads(A, 140))],
+  'it has landed by another page, so the review is a piece of its own': [1, all(built(B, 140), stops(B), runs(140), reads(B, 140), merges(140), reads(A, 140))],
+  'its checks are done': [1, all(built(B, 140), stops(B), reads(B, 140))],
+  'a second one of its task runs beside it': [2, all(built(B, 140), stops(B), runs(140), reads(B, 140), works(A), opened(141, [A]), reads(A, 141))],
+  'its checks were not read': [1, all(built(B, 140), stops(B), unread(A, 140), readsShut(B, 140))],
+};
+for (const [what, [right, make]] of Object.entries(REVIEWS)) test(`a review that names no pull request: ${what}: ${right}`, () => {
+  const w = world(); w.pr(140, [A, B]); w.github.prs.get(140).createdAt = w.now(); if (what.startsWith('only another')) w.checking.add(140);
+  make(w); w.cached(); later(w);
+  const recorded = [{ issue: B, assignment: 'g2-review', closed: null, at: w.now() }];
+  assert.equal(lanesNow({ cache: w.kept(), landing: {}, live: 9, here: { marks: { steps: [], waits: [] }, recorded } }).inUse, right);
 });
