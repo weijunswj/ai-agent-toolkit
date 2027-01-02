@@ -11,14 +11,23 @@ const WORD = ['', '', "'echo a'", "'>x'", "'2>&1'", "'<x'", "'$input | iex'", '{
 const TAIL = ['', '', '', " '>y' ls", ' 2>&1', ' > o', ' 3<<< ls', ' -ev v', ' ls', " ''", ' # a', ' -c ls', ' | cat', " '|' sh", ' < g', ' &'];
 const GIVEN = [s => `echo 'T' | ${s}`, s => `'T' | ${s}`, s => `${s} <<< 'T'`, s => `${s} <<'B'\nT\nB`, s => `cat <<'B' | ${s}\nT\nB`, s => `echo 'T' > f; cat f | ${s}`, s => `echo 'T' > f; ${s} < f`, s => `v='T'; echo "$v" | ${s}`, s => `printf '%s' 'T' | ${s}`, s => `${s} 0<<< 'T'`, s => `echo ls | ${s} <<< 'T'`, s => `echo 'T' | ${s} <<'B'\nls\nB`, s => `{ echo 'T'; } | ${s}`, s => `${s} < <(echo 'T')`];
 const SEEDS = [611953, 20270102, 90317]; const EACH = 700;
-// `each` different lines of one seed.
+// The same as a list of words, as one app gives its command: a program in front, a shell, its options and its words.
+const LIST_START = [[], [], [], ['env', 'A=1'], ['timeout', '5'], ['tool'], ['sudo']]; const LIST_SHELL = ['bash', 'sh', 'zsh', 'ash', 'fish', 'pwsh', 'powershell', 'cmd', 'cmd.exe', 'iex', 'eval', '/opt/a b/sh', 'pwsh.exe'];
+const LIST_OPTION = [[], ['-c'], ['-lc'], ['-ce'], ['-c', '-e'], ['-c', '+x'], ['-c', '--'], ['-ceo', 'pipefail'], ['-o', 'pipefail', '-c'], ['-c', '-o', 'pipefail'], ['--rcfile', 'r', '-c'], ['-Command'], ['-NoProfile', '-c'], ['-ep', 'Bypass', '-Command'], ['-o', 'Text', '-c'], ['/c'], ['//c'], ['/q', '/c'], ['/q/c'], ['/d', '/s', '/c'], ['/cwa'], ['-cwa'], ['/k'], ['-Command:ls'], ['-s'], ['-File', 'f'], ['f'], ['f', '-c'], ['/r']];
+const LIST_WORDS = [['T'], ['T', 'x'], ['$1', 'a', 'T'], ['eval "$1"', 'a', 'T'], ["sh -c 'T'"], ["echo 'T' | sh"], ['echo', 'T'], ['ls', '&&', 'T'], ['"$@"', 'a', 'sh', '-c', 'T'], ['ls; T'], ['-e', 'T'], ['ls', '-c', 'T'], ['', 'T'], ['. f', 'a', 'T'], ['echo a', '-c', 'T'], ["cat <<'A' | sh\nT\nA"], ['echo T'], ["echo 'T'"]];
+const pickFrom = seed => { let state = seed; return list => { state = (state + 0x6D2B79F5) >>> 0; let t = state; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return list[((t ^ (t >>> 14)) >>> 0) % list.length]; }; };
+// `each` different lines of one seed, and as many lists.
 function linesOf(seed, each = EACH) {
-  let state = seed; const pick = list => { state = (state + 0x6D2B79F5) >>> 0; let t = state; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return list[((t ^ (t >>> 14)) >>> 0) % list.length]; };
-  const lines = new Set();
+  const pick = pickFrom(seed); const lines = new Set();
   while (lines.size < each) { const start = pick(START); const end = start.startsWith('if') ? '; fi' : start.startsWith('(') ? ' )' : ''; lines.add(pick(GIVEN)(`${start}${[pick(SHELL), pick(OPTION), pick(WORD)].filter(Boolean).join(' ')}${pick(TAIL)}${end}`)); }
   return [...lines];
 }
-const LINES = SEEDS.flatMap(seed => linesOf(seed)); const mark = createHash('sha256').update(JSON.stringify(LINES)).digest('hex').slice(0, 16);
+function listsOf(seed, each = EACH) {
+  const pick = pickFrom(seed); const lists = new Map();
+  while (lists.size < each) { const list = [...pick(LIST_START), pick(LIST_SHELL), ...pick(LIST_OPTION), ...pick(LIST_WORDS)]; lists.set(JSON.stringify(list), list); }
+  return [...lists.values()];
+}
+const LINES = SEEDS.flatMap(seed => linesOf(seed)); const LISTS = SEEDS.flatMap(seed => listsOf(seed)); const mark = createHash('sha256').update(JSON.stringify([LINES, LISTS])).digest('hex').slice(0, 16);
 // The numbers of the lines that must stay stopped, kept beside this file: by check, by the readers that stop them (1 to 4, READERS of the checks support).
 const HELD = path.join(__dirname, 'toolkit-shell-search-held.json');
 const packed = numbers => { const runs = []; for (const one of numbers) { const last = runs.at(-1); if (last && last[1] === one - 1) last[1] = one; else runs.push([one, one]); } return runs.map(([from, to]) => (from === to ? `${from}` : `${from}-${to}`)).join(' '); };
@@ -26,11 +35,11 @@ const unpacked = text => text.split(' ').filter(Boolean).flatMap(run => { const 
 // `answers` holds for each check the four letters of every line, in their order.
 function save(answers) {
   const held = {}; for (const [check, all] of Object.entries(answers)) { held[check] = {}; for (const [at, said] of all.entries()) { const readers = [...said].flatMap((one, reader) => (one === 'r' ? [reader + 1] : [])).join(''); if (readers) (held[check][readers] ??= []).push(at); } for (const readers of Object.keys(held[check])) held[check][readers] = packed(held[check][readers]); }
-  const about = 'The numbers of the lines of toolkit-shell-search-support.cjs that must stay stopped, by check and by the readers that stop them. A number that does not stand here says nothing. When a check is changed on purpose: first see in the test which lines changed and why, then run `node repo/tests/toolkit-shell-search.test.cjs --write` on that change and say in the pull request how many numbers went.';
+  const about = 'The numbers of the lines of toolkit-shell-search-support.cjs that must stay stopped, by check and by the readers that stop them (of a list, 1 is the merge hold and 2 the closing check). A number that does not stand here says nothing. When a check is changed on purpose: first see in the test which lines changed and why, then run `node repo/tests/toolkit-shell-search.test.cjs --write` on that change and say in the pull request how many numbers went.';
   fs.writeFileSync(HELD, `${JSON.stringify({ about, lines: LINES.length, mark, held }, null, 1)}\n`);
 }
 function load() {
   const { lines, mark: made, held } = JSON.parse(fs.readFileSync(HELD, 'utf8')); if (made !== mark || lines !== LINES.length) throw new Error(`${path.basename(HELD)} was made for other lines (${lines}, ${made}) than this maker gives (${LINES.length}, ${mark}). Its head says how it is made again.`);
   return held;
 }
-module.exports = { HELD, LINES, load, save, unpacked };
+module.exports = { HELD, LINES, LISTS, load, save, unpacked };

@@ -1304,8 +1304,9 @@ function readCommands(text, depth, context) {
       if (!beside && guardedGh(ghCommand([bare, ...kept.slice(at + 1, at + 7)]))) { result.push({ ...record, words: [bare, ...kept.slice(at + 1)], expanding: keptFlags.slice(at), hidden: true }); break; }
       const splits = !split && programName(bare) === 'env' && kept.slice(at + 1, at + 5).some(word => ENV_SPLITS.test(word)); split ||= splits;
       let end = at + 1; if (SHELLS.test(bare)) while (end < kept.length && !SHELLS.test(kept[end])) end += 1; // as far as the next shell, which is asked for itself
-      if (splits || (!asStands && HANDS_ON.test(programName(bare))) || SHELLS.test(bare) && (/^(?:eval|iex|invoke-expression|powershell)$/.test(programName(bare)) || kept.slice(at + 1, Math.max(at + 5, end)).some(word => (/^(?:-[A-Za-z]*c[A-Za-z]*|--?command|<<<)/i.test(word) || CMD_OPTION.test(word)) && !(doubled && word.startsWith('//'))))) {
-        result.push(...executableCommands(scriptWords([bare, ...kept.slice(at + 1)], keptFlags.slice(at)), depth + 1, { ...context, hidden: true, movesTarget }).map(one => (beside ? { ...one, ...beside } : one))); if (!splits) break;
+      const told = kept.slice(at + 1, Math.max(at + 5, end)).findIndex(word => (/^(?:-[A-Za-z]*c[A-Za-z]*|--?command|<<<)/i.test(word) || CMD_OPTION.test(word)) && !(doubled && word.startsWith('//')));
+      if (splits || (!asStands && HANDS_ON.test(programName(bare))) || SHELLS.test(bare) && (/^(?:eval|iex|invoke-expression|powershell)$/.test(programName(bare)) || told >= 0)) {
+        result.push(...executableCommands(scriptWords([bare, ...kept.slice(at + 1)], keptFlags.slice(at)), depth + 1, { ...context, hidden: true, movesTarget }).map(one => (beside ? { ...one, ...beside } : one))); if (!splits && told < 4) break; // behind a far option the words are looked through too
       }
     }
   }

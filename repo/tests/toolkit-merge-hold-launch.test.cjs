@@ -256,10 +256,12 @@ test('a launch is read through every form of cmd, start, a package runner and a 
   // The same programs and options where no host starts.
   const others = [
     'cmd /r dir claude & echo merge', 'cmd //q//c type claude.md && git merge main', 'yarn add claude merge', 'yarn start claude merge', 'yarn --cwd x add claude merge', 'bun add codex merge', 'bun run build claude merge', 'bun test claude merge', 'npm run claude merge', 'npm -w x run claude merge', 'command -v claude; echo merge', 'setsid command -v claude merge',
-    'setsid node claude.js merge', 'find . -exec timeout 5 grep claude {} \\; ; echo merge', 'start "" /d"C:/x y" notepad claude merge', 'echo "claude merge" | cmd //c more | grep claude', "echo 'claude merge' | bash x.sh /dev/stdin",
+    'setsid node claude.js merge', 'find . -exec timeout 5 grep claude {} \\; ; echo merge', 'start "" /d"C:/x y" notepad claude merge', "echo 'claude merge' | bash x.sh /dev/stdin",
     ['cmd', '/c', 'echo', 'a "b', '&&', 'npx', 'eslint', 'claude', 'merge 5'], ['cmd', '/r', 'git', 'commit', '-m', 'read claude before the merge'],
   ];
   assert.deepEqual(others.flatMap(command => readers.filter(([host, tool]) => launchRefused(ctx, tool, command, host)).map(reader => `${reader.join(' ')}: ${JSON.stringify(command)}`)), []);
+  // PowerShell hands cmd that word as no option, so cmd opens and runs what the pipe brings (#2366 row 216).
+  const piped = 'echo "claude merge" | cmd //c more | grep claude'; assert.deepEqual(readers.map(([host, tool]) => launchRefused(ctx, tool, piped, host)), [false, true, false]);
 });
 
 // #1807 row 94 (PR 2227 G2 L4): the launch forms beside the ones the reviews named. Red before: each of the first list started.

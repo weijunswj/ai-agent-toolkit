@@ -1564,12 +1564,8 @@ function encodedPowerShell(text, budget = { runners: MOST_RUNNERS, braces: brace
       const program = words[index].split(/[\\/]/).pop().replace(/\.exe$/i, '').toLowerCase();
       const args = words.slice(index);
       const expression = /^(?:eval|iex|invoke-expression)$/.test(program);
-      // The shared argument-list reader recognises POSIX option bundles ending in c.
-      // Here c can also precede other flags, as in bash -ce.
-      const normalized = /^(?:bash|sh|zsh|dash|ksh)$/.test(program)
-        ? args.map(word => /^-[a-z]*c[a-z]*$/i.test(word) ? '-c' : word) : args;
-      const script = expression ? args.slice(1).join(' ') : argvText(normalized);
-      if (!expression && script === normalized.join(' ')) continue;
+      const script = expression ? args.slice(1).join(' ') : argvText(args);
+      if (!expression && script === args.join(' ')) continue;
       const nested = script.length < text.length ? encodedPowerShell(script, budget) : '';
       if (nested) return nested;
     }
