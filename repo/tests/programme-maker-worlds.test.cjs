@@ -23,7 +23,7 @@ test('rows 479, 490 and 495: as many lanes as pieces move, and in every order of
   if (!whole) return;
   // Each kind stands in the share.
   const seen = pick => new Set(asked.flatMap(pick));
-  assert.deepEqual(seen(world => world.kinds), new Set(Object.keys(KINDS)));
+  assert.deepEqual(seen(world => world.kinds), new Set(Object.keys(KINDS).filter(kind => !KINDS[kind].lands)));
   assert.deepEqual(seen(world => world.second), new Set(Object.keys(SECOND)));
   assert.deepEqual(seen(world => world.pulls.map(({ slot }) => slot)), new Set([0, 1, 2, 3]));
   assert.deepEqual(seen(world => [world.pulls.length]), new Set([0, 1, 2, 3]));

@@ -9,14 +9,14 @@
 const state = require('../../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { boardFactsOf, openPr } = require('./board-facts.cjs');
 
-const REPOSITORY = 'acme/app', A = 250, B = 260, LOWER = 240, MINUTE = 60000, START = Date.parse('2026-12-20T00:00:00.000Z'), ELSEWHERE = 170;
+const REPOSITORY = 'acme/app', A = 250, B = 260, LOWER = 240, THIRD = 270, MINUTE = 60000, START = Date.parse('2026-12-20T00:00:00.000Z'), ELSEWHERE = 170;
 const iso = minutes => new Date(START + minutes * MINUTE).toISOString();
-const headOf = number => String(number).padEnd(40, 'a');
+const headOf = (number, turn = 'a') => String(number).padEnd(40, turn);
 // Each job or push begins ten minutes after the one before it; now is soon after the last of them.
 const began = at => (at + 1) * 10, openedAt = (slot, nth) => began(slot - 1) + 1 + nth, NOW = iso(60);
 
 // What a job is: `loose`, its builder has no known pull request; `works`, it moves: a gate of it is at work, between two chats or back at a head nobody has read; `own`, the one its records name;
-// `runs`, that one's checks run; `reads`, a review with no build of its own, so it reads the one its task tracks; `seldom`, one of them at most stands beside two others.
+// `runs`, that one's checks run; `lands`, its landing is under way, its checks done, which a wait of its task ends; `reads`, a review with no build of its own, so it reads the one its task tracks; `seldom`, one of them at most stands beside two others.
 const KINDS = {
   work: { loose: true, works: true },
   again: { loose: true, works: true, seldom: true }, // Landed one before, and builds the next.
@@ -36,6 +36,7 @@ const KINDS = {
   plan: { works: true, seldom: true },
   reads: { works: true, reads: true },
   looked: { works: true, reads: true }, // A review back at a head no pass has recorded.
+  lands: { own: 'OPEN', lands: true, seldom: true }, // Accepted, and its landing brought main into it. Asked with the waits alone (`waiting`).
 };
 // The second task: whether it `lists` and `tracks` one of them, and its jobs, each with when it began. `lower`: its number is below the first one's.
 const job = (kind, since) => ({ kind, since });
@@ -44,11 +45,21 @@ const SECOND = {
   'works since before': { lists: true, jobs: [job('work', -3)] }, 'works since before, lower': { lists: true, lower: true, jobs: [job('work', -3)] }, 'works since after': { lists: true, jobs: [job('work', 50)] },
   'stopped since before': { lists: true, tracks: true, jobs: [job('stopped', -3)] }, 'two at work': { lists: true, tracks: true, jobs: [job('work', -3), job('work', -2)] }, 'a review at work': { lists: true, tracks: true, jobs: [job('reads', -3)] },
 };
-const secondOf = world => (SECOND[world.second].lower ? LOWER : B);
+// The second task with a job on the one that stands on the first one's page (`its`), and whether its own page lists that: `never`, no pass has put it there yet, or `dropped`, a pass took it off again after a return there.
+const ITS = {
+  'fixes it': { lists: true, its: true, jobs: [job('fix', -3)] }, 'returned on it': { lists: true, tracks: true, its: true, jobs: [job('returned', -3)] },
+  'fixes it, never listed': { page: 'never', its: true, jobs: [job('fix', -3)] }, 'fixes it, never listed, lower': { page: 'never', its: true, lower: true, jobs: [job('fix', -3)] },
+  'returned on it, dropped': { page: 'dropped', its: true, jobs: [job('returned', -3)] },
+  'its review at work, dropped': { page: 'dropped', its: true, jobs: [job('checked', -3)] }, 'stopped after a return on it, dropped': { page: 'dropped', its: true, jobs: [job('left', -3)] },
+};
+const theSecond = world => SECOND[world.second] ?? ITS[world.second];
+const secondOf = world => (theSecond(world).lower ? LOWER : B);
+// What a task waits for (`world.wait`: { first, on }, `first` whether it is the first task that waits): the other of the two, a third one, open or finished, or a pull request: the one both have to do with, or one nobody has.
+const WAITS = { other: 'the other task', open: 'a third task', over: 'a third task that is finished', shared: 'the pull request on the first one\'s page', strange: 'a pull request no task has' };
 
 const ownOf = (at, second = false) => (second ? 139 : 130 + at);
-// One job's gate, review, trail, fix round and chats, as the real commands write them. `key` names its assignments.
-function jobParts(kind, key, own, at) {
+// One job's gate, review, trail, fix round and chats, as the real commands write them. `key` names its assignments, and `fresh` a fix round on one that no gate of its task was on before.
+function jobParts(kind, key, own, at, fresh = false) {
   const first = `g1-${key}-a`, last = `g1-${key}-b`, review = `g2-${key}`;
   const chat = (assignment, role, minutes, closed = null) => ({ assignment, at: iso(minutes), closed_at: closed, host: 'codex-app', role, session: `chat-${assignment}` });
   const back = (assignment, verdict) => ({ assignment, at_head: headOf(own), consumed: verdict !== null, epoch: 0, mode: 'toolkit_assisted', return_id: `ret-${assignment}`, verdict });
@@ -67,7 +78,7 @@ function jobParts(kind, key, own, at) {
     stopped: () => ({ gate: gate(first, 'G1', 'INTERRUPTED'), review: none, history: [{ assignment: first, ended: 'INTERRUPTED', reason: 'ended', role: 'G1' }], chats: [chat(first, 'G1', at)] }),
     unheard: () => ({ gate: gate(first, 'G1', 'SUBMITTED', [{ ...back(first, null), at_head: headOf(190 + at) }]), review: none, history: [], chats: [chat(first, 'G1', at)] }),
     accepted: () => ({ gate: gate(review, 'G2', 'RETIRED', passed), review: judged('PASSED'), history: accepted, chats }),
-    fix: () => ({ gate: gate(last, 'G1', 'ASSIGNED', [back(first, null), { ...back(review, 'REOPEN') }]), review: judged('NOT_PASSED'), fix: { assignment: last, pr: own },
+    fix: () => (fresh ? { gate: gate(last, 'G1', 'ASSIGNED'), review: none, fix: { assignment: last, pr: own }, history: [], chats: [chat(last, 'G1', at)] } : { gate: gate(last, 'G1', 'ASSIGNED', [back(first, null), { ...back(review, 'REOPEN') }]), review: judged('NOT_PASSED'), fix: { assignment: last, pr: own },
       history: [over, { assignment: review, at: iso(at + 4), ended: 'CONSUMED', return_id: `ret-${review}`, role: 'G2', verdict: 'REOPEN' }, { assignment: review, ended: 'SUPERSEDED', reason: 'goes on', role: 'G2' }], chats: [...chats, chat(last, 'G1', at + 5)] }),
     returned: () => ({ gate: gate(first, 'G1', 'SUBMITTED', [back(first, null)]), review: none, history: [], chats: [chat(first, 'G1', at)] }),
     seen: () => ({ gate: gate(review, 'G2', 'RETIRED', [back(review, 'ACCEPT')]), review: judged('PASSED'), history: [], chats: [chat(review, 'G2', at)] }),
@@ -78,21 +89,22 @@ function jobParts(kind, key, own, at) {
 }
 
 // The document of task `issue`: `jobs` [{ kind, key, own, at, name }], the first `main` where it is the task's own; `prs` [{ number, state, checks, draft, opened }] as listed.
-function document(issue, jobs, prs, tracked) {
-  const doc = { ...state.newChild({ repository: REPOSITORY, outcome: { issue, class: 'COMMITTED', parent: 421, order: issue === A ? 2 : issue === LOWER ? 1 : 3 } }), lifecycle: 'ACTIVE' };
+// `heads`: more pull requests whose heads it knows; `blockers`: what it waits for.
+function document(issue, jobs, prs, tracked, { heads = [], blockers = [] } = {}) {
+  const doc = { ...state.newChild({ repository: REPOSITORY, outcome: { issue, class: 'COMMITTED', parent: 421, order: issue === A ? 2 : issue === LOWER ? 1 : 3 } }), lifecycle: 'ACTIVE', ...(blockers.length ? { blockers } : {}) };
   const sessions = [], named = [];
   for (const { name, ...job } of jobs) {
-    const { gate, review, history, chats, fix, next } = jobParts(job.kind, job.key, job.own, job.at);
+    const { gate, review, history, chats, fix, next } = jobParts(job.kind, job.key, job.own, job.at, job.fresh);
     sessions.push(...chats.map(entry => ({ ...entry, ...(name === 'main' ? {} : { job: name }) })));
     sessions.sort((a, b) => Date.parse(a.at) - Date.parse(b.at)); // Oldest first, as every command keeps them.
     if (name === 'main') Object.assign(doc, { gate, review, next_action: next, private: { ...doc.private, ...(history.length ? { gate_history: history } : {}), ...(fix ? { fix_round: fix } : {}) } });
     else named.push({ name, gate, review, next_action: next, history, ...(fix ? { fix_round: fix } : {}) });
   }
   const at = prs.find(pr => pr.number === tracked), open = prs.filter(pr => pr.state === 'OPEN');
-  if (at) doc.pr = { ...doc.pr, number: at.number, state: at.state, head: headOf(at.number), ...(at.checks === 'UNREAD' ? {} : { checks: { state: at.checks === 'RUNNING' ? 'PENDING' : 'GREEN', at_head: headOf(at.number), required_total: 1, required_passed: at.checks === 'RUNNING' ? 0 : 1 } }) };
+  if (at) doc.pr = { ...doc.pr, number: at.number, state: at.state, head: at.head ?? headOf(at.number), ...(at.checks === 'UNREAD' ? {} : { checks: { state: at.checks === 'RUNNING' ? 'PENDING' : 'GREEN', at_head: at.head ?? headOf(at.number), required_total: 1, required_passed: at.checks === 'RUNNING' ? 0 : 1 } }) };
   doc.prs = prs.map(pr => ({ number: pr.number, state: pr.state, merge_sha: null }));
   doc.private = { ...doc.private, ...(named.length ? { jobs: named } : {}), ...(sessions.length ? { gate_sessions: sessions } : {}),
-    ...(open.length ? { open_prs: open.map(pr => openPr(pr.number, headOf(pr.number), { checks: pr.checks, draft: Boolean(pr.draft), opened: pr.opened, pushed: pr.pushed })) } : {}), ...(prs.length ? { pr_heads: prs.map(pr => ({ pr: pr.number, head: headOf(pr.number) })) } : {}) };
+    ...(open.length ? { open_prs: open.map(pr => openPr(pr.number, pr.head ?? headOf(pr.number), { checks: pr.checks, draft: Boolean(pr.draft), opened: pr.opened, pushed: pr.pushed })) } : {}), ...(prs.length + heads.length ? { pr_heads: [...prs, ...heads].flatMap(pr => [headOf(pr.number), ...(pr.head ? [pr.head] : [])].map(head => ({ pr: pr.number, head }))) } : {}) };
   return doc;
 }
 
@@ -105,7 +117,7 @@ const sequences = (list, count) => (count === 0 ? [[]] : list.flatMap(item => se
 // not read, and `look`, which of the two and whether it is a draft, each in turn. `on` is the one the second task lists, asked with up to two open. Three jobs are asked with up to two open, and beside a second task
 // with one. `unread`: which opening times are not known, 'all', so there is one such world for all its slots, or 'one' of them, each in turn.
 function* worlds() {
-  const names = Object.keys(KINDS), loose = names.filter(kind => KINDS[kind].loose), known = names.filter(kind => !KINDS[kind].loose);
+  const names = Object.keys(KINDS).filter(kind => !KINDS[kind].lands), loose = names.filter(kind => KINDS[kind].loose), known = names.filter(kind => !KINDS[kind].loose);
   let turn = 0;
   for (let count = 1; count <= 3; count += 1) for (let seeking = 0; seeking <= count; seeking += 1) for (const first of chosen(known, count - seeking)) for (const then of sequences(loose, seeking)) {
     const kinds = [...first, ...then], slots = [0, ...then.map((_, at) => first.length + at + 1)], own = kinds.flatMap((kind, at) => (KINDS[kind].own === 'OPEN' ? [ownOf(at)] : []));
@@ -121,7 +133,7 @@ function* worlds() {
   }
 }
 const checksOf = ({ moves, look }) => (!moves ? 'GREEN' : look === 1 ? 'UNREAD' : 'RUNNING'), isDraft = ({ look }) => look === 2;
-const nameOf = world => `${world.kinds.join(', ')} | ${world.pulls.map((pull, nth) => `${140 + nth}${isDraft(pull) ? ', a draft,' : ''} opened ${pull.unread ? 'at a time not read' : `after ${pull.slot} began`}, checks ${{ GREEN: 'done', RUNNING: 'run', UNREAD: 'not read' }[checksOf(pull)]}`).join('; ') || 'none open'} | tracks ${world.tracks ?? 'none'} | the second task ${world.second}${world.on ? ` ${world.on}` : ''}`;
+const nameOf = world => `${world.kinds.join(', ')} | ${world.pulls.map((pull, nth) => `${140 + nth}${isDraft(pull) ? ', a draft,' : ''} opened ${pull.unread ? 'at a time not read' : `after ${pull.slot} began`}, checks ${{ GREEN: 'done', RUNNING: 'run', UNREAD: 'not read' }[checksOf(pull)]}`).join('; ') || 'none open'} | tracks ${world.tracks ?? 'none'} | the second task ${world.second}${world.on ? ` ${world.on}` : ''}${world.wait ? ` | the ${world.wait.first ? 'first' : 'second'} waits for ${WAITS[world.wait.on]}` : ''}`;
 
 // The orders a record can hold the same facts in: which job is the task's own (null: none is), the order of the others, of the pull requests and of the tasks.
 function ordersFor({ kinds, pulls }) {
@@ -134,19 +146,20 @@ function ordersFor({ kinds, pulls }) {
 function record(world, { own, order, pulls, turned }, { valid = false } = {}) {
   const named = [...(own === null ? [] : [[own, 'main']]), ...order.map(at => [at, `job-${at}`])];
   const jobs = named.map(([at, name]) => ({ kind: world.kinds[at], key: `a${at}`, own: ownOf(at), at: began(at), name })), of = new Map(named.map(([at, name]) => [name, at]));
-  const mine = world.kinds.flatMap((kind, at) => (KINDS[kind].own ? [{ number: ownOf(at), state: KINDS[kind].own, checks: KINDS[kind].runs ? 'RUNNING' : 'GREEN', opened: iso(KINDS[kind].late ? 58 : began(at) + 1), pushed: iso(began(at) + 1) }] : []));
+  const mine = world.kinds.flatMap((kind, at) => (KINDS[kind].own ? [{ number: ownOf(at), state: KINDS[kind].own, checks: KINDS[kind].runs ? 'RUNNING' : 'GREEN', opened: iso(KINDS[kind].late ? 58 : began(at) + 1), pushed: iso(began(at) + 1), ...(KINDS[kind].lands ? { head: headOf(ownOf(at), 'b'), pushed: iso(55) } : {}) }] : []));
   const free = pulls.map(nth => { const pull = world.pulls[nth], opened = iso(openedAt(pull.slot, nth)); return { number: 140 + nth, state: 'OPEN', checks: checksOf(pull), draft: isDraft(pull), opened: pull.unread ? null : opened, pushed: opened }; });
-  const other = { number: ELSEWHERE, state: 'OPEN', checks: 'GREEN', opened: iso(0), pushed: iso(0) }, second = SECOND[world.second], beside = secondOf(world);
+  const other = { number: ELSEWHERE, state: 'OPEN', checks: 'GREEN', opened: iso(0), pushed: iso(0) }, second = theSecond(world), issue = secondOf(world), waits = first => ({ blockers: world.wait && world.wait.first === first ? [`${blockerOf(world)}: it is needed first`] : [] });
   const turn = list => (turned ? [...list].reverse() : list);
-  const a = document(A, jobs, turn([...mine, ...free, ...(world.tracks === ELSEWHERE ? [other] : [])]), world.tracks);
+  const a = document(A, jobs, turn([...mine, ...free, ...(world.tracks === ELSEWHERE ? [other] : [])]), world.tracks, waits(true));
   const on = free.find(pr => pr.number === world.on), landed = { number: 139, state: 'MERGED', checks: 'GREEN', opened: iso(-5), pushed: iso(-5) };
-  const theirs = turn(second.jobs.map(({ kind, since }, at) => ({ kind, key: `b${at}`, own: null, at: since }))).map((entry, at) => ({ ...entry, name: at ? `job-b${at}` : 'main' }));
-  const b = document(beside, [...theirs, ...(second.own ? [{ kind: 'landed', key: 'b', own: 139, at: -6, name: 'main' }] : []), ...(world.tracks === ELSEWHERE ? [{ kind: 'accepted', key: 'c', own: ELSEWHERE, at: -5, name: 'other' }] : [])],
-    turn([...(on ? [on] : []), ...(second.own ? [landed] : []), ...(world.tracks === ELSEWHERE ? [other] : [])]), second.tracks ? world.on : null);
-  if (valid) for (const doc of [a, b]) state.assertValid('child', doc);
-  const outcomes = turn([A, beside].map(issue => ({ issue, class: 'COMMITTED', parent: 421, order: issue })));
-  const parent = { ...state.newParent({ repository: REPOSITORY, parentIssue: 421, outcomes }), revision: 1 }, docs = new Map(turn([[A, a], [beside, b]]));
-  return { parent, docs, outcomes, beside, jobs, theirs, free, of };
+  const theirs = turn(second.jobs.map(({ kind, since }, at) => ({ kind, key: `b${at}`, own: second.its ? world.on : null, at: since, fresh: second.page === 'never' }))).map((entry, at) => ({ ...entry, name: at ? `job-b${at}` : 'main' }));
+  const b = document(issue, [...theirs, ...(second.own ? [{ kind: 'landed', key: 'b', own: 139, at: -6, name: 'main' }] : []), ...(world.tracks === ELSEWHERE ? [{ kind: 'accepted', key: 'c', own: ELSEWHERE, at: -5, name: 'other' }] : [])],
+    turn([...(on && !second.page ? [on] : []), ...(second.own ? [landed] : []), ...(world.tracks === ELSEWHERE ? [other] : [])]), second.tracks ? world.on : null, { ...waits(false), heads: second.page === 'dropped' ? [on] : [] });
+  const third = world.wait && ['open', 'over'].includes(world.wait.on) ? [[THIRD, { ...document(THIRD, [], [], null), ...(world.wait.on === 'over' ? { lifecycle: 'RETIRED' } : { lifecycle: 'PLANNED' }) }]] : [];
+  if (valid) for (const doc of [a, b, ...third.map(([, doc]) => doc)]) state.assertValid('child', doc);
+  const outcomes = turn([A, issue, ...third.map(([number]) => number)].map(issue => ({ issue, class: 'COMMITTED', parent: 421, order: issue })));
+  const parent = { ...state.newParent({ repository: REPOSITORY, parentIssue: 421, outcomes }), revision: 1 }, docs = new Map(turn([[A, a], [issue, b], ...third]));
+  return { parent, docs, outcomes, beside: issue, jobs, theirs, free, of };
 }
 
 // What the code answers to it: the lanes of both tasks, whose each open pull request is, the gate each is shown with and the two board lines.
@@ -167,27 +180,42 @@ function answer(world, { order, ...rest }, options) {
     lines: rows.map(cells => cells.join('|').trim()) };
 }
 
-// The jobs of `world` as facts, told by when they began: whether each moves, is a builder with none known, what it is known for (`own`: its pull request, open), what it `reads`, and which were opened since it began.
+// What the task that waits says it waits for, as a blocker names it.
+const blockerOf = world => ({ other: `task #${world.wait.first ? secondOf(world) : A}`, open: `task #${THIRD}`, over: `task #${THIRD}`, shared: `pr #${world.on}`, strange: 'pr #185' })[world.wait.on];
+
+// The jobs of `world` as facts, told by when they began: whether each moves, is a builder with none known, what it is known for (`own`: its pull request, open), what it `reads`, which were opened since it began, and `between`, whether what moves it is only that its next chat is still to start, which a wait of its task ends.
 function buildsOf(world) {
-  const second = SECOND[world.second], pull = number => world.pulls[number - 140];
-  const fact = (id, kind, more) => ({ id, kind, works: Boolean(KINDS[kind].works), loose: Boolean(KINDS[kind].loose), own: null, runs: false, ...more, reading: KINDS[kind].reads ? more.reading : null });
+  const second = theSecond(world), pull = number => world.pulls[number - 140];
+  const fact = (id, kind, more) => ({ id, kind, between: kind === 'returned', works: Boolean(KINDS[kind].works), loose: Boolean(KINDS[kind].loose), lands: Boolean(KINDS[kind].lands), own: null, runs: false, ...more, reading: KINDS[kind].reads ? more.reading : null });
   return [...world.kinds.map((kind, at) => fact(at, kind, { own: KINDS[kind].own === 'OPEN' ? ownOf(at) : null, runs: KINDS[kind].runs, began: number => at < pull(number).slot, lists: () => true, reading: world.tracks >= 140 ? world.tracks : null })),
-    ...second.jobs.map(({ kind, since }, at) => fact(`b${at}`, kind, { began: number => since < openedAt(pull(number).slot, number - 140), lists: number => world.on === number, reading: world.on }))];
+    ...second.jobs.map(({ kind, since }, at) => fact(`b${at}`, kind, { own: second.its ? world.on : null, began: number => since < openedAt(pull(number).slot, number - 140), lists: number => world.on === number, reading: world.on }))];
+}
+
+// Whether the turn end's file may say a number after a write, by the facts alone: not while a task that waits, whatever for and met or not, has a job between two chats or a landing under way, as what holds it is another task's to say.
+function sayable(world, builds) { return !world.wait || !builds.some(({ id, between, lands }) => (typeof id === 'number') === world.wait.first && (between || lands)); }
+// Whether a wait holds the first task (`first`), or the second: on a task until that one ends, and on a pull request unless it is that task's own, so one that its own page lists, and that the other has no job on or a gate of its own returned on.
+function holds(world, first, builds, over = []) {
+  const { wait } = world;
+  if (!wait || wait.first !== first) return false;
+  const others = first && theSecond(world).its && !over.includes(secondOf(world)) && !builds.some(({ id, own }) => typeof id === 'number' && own === world.on);
+  return { other: !over.includes(first ? secondOf(world) : A), open: !over.includes(THIRD), over: false, shared: first ? others : !theSecond(world).its, strange: true }[wait.on];
 }
 
 // What is so, from the facts of `world` alone. `could(job, number)`: whether that job can have made that one, or reads it. `fewest`: the pieces that move in the way of making them that
 // leaves the fewest. In one way each pull request has one maker: the job that is known for it, else a builder with none known that had begun when it was opened (or may have), on a task that lists it, or somebody by hand.
 // A review with no build of its own reads the one its task tracks, unless the record names that for another job of its task. The pieces are each job that moves, and each moving pull request that is a task's work, but for one that a job
 // that moves is on: of those it made one, as it works on one at a time, and the one it reads. It is a task's work where a task tracks it or one of its jobs can have made it; one that a page only lists is not.
-// `steps`: the landings under way, each by its number. Each moves and is work, whoever lists it. `builds`: the jobs, else those the world began with.
-function truth(world, { builds = buildsOf(world), steps = [] } = {}) {
-  const second = SECOND[world.second], numbers = world.pulls.map((_, nth) => 140 + nth), pull = number => world.pulls[number - 140];
+// `steps`: the landings under way, each by its number. Each moves and is work, whoever lists it. `builds`: the jobs, else those the world began with. `over`: the tasks that ended since.
+// A job whose next chat is still to start moves only while nothing holds its task (`holds`).
+function truth(world, { builds: all = buildsOf(world), steps = [], over = [] } = {}) {
+  const second = over.includes(secondOf(world)) ? { jobs: [] } : theSecond(world), held = [true, false].filter(first => holds(world, first, all, over));
+  const builds = all.filter(({ id }) => typeof id === 'number' || !over.includes(secondOf(world))).map(one => ({ ...one, works: one.works && !(one.between && held.includes(typeof one.id === 'number')) })), numbers = world.pulls.map((_, nth) => 140 + nth), pull = number => world.pulls[number - 140];
   const named = number => builds.filter(({ own }) => own === number);
   const made = (job, number) => (named(number).length ? job.own === number : Boolean(pull(number)) && job.loose && job.lists(number) && (pull(number).unread || job.began(number)));
   const reads = (job, number) => job.reading === number && named(number).every(other => other === job || typeof other.id !== typeof job.id);
   const could = (id, number) => { const one = builds.find(build => build.id === id); return reads(one, number) || made(one, number); };
   const tracked = number => world.tracks === number || (Boolean(second.tracks) && world.on === number);
-  const moving = [...numbers.filter(number => pull(number).moves && (tracked(number) || builds.some(build => made(build, number) || reads(build, number)))), ...builds.filter(({ runs }) => runs).map(({ id }) => ownOf(id)), ...steps];
+  const moving = [...numbers.filter(number => pull(number).moves && (tracked(number) || builds.some(build => made(build, number) || reads(build, number)))), ...builds.filter(({ runs, lands }) => runs || (lands && !held.includes(true))).map(({ id }) => ownOf(id)), ...steps];
   const left = [...new Set(moving)].filter(number => !builds.some(build => build.works && reads(build, number)));
   const HAND = { id: 'by hand' }, ways = left.reduce((all, number) => all.flatMap(way => [...(named(number).length ? [] : [HAND]), ...builds.filter(build => made(build, number))].map(maker => [...way, maker])), [[]]);
   const beside = way => way.filter((maker, at) => !maker.works || way.indexOf(maker) !== at).length;
@@ -221,6 +249,21 @@ function wrongs(world, { whole = false } = {}) {
 
 // The worlds a run asks: part <part> of <parts> of them all by `MAKER_WORLDS=<parts>/<part>`, else one of each set of jobs with each number of pull requests, the next one further on in each, so that what the
 // task tracks, the second task, the times and the checks all change.
+// The worlds with a wait or with a job on a pull request that its own page does not list (programme-maker-waits.test.cjs): each kind of job, and pairs of them, beside each such second task and each wait, one of each with the next number of pull
+// requests, times, checks and tracked one in turn.
+function* waiting() {
+  const sets = [...Object.keys(KINDS).map(kind => [kind]), ['work', 'work'], ['returned', 'work'], ['returned', 'returned'], ['fix', 'work'], ['checked', 'returned']], seconds = ['tracks', 'works since before', ...Object.keys(ITS)];
+  const waits = [null, ...[true, false].flatMap(first => Object.keys(WAITS).map(on => ({ first, on })))];
+  let turn = 0;
+  for (const kinds of sets) for (const second of seconds) for (const wait of waits) {
+    // Whose the shared one is must be plain, so a wait on it stands only beside a job that is on it.
+    if (!(wait || ITS[second]?.page) || (wait?.on === 'shared' && !(ITS[second] && (wait.first || !ITS[second].page)))) continue;
+    turn += 1;
+    const open = 1 + turn % 2, pulls = Array.from({ length: open }, (_, nth) => ({ slot: (turn + nth) % (kinds.length + 1), moves: (turn + nth) % 3 !== 0, look: (turn + nth) % 4, unread: turn % 7 === 0 }));
+    yield { kinds, pulls, tracks: [140, null, ...kinds.flatMap((kind, at) => (KINDS[kind].own === 'OPEN' ? [ownOf(at)] : []))][turn % 3] ?? null, second, on: 140, unread: turn % 7 === 0 ? 'all' : null, wait };
+  }
+}
+
 function asked(environment = process.env) {
   const [parts, part] = (environment.MAKER_WORLDS || '').split('/').map(Number), sets = new Map();
   if (parts) return { worlds: [...worlds()].filter((_, at) => at % parts === part), whole: false };
@@ -228,4 +271,4 @@ function asked(environment = process.env) {
   return { worlds: [...sets.values()].map((set, at) => set[(at * 7919) % set.length]), whole: true };
 }
 
-module.exports = { A, B, ELSEWHERE, KINDS, NOW, REPOSITORY, SECOND, answer, asked, buildsOf, drawn, headOf, iso, nameOf, ordersFor, record, truth, worlds, wrongs };
+module.exports = { A, B, ELSEWHERE, ITS, KINDS, NOW, REPOSITORY, SECOND, THIRD, WAITS, answer, asked, buildsOf, drawn, headOf, iso, nameOf, ordersFor, record, sayable, theSecond, truth, waiting, worlds, wrongs };
