@@ -1031,9 +1031,8 @@ function rehearsalStore(store) {
   const staged = new Map();
   const rehearsal = readingStore(store);
   rehearsal.read = (kind, number) => {
-    const key = `${kind}:${number}`;
-    if (staged.has(key)) return { doc: JSON.parse(JSON.stringify(staged.get(key))), sha: store.read(kind, number).sha };
-    return store.read(kind, number);
+    const doc = staged.get(`${kind}:${number}`), stored = store.read(kind, number);
+    return doc ? { doc: JSON.parse(JSON.stringify(doc)), sha: stored.sha } : stored;
   };
   rehearsal.snapshotDoc = (snapshot, kind, number) => (staged.has(`${kind}:${number}`) ? rehearsal.read(kind, number) : store.snapshotDoc(snapshot, kind, number)); // So a start counts the lanes the steps before it took.
   rehearsal.write = (kind, number, next, { previous }) => {

@@ -47,7 +47,7 @@ function writesOf(world, rec, turn) {
     // A build back at a head that no pass of its task has read keeps its lane while the chat of its review is closed.
     if (AT_WORK.includes(job.kind)) put(`the chat of ${said} is closed`, issue, doc => state.recordGateSession(doc, { assignment: id(doc), closed: true, now: LATE }), becomes({ works: !listed && job.kind === 'checked' }));
     const more = { slice, assignment: `g1-late-${job.id}`, role: 'G1', forPr: job.own, reason: 'goes on', now: LATE }, fixes = change => put(`a fix round of ${said} starts on ${job.own}`, issue, change, becomes({ works: true, between: false }));
-    if (['accepted', 'pushed', 'seen'].includes(job.kind)) fixes(doc => state.reopenGate(doc, more));
+    if (['accepted', 'pushed', 'seen'].includes(job.kind) && (first || theSecond(world).page !== 'over')) fixes(doc => state.reopenGate(doc, more));
     if (['returned', 'checked', 'left'].includes(job.kind)) fixes(doc => state.assignGate(doc, { ...more, supersede: job.kind !== 'left' }));
     if (['returned', 'unheard'].includes(job.kind)) put(`the review of ${said} starts`, issue, doc => state.assignGate(doc, { slice, assignment: `g2-late-${job.id}`, role: 'G2', supersede: true, reason: 'goes on', now: LATE }), becomes({ between: false }));
   }
