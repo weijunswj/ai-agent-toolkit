@@ -172,7 +172,7 @@ const isWrapped = (said, words) => said.slice(0, said.length - words.length).som
 const RUNS_FIRST = /^[^]*?(?:[;&|({\n]|\b(?:do|then|else|if|while|until))\s{0,9}(?=\$)/; // what stands before a value that a script runs
 const NAMES = /\$\{?(\w+|[@*])(?:\[[^\]]*\])?\}?/g;
 const WRITES_A_FILE = /(?:^|[^<>&\d-])\d?>{1,2}(?!&|\s*\/dev\/null)|\b(?:tee|cp|mv|dd|install|set-content|add-content|out-file)\b/i;
-const SCRIPT_PLACE = /(?<![\w.-])(?:(?:r?bash|sh|zsh|d?ash|ksh|fish|pwsh|powershell)(?:\.exe)?|source|\.)[ \t]+(?:-[-\w]+[ \t]+)*["']?[^\s"';|&<>()]+/g; // a shell and its script's name
+const SCRIPT_PLACE = /(?<![\w.-])(?:(?:r?bash|sh|zsh|d?ash|ksh|fish|pwsh|powershell)(?:\.exe)?|source|\.)[ \t]+(?:-(?:[eux]*o|ep|ExecutionPolicy)[ \t]+\w+[ \t]+|-[-\w]+[ \t]+)*["']?[^\s"';|&<>()]+/g; // a shell and its script's name
 // The rule on a text that reaches a shell from a place nobody sees here, asked of the `calls` of one reading: a command's words (`said`), those of
 // the program behind its wrappers, which hold a value (`live`), its documents, and whether PowerShell calls it by & or a script block (`called`). A
 // shell is fed from elsewhere in the cases of #isFed. Then every text of the call is read as a script of its own, in whatever order its commands

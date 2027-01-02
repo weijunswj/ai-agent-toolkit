@@ -211,7 +211,7 @@ const MERGES = {
     'gh pr merge N PIN --author-email $(date; id) --match-head-commit B', 'gh pr merge N PIN --author-email <(date; id) --match-head-commit B', 'gh pr merge N PIN $MORE', 'gh pr merge N PIN --author-email $MORE', 'gh pr merge N PIN --{auto,match-head-commit=B}', 'gh pr merge N PIN "$@"',
     'gh pr merge N PIN # --match-head-commit B', 'gh pr merge N PIN <# x #> --match-head-commit B', 'gh pr merge N PIN \\# --match-head-commit B', 'gh pr merge N PIN "#" --match-head-commit B', 'gh pr merge N PIN --subject "a # b" --match-head-commit B', 'cmd /c "gh pr merge N PIN # --match-head-commit B"',
     'gh pr merge N PIN (cat f)', 'gh pr merge N PIN <<< "x" --match-head-commit B', 'gh pr merge N PIN <<E --match-head-commit B\n9\nE', 'gh pr merge N PIN > "a b" --match-head-commit B', 'gh pr merge N PIN >"a b" --match-head-commit B', 'gh pr merge N PIN --% --match-head-commit B',
-    'gh pr merge N PIN; gh pr merge 9 PIN', 'gh pr merge N PIN # a\ngh pr merge 9 PIN', '# gh pr merge N PIN\ngh pr merge 9 PIN', 'gh pr merge N PIN > log; gh pr merge > N 9 PIN', '(gh pr merge N PIN --match-head-commit B', 'sh -c "gh pr merge N PIN -d"; gh pr merge 9 PIN', 'sh -c "gh pr merge N PIN --match-head-commit B -d" --match-head-commit A',
+    'gh pr merge N PIN; gh pr merge 9 PIN', 'gh pr merge N PIN; gh --repo "a;b" pr merge 9 PIN', 'gh pr merge N PIN # a\ngh pr merge 9 PIN', '# gh pr merge N PIN\ngh pr merge 9 PIN', 'gh pr merge N PIN > log; gh pr merge > N 9 PIN', '(gh pr merge N PIN --match-head-commit B', 'sh -c "gh pr merge N PIN -d"; gh pr merge 9 PIN', 'sh -c "gh pr merge N PIN --match-head-commit B -d" --match-head-commit A',
     "export GH_''HOST=ghe.example.com; gh pr merge N PIN", 'export "GH_HOST=ghe.example.com"; gh pr merge N PIN', '(GH_HOST=ghe.example.com gh pr merge N PIN', 'gh pr merge ghe.example.com/a?b=github.com/owner/a/pull/N PIN', 'gh pr merge N PIN @more'],
 };
 const mergeOf = (ctx, form, number, options = {}) => {
@@ -225,7 +225,8 @@ for (const [name, reader] of Object.entries({ "Claude's Bash tool": BASH, 'the t
   assert.deepEqual(MERGES.passes.flatMap(form => (said(form) ? [`${form} => ${said(form).slice(0, 160)}`] : [])), [], 'must pass');
 });
 test('break list, an approved merge: a quoted text that the two shells end in different places is refused', t => {
-  const ctx = context(t); assert.notEqual(mergeOf(ctx, 'gh pr merge N PIN --body "a\\" --match-head-commit B "', 301)(POWERSHELL), '');
+  const ctx = context(t); let number = 310; const forms = ['gh pr merge N PIN --body "a\\" --match-head-commit B "', 'gh pr merge --merge --match-head-commit A -t "x\\" y" N', 'bash -c "gh pr merge N PIN --body \\"a; b\\" --match-head-commit B"'];
+  assert.deepEqual(forms.filter(form => !mergeOf(ctx, form, number += 1)(POWERSHELL)), []);
   assert.match(mergeOf(ctx, 'gh pr merge N PIN --later', 302)(BASH), /Write it plainly: `gh pr merge <number> --repo owner\/name --merge --match-head-commit <sha>`/);
 });
 // The same for a merge through the API: the commit it names is the one GitHub is given, and no other.
@@ -240,7 +241,7 @@ test('break list, an approved merge through the API: only the commit that GitHub
 // The closing check is given every title and body of the merge, whatever stands in front of it or behind it.
 test('break list, an approved merge: a title or a body behind glued options is checked for closing words', t => {
   const ctx = context(t); let number = 400; let texts = null; const guard = { checkPullRequest: (_, { mergeTexts }) => { texts = mergeTexts; return { status: 'allowed' }; } };
-  for (const form of ['-b "Closes #1"', '-db "Closes #1"', '-dt "Closes #1"', '-dbx -t "Closes #1"', '--body="Closes #1"', '-b "Closes #1" -b x', '--body ">" --subject "Closes #1"', '--subject ">" -b "Closes #1"', '> log -b "Closes #1"', '-b > log "Closes #1"', '-mdb "Closes #1" -R owner/a']) {
+  for (const form of ['-b "Closes #1"', '-db "Closes #1"', '-dt "Closes #1"', '-dbx -t "Closes #1"', '--body="Closes #1"', '-b "Closes #1" -b x', '--body ">" --subject "Closes #1"', '--subject ">" -b "Closes #1"', '--author-email ">" -b "Closes #1"', '-A ">" -t "Closes #1"', '> log -b "Closes #1"', '-b > log "Closes #1"', '-mdb "Closes #1" -R owner/a']) {
     texts = null; assert.equal(mergeOf(ctx, `gh pr merge N PIN ${form}`, number += 1, { closureGuard: guard })(BASH), '', form); assert.ok(texts?.includes('Closes #1'), `${form}: ${JSON.stringify(texts)}`);
   }
 });

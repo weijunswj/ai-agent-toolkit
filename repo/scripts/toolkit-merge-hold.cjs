@@ -821,12 +821,12 @@ function shellMerges(text, cwd, environment = {}) {
     merges.push({ repository: named || here(), pr, sha, auto, explicit: Boolean(named), unclear, unread, kind: 'gh', flags, end: mergeStart(match) });
   }
   // Searched across the whole command, so a quoted value with a newline, ; & or | before it does
-  // not hide the path. No sha= field is trusted with more than one in any spelling, beside --input, or in another command or a comment.
+  // not hide the path. No sha= field is trusted with more than one in any spelling, or in another command or a comment.
   if (/\bgh(?:\.exe)?\s+api\b/i.test(text)) {
     const pulls = [...text.matchAll(new RegExp(PULL_MERGE_PATH.source, 'g'))];
     const shas = [...text.matchAll(/(?:^|\s)(?:-f|-F|--field|--raw-field)(?:\s+|=)["']?sha=([0-9a-f]{7,40})\b/gi)];
     const open = eachQuoted(text, (_, quoted) => ' '.repeat(quoted.length)); const apart = () => /[\n;|&]|\s#/.test(open.slice(...[pulls[0].index, shas[0].index].sort((one, other) => one - other)));
-    const pinned = pulls.length === 1 && shas.length === 1 && text.replace(/["'\\^`]/g, '').split('sha=').length === 2 && !/--input\b/.test(text) && !apart();
+    const pinned = pulls.length === 1 && shas.length === 1 && text.replace(/["'\\^`]/g, '').split('sha=').length === 2 && !apart();
     for (const pull of pulls) {
       const placeholder = /^(?:\{owner\}|:owner)$/.test(pull[1]) || /^(?:\{repo\}|:repo)$/.test(pull[2]);
       merges.push({ repository: placeholder ? here() : `${pull[1]}/${pull[2]}`, pr: Number(pull[3]), sha: pinned ? shas[0][1] : null, auto: false, explicit: !placeholder, unread: /--hostname\b/.test(text), kind: 'api', end: pull.index + pull[0].length });

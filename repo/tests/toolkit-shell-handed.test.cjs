@@ -28,6 +28,14 @@ const TABLES = {
     stopped: ["exec > >(sh); echo 'X'", "exec 3> >(sh); echo 'X' >&3"],
     runs: ["exec > >(tee log); echo 'X'", "exec 3> >(tee log); echo 'X' >&3"],
   },
+  'a file behind an option that takes a value': {
+    stopped: ['bash -o pipefail f', 'bash -eo pipefail ./f', 'bash --rcfile g f', 'pwsh -ExecutionPolicy Bypass f', 'pwsh -ExecutionPolicy Bypass -File f'].map(shell => `echo 'X' > f; ${shell}`),
+    runs: ['bash -o pipefail h', 'bash -eo pipefail ./h', 'pwsh -ExecutionPolicy Bypass h', 'pwsh -ExecutionPolicy Bypass -File h'].map(shell => `echo 'X' > f; ${shell}`),
+  },
+  'a program that starts a shell of its own and has a document alone': {
+    stopped: ['ssh h', 'sudo -s', 'sudo -i', 'doas -s'].flatMap(program => [`echo 'X' | ${program}`, `echo 'X' | ${program} <<'A'\nls\nA`, `${program} <<< 'X'`]),
+    runs: ['ssh h', 'ssh -t h', 'sudo -s', 'sudo -i', 'doas -s'].map(program => `${program} <<'A'\nls\nA\necho 'X' > a.md`),
+  },
   'a substitution behind a pipe': {
     stopped: ["echo 'X' | x=$(sh)", "echo 'X' | echo $(sh)", "echo 'X' | echo `sh`", "echo 'X' | echo \"$(sh)\"", "echo 'X' | (x=$(sh))", "echo 'X' | for i in $(sh); do ls; done", "echo 'X' | if x=$(sh); then ls; fi"],
     runs: ["echo 'X' | x=$(cat)", "echo 'X' | echo $(cat)", "echo 'X' | for i in $(cat); do ls; done"],
