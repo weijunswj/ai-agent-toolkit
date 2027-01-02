@@ -9,7 +9,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { ID, OLD, OTHER, TASK, THIRD, TOPIC, WHOLE, answered, by, frozen, handed, link, listOf, read, rows, say, trace, waiting, waitsWhole, world } = require('./support/one-decision-fixture.cjs');
+const { ID, OLD, OTHER, TASK, THIRD, TOPIC, WHOLE, answered, by, frozen, handed, limitPage, link, listOf, lookedUp, read, rows, say, trace, waiting, waitsWhole, world } = require('./support/one-decision-fixture.cjs');
 
 const YES = 'OWNER-DECISION: the price stays.', BAD = 'OWNER-DECISION the price stays.', RULE = '\n\n---\n\n';
 const STRANGER = { association: 'NONE', login: 'passer-by' };
@@ -133,6 +133,27 @@ const PLACES = {
     ['true', () => String(/^"toolkit 9\.9\.9" will not end .*"task #31" ends/.test(noted(`task #${OTHER}: note: waits for the page`, 'toolkit 9.9.9: the reader')))],
     ['', () => noted(`task #${OTHER}: note: the reader it needs`)],
   ],
+  'accepted known limits, P9 (programme-child-rows.cjs openLimits)': [
+    ['holds', () => limit([`${TOPIC}${RULE}${ID} ${YES}`])],
+    ['open, names 1', () => limit([`${ID} OWNER-DECISION NEEDED: may it stay`])],
+    ['open, names 1', () => limit([`${ID} OWNER-DECISION: may it stay?`])],
+    ['open, names 1', () => limit([`${ID} ${BAD}`])],
+    ['open, names 2', () => limit([`${ID} ${YES}`, `INT-TK421-78 OWNER-DECISION: SUPERSEDES=${ID}. It goes.`])],
+    ['open, names 2', () => limit([`${ID} ${YES}`, [`INT-TK421-78 OWNER-DECISION: SUPERSEDES=${OLD} and ${ID}. Both go.`, {}, OTHER]])],
+    ['open, names 2', () => limit([`${ID} ${YES}`, [`INT-TK421-78 OWNER-DECISION NEEDED: SUPERSEDES=${ID}?`, {}, 421]])],
+    ['holds', () => limit([`${ID} ${YES}`, `INT-TK421-78 OWNER-DECISION: SUPERSEDES=${ID}0. It goes.`, `SUPERSEDES=${ID} was my idea.`])],
+    ['holds', () => limit([`${ID} ${YES}`, [`INT-TK421-78 OWNER-DECISION: SUPERSEDES=${ID}. It goes.`, STRANGER]])],
+    ['open, names 2', () => limit([`${ID} ${YES}`, [`INT-TK421-78 OWNER-DECISION: SUPERSEDES=${ID}. It goes.`, STRANGER]], unreadable)],
+    ['open', () => limit([[`${ID} ${YES}`, { association: 'COLLABORATOR', login: 'helper' }]])],
+    ['no pass, GH_FAILED', () => limit([`${ID} ${YES}`], fx => { fx.fails = (method, endpoint) => endpoint.includes(`issues/${TASK}/comments`); })],
+  ],
+  'the lookup names a comment by the record in it (toolkit-lookup-records.cjs ownName)': [
+    [ID, () => lookedUp(`${TOPIC}${RULE}**${ID}** ${YES}`)],
+    [ID, () => lookedUp(`${ID} OWNER-DECISION: SUPERSEDES=${OLD}. It stays.\n\nINT-TK421-78 ${YES}`)],
+    [ID, () => lookedUp(`${ID} GATE-RECORD: what was built.`)],
+    ['null', () => lookedUp(`The owner said ${ID} ${YES}`)],
+    ['null', () => lookedUp(`${ID} ${YES}`, STRANGER)],
+  ],
 };
 // The same mistakes, asked of every other reader of the same comments.
 const SIBLINGS = {
@@ -154,6 +175,16 @@ const SIBLINGS = {
     ['shown, named', () => onParent([`${ID} ${YES}`, `INT-TK421-78 ${BAD}`])],
   ],
 };
+// Whether a pass holds the task for an accepted known limit that stands on the first of some comments, and which one it names.
+function limit(bodies, before = () => {}) {
+  const fx = world(), ids = bodies.map(body => say(fx, [body].flat()[0], [body].flat()[2] ?? TASK, [body].flat()[1]));
+  fx.github.issues.get(TASK).body = limitPage(ID, ids[0]);
+  before(fx);
+  let said;
+  try { fx.later(60000); said = JSON.stringify(fx.pass().findings.filter(({ code }) => code === 'LIMIT_NOT_HOLDING')); } catch (error) { return `no pass, ${error.code}`; }
+  const at = ids.findLastIndex(id => said.includes(link(id)));
+  return fx.open('LIMIT_NOT_HOLDING') ? `open${at < 0 ? '' : `, names ${at + 1}`}` : 'holds';
+}
 // Which comment the task's status gives as the owner's newest record.
 function statusOf(bodies) {
   const fx = waiting(), ids = bodies.map(body => say(fx, [body].flat()[0], TASK, [body].flat()[1]));

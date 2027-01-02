@@ -118,7 +118,7 @@ function unheard(issue, comments, options) {
 // a table, a code block or a hidden comment.
 // Any account may write what these expressions read, before anybody asks who did, so none may take the same text in two ways: next
 // to each repeat stands a character that it cannot take itself.
-const OWNER_KIND = '(?:OWNER-DECISION|SCOPE-CONFIRMED)';
+const OWNER_KIND = '(?:OWNER-DECISION|SCOPE-CONFIRMED)', KIND = new RegExp(OWNER_KIND);
 // A replaced ID goes with the blank before it, but for the blank behind the record's sign: what follows the ID is the text then.
 const REPLACES = /(?:(?<![:.][*_`]{0,3})\s)?SUPERSEDES=\w+(?:[.-]+\w+)*/g;
 const NO_TOPIC = /^(?:[>|]|```|~~~)|[<?\uff1f\u061f]|:[^\p{L}\p{N}:]*$/u;
@@ -138,7 +138,7 @@ function ownerRecords(issue, comments, { prefix = null, ...options } = {}) {
   const own = new RegExp(`^[\\s#*_\`]*((?:${series.map(escapeRegExp).join('|')})\\d+)[*_\`]*\\s[\\s*_\`]*(?:\\(${OWNER_KIND}(?:, [^()]*)?\\)|${OWNER_KIND})[*_\`]*(?:$|[:.][*_\`]*(?:\\s(.*))?$)`);
   // A text's first line without the records it replaces, or '' for one in an indented code block.
   const first = text => firstLine(text).replace(/^(?: {4}| *\t).*/, '').replace(REPLACES, '').replace(/[\uff1f\u061f]/g, '?').trim();
-  return entriesOf(issue, comments, { prefix, ...options }).flatMap(({ comment, entry }) => {
+  return entriesOf(issue, comments.filter(({ body }) => KIND.test(body)), { prefix, ...options }).flatMap(({ comment, entry }) => {
     const under = entry.tag ? null : underTopic(entry.text, { spaced: true });
     const [line, below] = [first(entry.text), under && !NO_TOPIC.test(under.topic) ? first(under.text) : ''].map(text => own.exec(text)).map(found => found && !asks(found[0], found[2] ?? '') && found);
     if (!line && !below) return [];

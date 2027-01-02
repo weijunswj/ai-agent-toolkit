@@ -5,8 +5,12 @@
 // Each reader is the real command or refresh pass over a fake GitHub. A2A_SOURCE_ROOT runs an older source.
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const test = require('node:test');
-const { ID, OLD, OTHER, TASK, THIRD, TOPIC, WHOLE, answered, by, frozen, handed, link, listOf, load, read, readers, rows, say, trace, waiting, waitsWhole, world } = require('./support/one-decision-fixture.cjs');
+const { parseScript } = require('./support/pinned-parser.cjs');
+const { SCRIPTS } = require('./support/stale-findings-fixture.cjs');
+const { ID, OLD, OTHER, TASK, THIRD, TOPIC, WHOLE, answered, by, frozen, handed, limitPage, link, listOf, load, lookedUp, read, readers, rows, say, trace, waiting, waitsWhole, world } = require('./support/one-decision-fixture.cjs');
 
 // ---- row 421 ----
 
@@ -43,10 +47,15 @@ const NOT = {
 };
 const parts = form => (Array.isArray(form) ? form : [form]);
 const answers = (forms, pick) => Object.fromEntries(Object.entries(forms).map(([name, form]) => { const got = readers(...parts(form)); return [name, Object.fromEntries(Object.entries(got).map(([reader, answer]) => [reader, pick(answer, reader)]))]; }));
-const every = (forms, value) => Object.fromEntries(Object.keys(forms).map(name => [name, { wait: value, answer: value, status: value, page: value, handover: value, trace: value, frozen: value }]));
+const every = (forms, value) => Object.fromEntries(Object.keys(forms).map(name => [name, { wait: value, answer: value, status: value, page: value, handover: value, trace: value, limits: value, frozen: value }]));
 
 test('red-first (421): every reader takes an owner record in each of its forms', () => {
   assert.deepEqual(answers(RECORDS, answer => answer.takes), every(RECORDS, true));
+});
+test('red-first (421): the lookup names an owner record in each of its forms, and only a writer\'s', () => {
+  const named = forms => Object.entries(forms).map(([name, form]) => [name, lookedUp(parts(form)[0])]);
+  assert.deepEqual(named({ ...RECORDS, ...OPENS }), Object.entries({ ...RECORDS, ...OPENS }).map(([name, form]) => [name, /INT-TK\d+-\d+(?<!-70)/.exec(parts(form)[0])[0]]));
+  assert.equal(lookedUp(RECORDS['no topic'], { association: 'NONE' }), null);
 });
 
 test('red-first (421): what opens as a record and is none ends nothing, and each list names its comment', () => {
@@ -224,4 +233,54 @@ test('(421) so are those of a page that the programme does not hold, for two wai
     fx.patch(doc => { doc.blockers = waits; }); fx.look();
     assert.deepEqual([asks(fx, () => fx.look(), THIRD), asks(fx, () => fx.prints('status --turn-end --json'), THIRD)], [[2, 0], [2, 0]], String(waits.length));
   }
+});
+
+// ---- no reader of its own ----
+
+// Each function that asks decision-history.cjs or the reader of IDs under it, with the reader above (readers, lookedUp, rows) that
+// puts the forms to it through a command or a pass, or why no form reaches it.
+const INNER = 'a part of the one reader', IDS = 'it reads IDs, not what a comment decides';
+const ASKS = {
+  'decision-history.cjs supersededIds': INNER, 'decision-history.cjs entriesFromComments': INNER, 'decision-history.cjs entriesOf': INNER, 'decision-history.cjs traced': INNER,
+  'decision-history.cjs decisions': INNER, 'decision-history.cjs unheard': INNER, 'decision-history.cjs read': ['trace'],
+  'decision-trace-audit.cjs recordFacts': IDS, 'decision-trace-audit.cjs auditDecisionTraces': IDS, 'programme-answers.cjs recordsIn': IDS,
+  'programme-answers.cjs replaced': ['answer'], 'programme-answers.cjs decisionGone': ['answer'],
+  'programme-blockers.cjs said': ['wait', 'answer'], 'programme-blockers.cjs unheardSince': ['wait'], 'programme-blockers.cjs on': ['answer'], 'programme-blockers.cjs replacedNote': ['answer'],
+  'programme-child-rows.cjs openLimits': ['limits'], 'programme-handover.cjs recentDecisions': ['handover'],
+  'programme-row-checks.cjs newestRecord': 'any writer\'s word on a check counts there, an owner record or not', 'programme-row-records.cjs constructor': 'it reads rows records, which any writer may post', 'programme-row-records.cjs reason': IDS,
+  'programme-state.cjs latestDecisionComment': ['page'], 'programme-state.cjs rowFacts': 'it reads rows records, which any writer may post', 'programme-state.cjs diffFreeze': ['frozen'],
+  'programme-status.cjs parentTrace': ['status'], 'programme-status.cjs task': ['status'], 'programme.cjs rows': ['rows'], 'programme.cjs traceCommand': ['trace'],
+  'programme-takeover.cjs freeNumber': IDS, 'programme-takeover.cjs lineFor': IDS, 'programme-takeover.cjs settleNumber': IDS, 'toolkit-lookup-records.cjs ownName': ['lookup'],
+};
+const KINDS = /OWNER-DECISION|SCOPE-CONFIRMED/, READS = new Set(['ownerRecords', 'ownerReplacements', 'records', 'traced', 'decisions', 'unheard', 'entriesFromComments', 'recordId']);
+const COMPARES = new Set(['RegExp', 'test', 'match', 'matchAll', 'search', 'includes', 'startsWith', 'endsWith', 'indexOf', 'lastIndexOf', 'split']);
+// What the scripts of both folders do with it: { asks: who calls the one reader, own: where a script looks for an owner kind itself }.
+function readingOf() {
+  const asks = new Set(), own = [];
+  for (const dir of [SCRIPTS, path.join(SCRIPTS, '../../../repo/scripts')]) for (const name of fs.readdirSync(dir, { recursive: true }).filter(each => /\.[cm]?js$/.test(each))) {
+    const file = path.join(dir, name), text = fs.readFileSync(file, 'utf8'), reads = /decision-history|decision-trace-audit/.test(text);
+    if (!reads && !KINDS.test(text)) continue;
+    const walk = (node, up, inside) => {
+      if (Array.isArray(node)) { for (const each of node) walk(each, up, inside); return; }
+      if (!node || typeof node.type !== 'string') return;
+      let fn = inside;
+      const key = up?.type === 'VariableDeclarator' ? up.id.name : ['Property', 'MethodDefinition', 'PropertyDefinition'].includes(up?.type) ? up.key.name : null;
+      if (/Function/.test(node.type)) fn = node.id?.name ?? key ?? inside;
+      const callee = at => at?.type === 'CallExpression' || at?.type === 'NewExpression' ? at.callee.property?.name ?? at.callee.name : null;
+      if (reads && (READS.has(callee(node)) || (node.type === 'Literal' && READS.has(node.value)))) asks.add(`${name} ${fn}`);
+      const said = node.type === 'Literal' ? node.regex?.pattern ?? node.value : node.type === 'TemplateElement' ? node.value.raw : null;
+      if (name !== 'decision-history.cjs' && typeof said === 'string' && KINDS.test(said)
+        && (node.regex || !/[a-z]/.test(said) || COMPARES.has(callee(up)) || up?.type === 'BinaryExpression')) own.push(`${name} ${fn}: ${said}`);
+      for (const part of Object.values(node)) if (part && typeof part === 'object') walk(part, node, fn);
+    };
+    walk(parseScript(file, text).tree, null, 'on load');
+  }
+  return { asks: [...asks].sort(), own };
+}
+test('red-first (421): each script that reads an owner\'s decision asks the one reader, and each that asks is put the forms', () => {
+  const { asks, own } = readingOf();
+  assert.deepEqual(own, [], 'a script that looks for an owner kind itself: ask ownerRecords (decision-history.cjs)');
+  assert.deepEqual(asks, Object.keys(ASKS).sort(), 'name a new one in ASKS with the reader that puts the forms to it');
+  const put = new Set([...Object.keys(every({ one: '' }, true).one), 'lookup', 'rows']);
+  assert.deepEqual(Object.values(ASKS).filter(Array.isArray).flat().filter(name => !put.has(name)), []);
 });

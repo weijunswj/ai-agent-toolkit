@@ -50,6 +50,19 @@ function frozen(fx) {
 }
 const waiting = () => { const fx = world(); fx.look(); fx.patch(doc => { doc.blockers = [`owner #${TASK} after 2026-12-20: the price`]; }); fx.look(); return fx; };
 
+// Whether the task's status takes comment `id` as the owner's word for an accepted known limit on its page.
+const limitPage = (record, id) => `${page(row(1))}\n\n## ACCEPTED KNOWN LIMITS\n\n- **PR 60 G2 L1:** it is slow. Approved: ${record} (https://github.com/acme/app/issues/${TASK}${link(id)}). Doc: docs/a.md#slow\n`;
+function approves(fx, record, id) {
+  fx.github.issues.get(TASK).body = limitPage(record, id);
+  const status = JSON.parse(fx.prints(`status --issue ${TASK} --json`)), { limits } = (status.tasks || [status])[0];
+  return { takes: limits.length === 0, named: limits.some(({ problem }) => problem.includes(link(id))) };
+}
+// The name the lookup of records gives a comment on the task, or null.
+function lookedUp(body, { association = 'OWNER' } = {}) {
+  const scripts = '../../../repo/scripts', names = new (load(`${scripts}/toolkit-lookup-names.cjs`).RecordNames)({ parents: [{ issue: 421, record_prefix: 'INT-TK421-' }] });
+  const [found] = new (load(`${scripts}/toolkit-lookup-records.cjs`).RecordSet)({ comments: [{ id: 7, node: 'n', issue: TASK, body, association, created_at: '2026-12-20T00:00:00Z' }] }, names).all;
+  return found?.tag ?? null;
+}
 // What every reader makes of one comment on the task, which also says that #31 closes whole first.
 function readers(text, extra = {}) {
   const body = `${text}\n\n#${OTHER} closes whole first.`, fx = waiting(), id = say(fx, body, TASK, extra), got = {};
@@ -68,6 +81,7 @@ function readers(text, extra = {}) {
   got.page = { takes: new RegExp(`· Newest: \\[\\d+\\]\\([^)]*${link(id)}\\)`).test(fx.github.issues.get(TASK).body) };
   const listed = trace(fx), heading = listOf(listed, id);
   got.trace = { takes: /live decisions|owner records without a topic/.test(heading) && !listed.split('\n').some(line => line.includes(`${link(id)})`) && line.includes('not known to write here')), named: heading !== null };
+  got.limits = approves(fx, /INT-TK\d+-\d+/.exec(body)?.[0] ?? ID, id);
   got.frozen = read(frozen(fx), id);
   return got;
 }
@@ -101,4 +115,4 @@ function answered(fx, code, reason) {
   if (said.startsWith('taken')) { fx.look(); said = `${fx.open(code) ? 'back, ' : 'stays, '}${said}`; }
   return said;
 }
-module.exports = { ID, OLD, OTHER, TASK, THIRD, TOPIC, WHOLE, answered, by, frozen, handed, link, listOf, load, read, readers, rows, say, trace, waiting, waitsWhole, world };
+module.exports = { ID, OLD, OTHER, TASK, THIRD, TOPIC, WHOLE, answered, by, frozen, handed, limitPage, link, listOf, load, lookedUp, read, readers, rows, say, trace, waiting, waitsWhole, world };
