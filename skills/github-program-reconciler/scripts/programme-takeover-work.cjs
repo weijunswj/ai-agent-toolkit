@@ -21,6 +21,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const state = require('./programme-state.cjs');
+const { LandingMarks } = require('./programme-landing-marks.cjs');
 const attentionCache = require('./programme-attention-cache.cjs');
 const { GATE_COMPUTER_READERS_SINCE, readersReady } = require('./programme-readers.cjs');
 const { MAIN, PullMakers } = require('./programme-jobs.cjs');
@@ -426,8 +427,9 @@ class TakeoverWork {
   // `here` is hereOf's answer; `records` this computer's own gate session records (readGateSessions), which
   // say what was launched from here when a document names no computer. `lanes` is the live-lane setting. `chats` says
   // whether this session's app can open a chat kept here (programme-chat-signs.cjs reach), null where nothing can.
-  constructor({ store, transport, repository, binding, now, here = { id: null }, records = [], chats = null }) {
-    Object.assign(this, { store, transport, repository, binding, now, here, records: records || [], chats });
+  // `marks` are the landing steps under way here (LandingMarks), or null where no settings are kept.
+  constructor({ store, transport, repository, binding, now, here = { id: null }, records = [], chats = null, marks = null }) {
+    Object.assign(this, { store, transport, repository, binding, now, here, records: records || [], chats, marks });
   }
 
   // { gates, slots, unreadable } as the records stand now; `unread` holds the reason for each of the two
@@ -547,7 +549,8 @@ class TakeoverWork {
   // computer's lane cap, or null where it is not known: then every next task is named and no lane is counted free.
   slots(parent, docs, board, lanes, unreadable, { open, account }) {
     const { recordedOn } = require('./own-account.cjs');
-    const free = Number.isInteger(lanes) ? Math.max(0, lanes - state.lanesInUse(parent, docs, board) - unreadable.length) : null;
+    const steps = this.marks ? LandingMarks.landings(this.marks.read(open).steps) : [];
+    const free = Number.isInteger(lanes) ? Math.max(0, lanes - state.lanesInUse(parent, docs, board, steps) - unreadable.length) : null;
     // A task's own pull request: the one its record tracks, or one that claims the task and no pass has
     // recorded yet. Another account's pull request claims none (own-account.cjs).
     const ready = new Set(open.filter(pr => !pr.draft).map(pr => pr.number));

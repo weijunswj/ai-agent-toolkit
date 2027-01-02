@@ -3332,7 +3332,7 @@ const signAt = (view, facts) => [facts.journals?.get(view.issue)?.has(view.gate.
 const idleStatus = () => new IdleStatus({ holdsOn, jobsOf, ownerDecides: child => ownerAsk(child) === 'decision', signAt, landing }), landing = (child, facts) => ownPrSteps().landing(child, facts, jobsOf(child));
 
 // Lanes in use: one per pull request cycle that moves (liveCycles). Every reader of the lane setting counts here.
-function lanesInUse(parent, docs, board) { return liveCycles(parent, docs, board).length; }
+function lanesInUse(parent, docs, board, steps) { return liveCycles(parent, docs, board, steps).length; }
 
 // What wants a lane now, in the order lanes are given (laneClaims), and the row (lanePickRow) or task (freeLanePick) the next free
 // one goes to, or null (INT-TK421-1526, INT-TK1808-9, -10, -34). A start, the pick, `show --queue` and the turn end all ask here: the
