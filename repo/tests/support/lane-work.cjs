@@ -6,7 +6,9 @@
 
 // Far above every issue number a test uses, so no such job is taken for one of its tasks'.
 const FIRST = 900001;
-const atWork = count => Array.from({ length: count }, (_, at) => ({ issue: FIRST + at, named: [], jobs: [{ assignment: null, on: [], may: [] }], pulls: [] }));
+const jobAt = (assignment, more) => ({ assignment, moves: true, plan: false, built: [], seen: [], own: [], reads: [], build: null, ...more });
+const workOf = (issue, more) => ({ issue, tracks: null, heads: [], landed: [], closed: [], jobs: [], pulls: [], ...more });
+const atWork = count => Array.from({ length: count }, (_, at) => workOf(FIRST + at, { jobs: [jobAt(null)] }));
 function laneFacts(lanes) {
   if (!lanes || !('in_use' in lanes)) return lanes;
   const { in_use: count, ...rest } = lanes;
@@ -14,4 +16,4 @@ function laneFacts(lanes) {
 }
 const inUse = lanes => require('../../scripts/toolkit-owed-landing-items.cjs').lanesNow({ cache: { lanes }, landing: {}, live: 9 })?.inUse ?? null;
 
-module.exports = Object.freeze({ atWork, inUse, laneFacts });
+module.exports = Object.freeze({ atWork, inUse, jobAt, laneFacts, workOf });

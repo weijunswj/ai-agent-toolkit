@@ -234,10 +234,11 @@ function landingOf({ landing }) {
 }
 
 // What THE COUNT asks of each unfinished task (programme-lane-cycles.cjs LaneCount): a well-formed entry of it, each a task once.
-const MOVES = [null, 'checks', 'unread'], prsOf = list => Array.isArray(list) && list.length <= PRS_LIMIT && list.every(positive), saidOf = list => Array.isArray(list) && list.length <= PRS_LIMIT && list.every(said => positive(said) || SHA40.test(said));
-const isWork = entry => positive(entry?.issue) && saidOf(entry.named) && (entry.over === undefined || prsOf(entry.over)) && (entry.held === undefined || entry.held === true || prsOf(entry.held)) && [entry.jobs, entry.pulls].every(list => Array.isArray(list) && list.length <= PRS_LIMIT)
-  && entry.jobs.every(job => (job?.assignment === null || typeof job?.assignment === 'string') && saidOf(job.on) && prsOf(job.may))
-  && entry.pulls.every(pull => positive(pull?.pr) && saidOf(pull.heads) && MOVES.includes(pull.moves) && [pull.work, pull.known, pull.landing].every(said => typeof said === 'boolean') && (pull.train === null || (positive(pull.train?.pr) && MOVES.includes(pull.train.moves))));
+const MOVES = [null, 'checks', 'unread'], limited = (list, good) => Array.isArray(list) && list.length <= PRS_LIMIT && list.every(good), prsOf = list => limited(list, positive), saidOf = list => limited(list, said => positive(said) || SHA40.test(said)), yesNo = (...said) => said.every(one => typeof one === 'boolean');
+const timed = at => at === null || Number.isFinite(at), headed = entry => Array.isArray(entry) && entry.length === 2 && SHA40.test(entry[0]) && positive(entry[1]);
+const isWork = entry => positive(entry?.issue) && (entry.tracks === null || positive(entry.tracks)) && limited(entry.heads, headed) && prsOf(entry.landed) && prsOf(entry.closed) && (entry.held === undefined || entry.held === true || prsOf(entry.held))
+  && limited(entry.jobs, job => (job?.assignment === null || typeof job?.assignment === 'string') && yesNo(job.moves, job.plan) && [job.built, job.seen, job.own, job.reads].every(saidOf) && (job.build === null || (timed(job.build?.since) && yesNo(job.build.working))))
+  && limited(entry.pulls, pull => positive(pull?.pr) && timed(pull.opened) && MOVES.includes(pull.moves) && yesNo(pull.known, pull.landing) && (pull.train === null || (positive(pull.train?.pr) && MOVES.includes(pull.train.moves))));
 // `work` with task `issue`'s entry as an accepted write left it (`own`: none once it is finished), or null where its own are not known, or where the facts do not say
 // how many lanes that leaves (LaneCount `sure`, asked of those before the write and after it).
 function withWork(work, issue, own) {
@@ -249,7 +250,7 @@ function withWork(work, issue, own) {
 
 // What the lanes in use are counted from, the next tasks for a free lane, the controller's chores, the held tasks and the builds: { work,
 // picks: [{ issue, pr, group, landing, more, owed }] (`more`, a lane for another slice, and `owed` only where true, `group` only for one that goes before new work, `landing` { prs, apart } for a landing, programme-queue-numbers.cjs; a task once, or once for each landing of its own), chores: { items: [{ issue, kind }], count }, held: [issue] or null, builds: [{ issue, pr, since, fix, others }] or null (`others`, the pull requests other builders made, left out for none),
-// blocked: [{ issue, pr, on: [issue] }] or null, working: [{ issue, session, queue, frees }] or null, work: [{ issue, named, over, jobs, pulls, held }] or null (programme-lane-limit.cjs kept), prs: the open pull requests a task
+// blocked: [{ issue, pr, on: [issue] }] or null, working: [{ issue, session, queue, frees }] or null, work: [{ issue, tracks, heads, landed, closed, jobs, pulls, held }] or null (programme-lane-limit.cjs kept), prs: the open pull requests a task
 // knows, or null, patched: [{ issue, at }] (the tasks whose lanes an accepted write set since the documents were read) }, when well formed, else null. A cache an older Toolkit wrote has no `held`, `builds`, `blocked`, `work`, `prs` or
 // `working`, or no `queue` or `frees` on a working chat; that and null read as null (unknown, never none).
 function lanesOf(value) {

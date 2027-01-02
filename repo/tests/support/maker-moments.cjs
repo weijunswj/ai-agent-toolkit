@@ -185,18 +185,19 @@ function moments(world, turn, readers) {
 
 // What is wrong in `worlds` ([[its turn, world]]), asked of the start with the queue, of THE COUNT, which must be as many as are drawn, and of the turn end: { found: [text], writes, text, silent }. Where the file must not say a number only
 // "not known" is right, and nowhere else.
-function wrongIn(worlds) {
+// `momentsOf` and `named` are for worlds of another make (page-worlds.cjs).
+function wrongIn(worlds, { momentsOf = moments, named = nameOf } = {}) {
   const readers = new Readers(), found = new Map(), count = new Map(), bad = new Map(), writes = new Set();
   let silent = 0;
   try {
-    for (const [at, world] of worlds) for (const { kind, moment, right, known, start, count: counted, end } of moments(world, at, readers)) {
+    for (const [at, world] of worlds) for (const { kind, moment, right, known, start, count: counted, end } of momentsOf(world, at, readers)) {
       count.set(kind, (count.get(kind) ?? 0) + 1);
       if (['write', 'page', 'two'].includes(kind)) writes.add(moment.replace(/\d+/g, 'n'));
       if (!known) silent += 1;
       for (const [who, said, is] of [['the start and the queue', start, right], ['the count beside those drawn', counted, right], ['the turn end', end, known ? right : 'not known']]) if (said !== is) {
         const what = `${kind}: ${who}`;
         for (const key of [kind, 'any', ...(typeof said === 'number' && said !== right ? ['number'] : [])]) bad.set(key, (bad.get(key) ?? new Set()).add(at));
-        found.set(what, [...(found.get(what) ?? []), `${moment}: ${right} in use${known ? '' : ', which the file cannot know'}, and it says ${said} | ${nameOf(world)}`]);
+        found.set(what, [...(found.get(what) ?? []), `${moment}: ${right} in use${known ? '' : ', which the file cannot know'}, and it says ${said} | ${named(world)}`]);
       }
     }
   } finally { readers.end(); }

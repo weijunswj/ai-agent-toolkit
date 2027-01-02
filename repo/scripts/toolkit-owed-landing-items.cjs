@@ -110,8 +110,8 @@ function lanesNow({ cache, landing, cover, live, governed = [], here: { marks = 
   const under = LandingMarks.landings(marks.steps), before = lanesOf(under);
   const known = ({ assignment, task, prs = [] }) => {
     const own = lanes.work.find(({ issue }) => issue === task), bare = /^g2/i.test(assignment ?? '') && !prs.length, held = lanesOf(under);
-    if (lanes.work.some(({ jobs }) => jobs.some(job => assignment && job.assignment === assignment)) || (bare && own?.jobs.length)) return true;
-    under.push({ prs: bare ? own?.pulls.filter(({ work }) => work).map(({ pr }) => pr) ?? [] : prs });
+    if (lanes.work.some(({ jobs }) => jobs.some(job => assignment && job.assignment === assignment)) || (bare && own?.jobs.some(({ moves }) => moves))) return true;
+    under.push({ prs: bare ? own?.pulls.map(({ pr }) => pr).filter(number => count.works(task, number)) ?? [] : prs });
     return lanesOf(under) === held;
   };
   const unseen = (recorded ?? []).filter(({ issue, assignment, closed, at }) => !closed && Date.parse(at) > seen(issue) && !known({ assignment, task: issue, prs: assignmentPrs(assignment) }));

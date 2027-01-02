@@ -46,19 +46,36 @@ function settled({ says, told }) {
   return ['running', 'done', 'closed'].find(what => said.includes(what));
 }
 
-// How many pieces move: the fewest that the record allows. A job moves by its own gate, and one between two chats by its own task's page. A pull request that moves is a piece where a task tracks it or a job is named for it or can have made it. A builder that the record puts on #140
-// has that one while it is open, and has not made another.
-function right(world) {
-  const { says, job, other, beside, tracks } = world, is = settled(world), open = { [SHARED]: isOpen(is), [BESIDE]: beside !== null };
+// Whether the first task's pull request is being landed: its review was accepted, and its own page shows it pushed to since.
+const beingLanded = ({ says, told, job }) => job?.kind === 'accepted' && told === 0 && isOpen(says[0]);
+// How many pieces move, with the landing of `step` under way or none: the fewest that the record allows. A job moves by its own gate, and one between two chats by its own task's page. A pull request that moves is a piece where a task tracks it or a job is named for it or can have made it. A builder that the record puts on #140
+// has that one while it is open, and has not made another. One that is being landed moves.
+function right(world, step = null) {
+  const { says, job, other, beside, tracks } = world, is = settled(world), lands = beingLanded(world), open = { [SHARED]: isOpen(is), [BESIDE]: beside !== null };
   const jobs = [...(job ? [{ ...job, page: 0, at: -2, moves: ['work', 'reads', 'fix', 'checked'].includes(job.kind) || (job.kind === 'returned' && !['closed', 'landed'].includes(says[0])) }] : []), ...(OTHERS[other] ? [{ ...OTHERS[other], by: 'nobody', page: 1, moves: OTHERS[other].kind === 'work' }] : [])];
   const has = (page, number) => (number === SHARED ? says[page] !== 'nothing' : beside === page), named = number => number === SHARED && jobs.some(({ by }) => by !== 'nobody');
   const made = (one, number) => has(one.page, number) && OPENED[number] > one.at && !named(number) && (['work', 'stopped'].includes(one.kind) || (one.kind === 'fix' && !open[SHARED]));
   const reads = (one, number) => tracks[one.page] === number && (one.kind === 'reads' || (one.kind === 'checked' && !open[SHARED]));
   const on = (one, number) => (one.by !== 'nobody' && open[SHARED] ? number === SHARED : made(one, number) || reads(one, number));
-  const pieces = [SHARED, BESIDE].filter(number => (number === SHARED ? is === 'running' : open[number]) && (named(number) || tracks.includes(number) || jobs.some(one => made(one, number))));
+  const pieces = [SHARED, BESIDE].filter(number => (number === step || (number === SHARED ? is === 'running' || (lands && open[number]) : open[number])) && (number === step || named(number) || tracks.includes(number) || jobs.some(one => made(one, number))));
   // Every way to say whose each of them is: a job that moves and that it can be of, or nobody's that moves. A job holds one.
   const ways = pieces.reduce((all, number) => all.flatMap(way => [null, ...jobs.filter(one => one.moves && on(one, number))].map(one => [...way, one])), [[]]);
   return jobs.filter(({ moves }) => moves).length + Math.min(...ways.map(way => way.filter((one, at) => one === null || way.indexOf(one) !== at).length));
 }
 
-module.exports = { SAYS, disagreeing, documents, nameOf, right };
+// What the lanes in use are said to be (maker-moments.cjs Readers) after a whole read of `world`, with a landing step under way on one of its open pull requests, and after a note on either task, which changes nothing of it. The turn end's file says no number after a write while #140 is being landed and the other task's page lists it too.
+function momentsOf(world, turn, readers) {
+  const { parent, docs } = documents(world, turn), steps = [...(isOpen(settled(world)) ? [SHARED] : []), ...(world.beside === null ? [] : [BESIDE])], out = [];
+  const say = (kind, moment, after, right, known = true) => out.push({ kind, moment, right, known, start: readers.start({ parent, docs: after }), count: readers.counted({ parent, docs: after }), end: readers.turnEnd() });
+  readers.steps([]); readers.whole({ parent, docs });
+  say('whole', 'after a whole read', docs, right(world));
+  if (steps.length) { const step = steps[turn % steps.length]; readers.steps([step]); say('steps', `with the landing of ${step} under way`, docs, right(world, step)); readers.steps([]); }
+  for (const issue of [A, B]) {
+    const doc = { ...docs.get(issue), next_action: 'Controller: another step' };
+    readers.wrote({ parent }, [issue, doc]);
+    say('write', `a next step is noted on #${issue}`, new Map(docs).set(issue, doc), right(world), !(beingLanded(world) && isOpen(world.says[1])));
+  }
+  return out;
+}
+
+module.exports = { SAYS, disagreeing, documents, momentsOf, nameOf, named: nameOf, right };

@@ -141,8 +141,9 @@ class TaskJobs {
   get names() { return [MAIN, ...this.#jobs.map(job => job.name)]; }
   has(name) { return this.names.includes(name); }
   get trackedOpen() { return this.open.has(this.#doc?.pr?.number) ? this.#doc.pr.number : null; }
-  // Whether pull request `number` is one of the open ones and was opened since `since`, by what GitHub says; true where that was not read.
-  openSince(number, since) { return this.open.has(number) && !(time(listOf(this.#doc?.private?.open_prs).find(entry => entry?.pr === number)?.opened) < since); }
+  // When open pull request `number` was opened, by what GitHub says, NaN where that was not read; and whether it is open and that was not before `since`.
+  openedAt(number) { return time(listOf(this.#doc?.private?.open_prs).find(entry => entry?.pr === number)?.opened); }
+  openSince(number, since) { return this.open.has(number) && !(this.openedAt(number) < since); }
 
   #gateOf(name) { return name === MAIN ? this.#doc?.gate : this.#jobs.find(job => job.name === name)?.gate; }
 
@@ -184,7 +185,7 @@ class TaskJobs {
   // reviewers returned on (never a planner's), `unsure` those of a return whose role no record says, and `unread` its returns at a head that no pass has read for this task, [{ role, head }]. `build` is its newest
   // build, or null: { named, pr, head, seeking }, with `named` the pull request its record names for it or null, `pr` the same while it is open, `head` the newest head it
   // returned at while no pass has said whose that is, else null, `seeking` true while its pull request is not known, `loose` too where
-  // its work was not accepted either, so an open one may be its, given out at `since`, and `live` while its job's gate is no plan and has not ended; `line` is that builder and those whose work it goes on with, newest first. A builder goes on with the pull request the ones
+  // its work was not accepted either (`over`), so an open one may be its, given out at `since`, `working` while it is at work, and `live` while its job's gate is no plan and has not ended; `line` is that builder and those whose work it goes on with, newest first. A builder goes on with the pull request the ones
   // before it in its job returned on until a review of that is accepted or a plan comes between: a failed, replaced or interrupted review,
   // and a builder that was replaced or interrupted, end no pull request. The failure it prevents: a fix round started with no
   // --for-pr counted as a second lane beside its own pull request, and was refused at a full cap.
@@ -204,11 +205,11 @@ class TaskJobs {
     const named = fix?.assignment === id ? fix.pr : own.findLast(entry => entry.pr !== null)?.pr ?? null;
     const pr = this.open.has(named) ? named : null;
     const head = own.length && own.at(-1).pr === null ? own.at(-1).head : null;
-    const seeking = pr === null && (named === null || head !== null || (current && AT_WORK.includes(gate.state)));
+    const working = current && AT_WORK.includes(gate.state), seeking = pr === null && (named === null || head !== null || working);
     const over = (gate?.state === 'RETIRED' && gate.role !== 'G0') || (!current && (ended < 0 || ends.slice(ended).some(entry => entry.role !== 'G0' && entry.ended === 'ACCEPTED')));
     const since = time(listOf(this.#doc?.private?.gate_sessions).find(entry => entry.assignment === line.at(-1))?.at);
     return { built: new Set([fix?.pr, ...on('G1')].filter(isNumber)), reviewed: new Set(on('G2')), unsure: new Set(on(null)), unread: returns.filter(entry => entry.role !== 'G0' && entry.pr === null && isSha(entry.head)),
-      build: id === null ? null : { line, named, pr, head, seeking, loose: seeking && !over, live: gate?.role !== 'G0' && !ENDED.includes(gate?.state), since } };
+      build: id === null ? null : { line, named, pr, head, seeking, working, over, loose: seeking && !over, live: gate?.role !== 'G0' && !ENDED.includes(gate?.state), since } };
   }
 
   // Whether the build at work in job `name` fixes pull request `number`: a fix round on it, or one a review there did not pass.
