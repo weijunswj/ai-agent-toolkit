@@ -595,8 +595,8 @@ function wordsOf(text) {
 // here, or that an option stands in the comment, which is none to cmd or to a zsh somebody types in.
 const rawWords = text => text.match(/(?:"(?:[^"\\]|\\[^])*"|'[^']*'|\\(?:[^]|$)|["'][^]*$|[^\s"'\\])+/g) || []; const UNCLOSED = /^(?=((?:"(?:[^"\\]|\\[^])*"|'[^']*'|\\[^]|[^"'\\])*))\1(["'])[^]*$/; const QUOTED = /\\[^]|"((?:[^"\\]|\\[^])*)"|'([^']*)'/g; // a sign behind a backslash opens none
 const eachQuoted = (text, as) => text.replace(QUOTED, (whole, double, single) => (whole[0] === '\\' ? whole : as(double ?? single, whole)));
-const quotedWords = text => rawWords(text).map(word => eachQuoted(word, inner => inner));
 const beforeNote = words => { const note = words.findIndex((word, at) => at > 0 && word.startsWith('#')); return note < 0 ? words : words.slice(0, note); };
+const quotedWords = text => beforeNote(rawWords(text)).map(word => eachQuoted(word, inner => inner)); // a comment ends them while its sign still shows that it stands in no quotes
 function mergeArguments(text, start) {
   const end = /(?:"(?:[^"\\]|\\[^])*"|'[^']*'|\\[^]|[<>][&|]|&>|["'][^\n;&|]*|[^\n;&|"'\\])*/y; end.lastIndex = start; const raw = rawWords(end.exec(text)[0]).map(word => word.replace(UNCLOSED, (_, before, mark) => (/^--?[A-Za-z][\w-]*$/.test(before) ? before : before + mark)));
   const said = beforeNote(raw); const words = said.filter(isPlain);
@@ -647,7 +647,7 @@ const launches = new HostLaunches({ commandsOf: (text, shell, unread, how) => sh
 // merge 7'), or a plain merge of another pull request beside it in a comment or argument
 // (bash -c 'g"h" pr merge 619' # gh pr merge 618 ...) cannot pass on the approval the plain one finds.
 // A segment the shared reader cannot read is refused when it mentions merge.
-const SPELLED_MERGE = 'this command writes `gh pr merge` with quotes, escapes or options between its words, so Toolkit cannot read which pull request it merges and it is refused. Write it plainly: `gh pr merge <number> --match-head-commit <sha>`.';
+const SPELLED_MERGE = 'this command writes `gh pr merge` with quotes, escapes or options between its words, so Toolkit cannot read which pull request it merges and it is refused. Write it plainly: `gh pr merge <number> --match-head-commit <sha>`, with the text of a comment in a file (`--body-file`).';
 const wrappedMerge = (wrapper) => `this command runs \`gh pr merge\` through \`${wrapper}\`, so Toolkit's merge check cannot read which pull request it merges and it is refused. Run it as its own plain command: \`gh pr merge <number> --match-head-commit <sha>\`.`;
 function unjudgedMerge(text, shell) {
   // The merge reader keeps a closing quote on a word (bash -c "gh pr merge 7 ... <sha>" reads `<sha>"`);
@@ -669,7 +669,7 @@ function unjudgedMerge(text, shell) {
     const quoted = quotedWords(part); const split = prMergeAt(quoted) ? quoted : wordsOf(part);
     for (const words of [...(one === null ? [] : [split]), ...commands.map(command => command.words)]) {
       const found = prMergeAt(words);
-      if (!found || isJudged(mergeWords(words.slice(found.gh + 1, found.at).filter(word => commandWord(word) !== 'pr'), beforeNote(words.slice(found.at + 1)).filter(isPlain)))) continue;
+      if (!found || isJudged(mergeWords(words.slice(found.gh + 1, found.at).filter(word => commandWord(word) !== 'pr'), words.slice(found.at + 1).filter(isPlain)))) continue;
       // A merge at the front of the segment, as split or as the shell reads it ("g"h pr merge), is
       // spelled; any other runs behind the program the shell reads first.
       const outer = shellCommands(part, { powershell: shell === 'powershell', braces })[0]?.words || split;
