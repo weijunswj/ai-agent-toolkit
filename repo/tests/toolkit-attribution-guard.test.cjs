@@ -40,11 +40,16 @@ test('every attribution form in git commit and gh pr create/edit is refused', (t
     `git commit -F - <<'EOF'\nFix the thing\n\n${trailer}\nEOF`,
     'gh pr create --title "x" --body "See https://claude.ai/code/session_01XYZ for the run"',
     'gh pr edit 12 --body-file body.md',
+    'gh pr create --title x -dF body.md',
+    'gh pr create --title x -dFbody.md',
+    'gh pr create --title x -dfF=body.md',
+    'gh pr create -t -F body.md',
     'gh pr create --title x --body-file=body.md',
     'cd repo && git -c core.editor=true commit -m "x\n\nGenerated with Claude Code"',
     'git commit -Fsub/msg.txt',
     `gh pr merge 12 --squash --body "${trailer}"`,
     'gh pr merge 12 --body-file body.md',
+    'gh pr merge 12 -msdF body.md',
     `git -C sub commit -F msg.txt`,
     'git -c core.editor=true -C sub commit -F msg.txt',
     'git -C sub commit -m x && gh pr create --title x --body-file body.md'
@@ -717,6 +722,7 @@ const TAKEN = {
 test('the branch and the base of a new pull request are read as GitHub\'s program reads them', () => {
   const dir = os.tmpdir(); const read = form => outgoingChanges(`gh pr create ${form}`, dir).map(({ base, sources }) => `${sources.join()} ${base}`.trimEnd());
   assert.deepEqual(Object.fromEntries(Object.keys(TAKEN).map(form => [form, read(form)])), Object.fromEntries(Object.entries(TAKEN).map(([form, want]) => [form, [want]])));
+  for (const form of ['-H topic -t a --dry-run=true', '-H topic -t a; gh pr create -H other --dry-run', '-H topic -t --dry-run; (ls', '-H topic -t "$y" --dry-run=false']) assert.deepEqual([form, read(form)[0]], [form, 'topic']);
   for (const form of ['--dry-run', '-H topic --dry-run', '-dH topic --title x --dry-run']) assert.deepEqual(read(form), [], form);
 });
 

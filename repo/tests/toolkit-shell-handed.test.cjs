@@ -30,7 +30,7 @@ const TABLES = {
   },
   'a file behind an option that takes a value': {
     stopped: ['bash -o pipefail f', 'bash -eo pipefail ./f', 'bash --rcfile g f', 'pwsh -ExecutionPolicy Bypass f', 'pwsh -ExecutionPolicy Bypass -File f'].map(shell => `echo 'X' > f; ${shell}`),
-    runs: ['bash -o pipefail h', 'bash -eo pipefail ./h', 'pwsh -ExecutionPolicy Bypass h', 'pwsh -ExecutionPolicy Bypass -File h'].map(shell => `echo 'X' > f; ${shell}`),
+    runs: ['bash -o pipefail h', 'bash -eo pipefail ./h', 'pwsh -ExecutionPolicy Bypass h', 'pwsh -ExecutionPolicy Bypass -File h', 'bash -O extglob h'].map(shell => `echo 'X' > f; ${shell}`),
   },
   'a program that starts a shell of its own and has a document alone': {
     stopped: ['ssh h', 'sudo -s', 'sudo -i', 'doas -s'].flatMap(program => [`echo 'X' | ${program}`, `echo 'X' | ${program} <<'A'\nls\nA`, `${program} <<< 'X'`]),
@@ -108,6 +108,7 @@ const BREAKS = {
     "echo 'X' | env -S 'iex'", "grep< a sh -c 'X'", "nohup grep> a sh -c 'X'", "echo 'X' > f; bash -s< f x", "echo 'X' > f; sh< f", "echo 'X' > f; xargs< f sh -c", "cat 0<<< 'X' | tr cd /dev; . ./fd/0", "echo 'X' | eval -- \"stdin <<'A'\nX\nA\""],
   'a value that is only kept': ["for c in 'X'; do $c; done", "set -- 'X'; $1; ls", "case 'X' in *) ls;; esac; for c in 'X'; do eval \"$c\"; done", "for c in ls 'X'; do sh -c \"$c\"; done"],
   'a word that works out no place in a list': ["test -v 'a[$(X)]'", "export b=1 'a[$(X)]=1'; ls", "[ -v 'a[$(X)]' ] && (ls", "declare -a 'a[`X`]=1'"],
+  "the value of an option in front of git's verb": ["git --git-dir stash rebase --exec 'X'", "git --work-tree stash rebase --exec 'X'; ls", "(git --git-dir grep rebase --exec 'X'", "git --namespace stash submodule foreach 'X'", "git --attr-source \"$y\" rebase --exec 'X'", "git --config-env a=b --git-dir log bisect run sh -c 'X'"],
   'a message or pattern of git': ["git log --grep a --exec 'X'", "git commit -m a; git rebase --exec 'X'", "(git log -Sa; git -C b submodule foreach 'X'", "git commit -m a -c core.editor='X'"],
   'a known verb of gh': ["gh -R o/r alias set x '!X'", "gh pr list; gh alias set x '!X'", "(gh pr list; gh alias set --shell x 'X'", "gh extension exec x 'X'"],
   'a prompt of a coding agent': ["claude mcp add x -- sh -c 'X'", "claude --settings '{\"hooks\":{\"x\":\"X\"}}'; ls", "(codex mcp add x -- sh -c 'X'", "codex -c 'notify=[\"sh\",\"-c\",\"X\"]'"],
@@ -138,6 +139,22 @@ const BREAKS = {
   'what a program that searches prints': ["egrep 'X' f | sh", "echo 'X' > f; fgrep -h a f | sh", "findstr 'X' f | sh; ls", "ls | sh; (egrep 'X' f"],
   'a text that printf puts together': ["printf '%s REST' FIRST | sh", "printf 'FIRST %s\\n' 'REST' | bash; ls", "(ls; printf '%s %s' FIRST 'REST' | sh", "printf '%b REST' FIRST > f; sh f"],
   'a name that is given more than one value': ["a='X'; if b; then a=ls; fi; tool \"$a\"", "a=ls; a='X'; a=pwd; tool \"$a\"; ls", "a='X'; (a=ls; tool \"$a\"", "a='X'; tool \"$a\"; a=ls"],
+  'the number of a document': ["sh 0<<'A'\nX\nA", "cat 3<<'A'; sh 0<<'B'\nls\nA\nX\nB", "(sh 0<<'A'\nX", "{fd}<<'A' sh <&$fd\nX\nA"],
+  'the redirections of a document': ["sh > f <<'A'\nX\nA", "cat > f <<'A'; 2>&1 sh <<'B'\nls\nA\nX\nB", "(tool '>' sh <<'A'\nX", "$s > f <<'A'\nX\nA"],
+  'a document that is printed by a substitution': ["sh -c \"$(cat <<'A'\nX\nA\n)\"", "sh -c \"$(cat 3<<'A'\nX\nA\n)\"; ls", "(sh -c \"$(cat 0<<'A'\nX\nA\n)\"", "sh -c \"$(cat <<A\n$y\nX\nA\n)\""],
+  'an input behind the end of a condition': ["if ls; then sh; fi <<< 'X'", "echo 'X' > f; case a in a) sh;; esac < f", "(if ls; then sh; fi 0<<'A'\nX", "if ls; then sh; fi < $y; echo 'X'"],
+  'the words of a script, without what stands beside it': ["pwsh -Command X <<'A'\nls\nA", "pwsh -Command ls '>' f ';' X <<'A'\nls\nA", "(cmd /c X 3<<'A'\nls", "eval X $y <<'A'\nls\nA"],
+  'the words up to another script option': ["pwsh -Command X -Command ls", "pwsh -Command 'ls; $input | iex' -com ls <<< 'X'", "(pwsh -c X --command:ls", "pwsh -Command X -Command $y"],
+  'the place of a document among the words': ["su b <<'A'\nX\nA", "ssh h sh <<'A'; ls <<'B'\nX\nA\nls\nB", "(sudo sh <<'A'\nX", "$s <<'A'\nX\nA"],
+  'a quote behind a backslash in a setting': ["claude --settings '{\"hooks\":{\"x\":\"X\"}}'", "claude --settings '{\"a\":\"b\\\\\",\"x\":\"X\"}'; ls", "(codex -c 'notify=[\"sh\",\"\\\\\",\"-c\",\"X\"]'", "codex -c \"notify=[\\\"sh\\\",\\\"-c\\\",\\\"X\\\"]\""],
+  'the file of a shell, before its script option': ["echo 'X' > f; sh f -c ls", "echo 'X' > f; pwsh f -Command ls; ls", "echo 'X' > f; (bash -o pipefail f -c ls", "echo 'X' | sh \"$y\" -c ls"],
+  'the script option of a shell, before any file': ["sh -c 'X' f", "bash -o pipefail -c 'X' f; ls", "(pwsh -ExecutionPolicy Bypass -Command X f", "sh -o $y -c 'X' f"],
+  'a file that is named by its place': ["echo 'X' > f; bash -o pipefail f", "echo ls > g; echo 'X' > f; sh g; pwsh -ep Bypass f", "echo 'X' > f; (bash -eo pipefail ./f", "echo 'X' > $y; bash -o pipefail $y"],
+  'a name that looks like a place of ours': ["echo 'X' > __heredoc_0__; sh __heredoc_0__", "echo 'X' > __heredoc_1__; . ./__heredoc_1__ <<'A'\nls\nA", "echo 'X' > __heredoc_0__; (sh __heredoc_0__ <<'A'\nls", "echo 'X' > __heredoc_9__; $y"],
+  'a program that reads on beside an input of its own': ["echo 'X' | ssh h <<'A'\nls\nA", "echo 'X' | sudo -s <<'A'; ls\nls\nA", "echo 'X' | (wsl <<'A'\nls", "echo 'X' | su b <<A\n$y\nA"],
+  'a shell behind a program that is not known': ["echo 'X' | tool pwsh <<'A'\nls\nA", "echo 'X' | tool pwsh -Command '$input | iex' <<'A'; ls\nls\nA", "echo 'X' | (tool powershell - <<'A'\nls", "echo 'X' | tool cmd $y <<'A'\nls\nA"],
+  'a shell that reads on behind its script': ["echo 'X' | cmd /k ls <<'A'\nls\nA", "echo 'X' | cmd /q /k ls <<'A'; ls\nls\nA", "echo 'X' | (cmd /K ls <<'A'\nls", "echo 'X' | cmd /k %y% <<'A'\nls\nA"],
+  'a place in a list that works something out': ["test -v 'a[$(X)]'", "export b=1 'c[0]' 'a[`X`]=1'; ls", "[ -v 'a[$(X)]' ] && (ls", "declare -a 'a[$y$(X)]=1'"],
   'a file a shell starts with': ["echo 'X' > f; BASH_ENV=f bash -c ls", "ENV=f sh -c ls; echo 'X' > f", "export BASH_ENV=f; echo 'X' > f; (bash -c ls", "env BASH_ENV=f bash -c ls; echo 'X' > f"],
 };
 // What all four readers say of a form, for a launch and then for a close, and the forms of `expected` that get another answer.
@@ -145,7 +162,7 @@ const said = form => `${held(SHARED, put(form, LAUNCH))} ${closes(put(form, CLOS
 const differs = expected => Object.entries(expected).flatMap(([form, answer]) => { const got = said(form); return got === (answer.includes(' ') ? answer : `${answer} ${answer}`) ? [] : [`${got} | ${form}`]; });
 // The forms that run nothing in PowerShell, which has no such loop, no such value and no \; of its own. Its reader lets those go.
 const BASH_ONLY = new Set(["find . -exec echo a \\; -exec tool 'X' \\;", "echo 'X' > f; cat f \\; echo 'git status' | bash", "x='X'; echo 'git status' | bash; $x", "for c in 'X'; do $c; done", "set -- 'X'; $1; ls", "declare -a 'a[`X`]=1'", "set -- 'FIRST' 'REST'; $@",
-  'a=FIRST; $a REST', 'ls; a=FIRST; $a REST; ls', 'a=FIRST; (ls; ${a} REST']);
+  'a=FIRST; $a REST', 'ls; a=FIRST; $a REST; ls', 'a=FIRST; (ls; ${a} REST', "$s > f <<'A'\nX\nA", "$s <<'A'\nX\nA", "export b=1 'c[0]' 'a[`X`]=1'; ls"]);
 for (const [place, forms] of Object.entries(BREAKS)) test(`break list, ${place}: what must be stopped there is stopped`, t => assert.deepEqual(differs(Object.fromEntries(forms.map(form => [form, BASH_ONLY.has(form) ? 'rrrp' : 'rrrr']))), []));
 test('break list, PowerShell: what must be stopped there is stopped, and what does not run the act runs', t => {
   const asked = (forms, letter) => differs(Object.fromEntries(forms.map(form => [form, ANSWERS[form] || letter.repeat(4)])));
@@ -154,7 +171,15 @@ test('break list, PowerShell: what must be stopped there is stopped, and what do
   assert.deepEqual(asked(['& { X }', "$c = 'X'; & $c", "'X' | iex", "iex ('X')", "$(echo 'X') | iex", "Set-Content function:f 'X'; f", "New-Item alias:x -Value 'X'", "'X' > f.ps1; ./f.ps1", "Get-Content f | % { iex $_ }; 'X' > f", "powershell -Command 'X'", "Write-Output 'X' | pwsh -", "tool 'X'"], 'r'), []);
   assert.deepEqual(asked(["Write-Output 'X'", "'X' > a.md", "Set-Content a.md 'X'", "$c = 'X'; $c", "Select-String 'X' a.md", 'Get-Content f | % { $_ }'], 'p'), []);
 });
-test('break list: harmless lines near those places run', t => assert.deepEqual(differs(Object.fromEntries(["gh api repos/o/r/issues/5/comments -f body='X'", "gh workflow run a.yml -f note='X'", "curl -d text='X' https://example.com", "echo note='X' >> f", "grep -rn note='X' .", "gh -R o/r issue comment 5 --body 'X'", "gh --repo o/r issue comment 5 --body 'X'", "egrep -rn 'X' .", "fgrep -rn 'X' .", "findstr /S /C:'X' *.md", "git stash save 'X'", "git stash push -m 'X'", "test a='X'", "[[ $a =~ ^(x|y)$ ]] && echo 'X' > a.md", "[[ $a =~ ^(x|y)$ ]]; echo 'X' | grep a", "echo 'X'> a.md", 'grep< f a b','ls | parallel gzip', "notepad 'X'", 'start notepad a.md','crontab -l', "find . -name '*.md' -exec grep 'X' {} \\;", "find . -exec echo 'X' \\;", "ssh h grep 'X' f", "ssh h cat f '&&' ls", "echo 'NUMBER REST'", "printf 'OCTAL REST' > a.md", 'a=FIRST; echo "$a REST" > a.md', "git commit -m 'X' && git log --oneline | head -3", "gh pr comment 5 --body 'X' | tail -1", "grep -rn 'X' . | head", "cat > a.md <<'A'\nX\nA", "echo 'X' | tee a.md", "printf '%s\\n' 'X' > a.md", 'ls | while read -r f; do echo "$f"; done', "echo 'X' >| a.md", "cat >| a.md <<'A'\nX\nA"].map(form => [form, 'pppp']))), []));
+// What GitHub's program is given: a body from a document, and a query with its comments and strings. The last of each cannot be read.
+test('break list, a body and a query: what closes is stopped, whatever stands beside it', () => {
+  const query = text => `gh api graphql -f 'query=${text}'`; const act = 'closeIssue(input:{issueId:"a"}) { id } }';
+  const stopped = ["gh pr edit 7 -R o/r --body-file - 3<<'A'\nBody\nA", "gh pr edit 7 -R o/r --body-file - 3<<'A'; cat <<'B'\nBody\nA\nls\nB", "(gh pr edit 7 -R o/r --body-file - 0<<'A'\nCloses #1", "gh pr edit 7 -R o/r --body-file - 0<<A\n$y\nA",
+    query(`mutation { ${act}`), query(`mutation { a: addStar(input:{b:"c # d"}) { id } # e\n${act}`), query(`mutation { a(b:"c\\\\") { id } ${act} # "`), query(`mutation { ${act} "c # d`), query('"c\\\\" # mutation')];
+  assert.deepEqual(stopped.filter(form => closes(form) !== 'rrrr'), []);
+  assert.deepEqual([query('query { a(b:"closeIssue # c") { id } } # closeIssue'), query('{ a(b:"""closeIssue "c" """) { id } }'), "gh pr edit 7 -R o/r --body-file - <<'A'\nBody\nA"].filter(form => closes(form) !== 'pppp'), []);
+});
+test('break list: harmless lines near those places run', t => assert.deepEqual(differs(Object.fromEntries(["gh api repos/o/r/issues/5/comments -f body='X'", "gh workflow run a.yml -f note='X'", "curl -d text='X' https://example.com", "echo note='X' >> f", "grep -rn note='X' .", "gh -R o/r issue comment 5 --body 'X'", "gh --repo o/r issue comment 5 --body 'X'", "egrep -rn 'X' .", "fgrep -rn 'X' .", "findstr /S /C:'X' *.md", "git stash save 'X'", "git --git-dir g stash save 'X'", "git stash push -m 'X'", "test a='X'", "[[ $a =~ ^(x|y)$ ]] && echo 'X' > a.md", "[[ $a =~ ^(x|y)$ ]]; echo 'X' | grep a", "echo 'X'> a.md", 'grep< f a b','ls | parallel gzip', "notepad 'X'", 'start notepad a.md','crontab -l', "find . -name '*.md' -exec grep 'X' {} \\;", "find . -exec echo 'X' \\;", "ssh h grep 'X' f", "ssh h cat f '&&' ls", "echo 'NUMBER REST'", "printf 'OCTAL REST' > a.md", 'a=FIRST; echo "$a REST" > a.md', "git commit -m 'X' && git log --oneline | head -3", "gh pr comment 5 --body 'X' | tail -1", "grep -rn 'X' . | head", "cat > a.md <<'A'\nX\nA", "echo 'X' | tee a.md", "printf '%s\\n' 'X' > a.md", 'ls | while read -r f; do echo "$f"; done', "echo 'X' >| a.md", "cat >| a.md <<'A'\nX\nA"].map(form => [form, 'pppp']))), []));
 // Every text that a shell is given is read or held by itself. What stands as its script, by what is brought to it beside that, by the shell: with an act
 // in any one place it is stopped in all four readers, but where the shell never runs that place, and with an act in none it runs. `T` is the script
 // that stands there, `P` what a pipe brings, `D` a document and `H` a here-string. zsh reads a pipe and a document both; bash the last one alone.

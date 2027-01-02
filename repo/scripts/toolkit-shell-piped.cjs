@@ -138,7 +138,7 @@ const decoded = text => text.replace(/\\(?:x([\da-fA-F]{1,2})|u([\da-fA-F]{1,4})
 // The programs whose words are only text to them, each group with its reason. Every other program may hand its words to a shell. One that does so
 // in some places of its own says which words stand there (`hands`), and those are read as an unknown program's are.
 const GIT_TEXT = /^(?:-[A-Za-z]*m|-[SGF]|--(?:message|grep|author|trailer|format|pretty|date|file))$/; const GIT_GLUED = /^(?:-[A-Za-z]*m.|-[SG].|--(?:message|grep|author|trailer|format|pretty|date|file)=)/;
-const gitHands = given => { const verb = given.findIndex((word, at) => !word.startsWith('-') && !/^-[cC]$/.test(given[at - 1] || '')); return given.filter((word, at) => (given[verb] === 'grep' && at > verb ? /^-O.|^--open/.test(word) : given[verb] === 'stash' && at > verb ? false : !GIT_GLUED.test(word) && !GIT_TEXT.test(given[at - 1] || ''))); };
+const gitHands = given => { const verb = given.findIndex((word, at) => !word.startsWith('-') && !/^(?:-[cC]|--(?:git-dir|work-tree|namespace|attr-source|config-env|super-prefix))$/.test(given[at - 1] || '')); return given.filter((word, at) => (given[verb] === 'grep' && at > verb ? /^-O.|^--open/.test(word) : given[verb] === 'stash' && at > verb ? false : !GIT_GLUED.test(word) && !GIT_TEXT.test(given[at - 1] || ''))); };
 const startHands = given => { let at = given.findIndex(word => !word.startsWith('/')); if (at < 0) return given; if (/^$|\s/.test(given[at]) && at + 1 < given.length) at += 1; while (/^\//.test(given[at] || '')) at += 1; const only = onlyText(programOf(given[at] || '')); return only ? only.hands?.(given.slice(at + 1)) || [] : given.slice(at); }; const IN_PLACE = /^[^[]*\[[^]*(?:\$\(|`)/;
 const ONLY_TEXT = Object.freeze([
   { names: /^(?:echo|printf|cat|[ef]?grep|findstr|rg|cut|sort|tr|od|head|tail|ls|stat|file|wc|jq|readlink|realpath|pwd|true|:|__subst__)$/, why: 'prints, searches or measures what it is given' },
@@ -172,7 +172,7 @@ const isWrapped = (said, words) => said.slice(0, said.length - words.length).som
 const RUNS_FIRST = /^[^]*?(?:[;&|({\n]|\b(?:do|then|else|if|while|until))\s{0,9}(?=\$)/; // what stands before a value that a script runs
 const NAMES = /\$\{?(\w+|[@*])(?:\[[^\]]*\])?\}?/g;
 const WRITES_A_FILE = /(?:^|[^<>&\d-])\d?>{1,2}(?!&|\s*\/dev\/null)|\b(?:tee|cp|mv|dd|install|set-content|add-content|out-file)\b/i;
-const SCRIPT_PLACE = /(?<![\w.-])(?:(?:r?bash|sh|zsh|d?ash|ksh|fish|pwsh|powershell)(?:\.exe)?|source|\.)[ \t]+(?:-(?:[eux]*o|ep|ExecutionPolicy)[ \t]+\w+[ \t]+|-[-\w]+[ \t]+)*["']?[^\s"';|&<>()]+/g; // a shell and its script's name
+const SCRIPT_PLACE = /(?<![\w.-])(?:(?:r?bash|sh|zsh|d?ash|ksh|fish|pwsh|powershell)(?:\.exe)?|source|\.)[ \t]+(?:-(?:[eux]*o|O|ep|ExecutionPolicy)[ \t]+\w+[ \t]+|-[-\w]+[ \t]+)*["']?[^\s"';|&<>()]+/g; // a shell and its script's name
 // The rule on a text that reaches a shell from a place nobody sees here, asked of the `calls` of one reading: a command's words (`said`), those of
 // the program behind its wrappers, which hold a value (`live`), its documents, and whether PowerShell calls it by & or a script block (`called`). A
 // shell is fed from elsewhere in the cases of #isFed. Then every text of the call is read as a script of its own, in whatever order its commands

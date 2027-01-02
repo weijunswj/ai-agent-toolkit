@@ -114,7 +114,7 @@ function messageCommand({ words, offsets }, root) {
   if (start === -1) return null;
   if (runsProgram(words[start], 'gh')) {
     return commandWord(words[start + 1] ?? '') === 'pr' && PR_MESSAGE_VERBS.includes(commandWord(words[start + 2] ?? ''))
-      ? { base: root, git: false, words: words.slice(start + 3), offsets: offsets.slice(start + 3) } : null;
+      ? { base: root, git: false, alone: commandWord(words[start + 2]) === 'merge' ? 'dmrs' : 'defw', words: words.slice(start + 3), offsets: offsets.slice(start + 3) } : null;
   }
   let base = root;
   let directories = 0;
@@ -136,22 +136,22 @@ function messageCommand({ words, offsets }, root) {
   return null;
 }
 
-function namedFiles({ words, offsets, git }) {
+function namedFiles({ words, offsets, git, alone }) { // `alone`: GitHub's short options that take no value
   const files = [];
   for (let index = 0; index < words.length; index += 1) {
     const word = words[index];
     const offset = offsets[index];
     if (word === '--') break;
     let raw; let fileOption = false;
-    if (word === '--file' || word === '--body-file' || (!git && word === '-F')) {
+    if (word === '--file' || word === '--body-file') {
       fileOption = true; raw = words[++index];
     } else if (word.startsWith('--file=')) { fileOption = true; raw = word.slice(7); }
     else if (word.startsWith('--body-file=')) { fileOption = true; raw = word.slice(12); }
-    else if (!git && word.startsWith('-F')) { fileOption = true; raw = word.slice(word[2] === '=' ? 3 : 2); }
-    else if (git && word.startsWith('-') && !word.startsWith('--')) {
+    else if (word.startsWith('-') && !word.startsWith('--')) {
+      // Of GitHub's options only a file's value is taken from the next word: any other word there is still asked.
       for (let letter = 1; letter < word.length; letter += 1) {
-        if (!'mFcCt'.includes(word[letter])) continue;
-        const value = word.slice(letter + 1) || words[++index];
+        if (git ? !'mFcCt'.includes(word[letter]) : alone.includes(word[letter])) continue;
+        const value = word.slice(letter + 1) || (git || word[letter] === 'F' ? words[++index] : '');
         if (word[letter] === 'F') {
           fileOption = true; raw = value;
           // Retain the existing -F=file spelling too.
