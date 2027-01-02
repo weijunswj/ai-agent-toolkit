@@ -5,8 +5,8 @@ const { QUIET_HOURS } = require('./programme-quiet.cjs');
 const { checksMove, openPrFact } = require('./programme-open-prs.cjs');
 
 // What the record makes a task's work of an open pull request by, the surest first: a builder of the job returned on it or its fix round works on it; its reviewers returned on it; something no record names a role for did; for the names alone, it can only be this
-// job's or this task's (PullMakers); the task tracks it; and last, the job's builder can have made it.
-const TIES = Object.freeze([(job, number) => job.built.has(number), (job, number) => job.reviewed.has(number), (job, number) => job.unsure.has(number), (job, number) => Boolean(job.sole(number)), (job, number) => job.tracks === number, (job, number) => job.can(number)]);
+// job's or this task's (PullMakers); the task tracks it; the job's builder can have made it; and last, its landing is under way for the task.
+const TIES = Object.freeze([(job, number) => job.built.has(number), (job, number) => job.reviewed.has(number), (job, number) => job.unsure.has(number), (job, number) => Boolean(job.sole(number)), (job, number) => job.tracks === number, (job, number) => job.can(number), (job, number) => job.underWay.has(number)]);
 const grouped = (list, key) => list.reduce((map, item) => map.set(key(item), [...(map.get(key(item)) || []), item]), new Map());
 const tie = (job, number) => TIES.findIndex(test => test(job, number));
 // `list` by the first of `keys` that tells two apart, never by their places.
@@ -28,11 +28,11 @@ class LaneCount {
     this.#named = grouped(work.flatMap(({ issue, jobs }) => jobs.flatMap(job => ['built', 'seen'].flatMap(part => job[part].map(said => ({ number: this.number(said), issue, job, built: part === 'built' }))))), ({ number }) => number); Object.freeze(this);
   }
   // What one that no page calls landed is by all that list it, `said`, or null where it is closed. No page says when it was read, but one that knows a newer head than the newest of another was read later, and then that other says nothing of it any more. Else it is open where
-  // any says so, and moves where any shows it moving: in doubt a lane too many till the next pass, never a start past the limit. A landing under way is what a record says, so it counts whichever page is older.
+  // any says so, and moves, by the checks of its train where it is aboard one, where any shows it moving: in doubt a lane too many till the next pass, never a start past the limit. A landing under way is what a record says, so it counts whichever page is older.
   static #joined(said) {
     const open = said.filter(one => !one.closed && !said.some(({ heads }) => heads.includes(one.heads.at(-1)) && !one.heads.includes(heads.at(-1)))), known = open.filter(one => one.known);
     if (!open.length) return null;
-    const { moves, train } = (known.length ? known : open).reduce((a, b) => (a.moves ? a : b)), landing = Boolean(train?.moves) || said.some(one => one.landing);
+    const { moves, train } = sorted(known.length ? known : open, ({ moves, train }) => !(train ?? { moves }).moves, one => !one.train)[0], landing = Boolean(train?.moves) || said.some(one => one.landing);
     return { moves: train ? null : moves ?? (landing ? 'landing' : null), aboard: train, landing, opened: said.find(one => one.opened)?.opened ?? Infinity };
   }
 
@@ -46,8 +46,8 @@ class LaneCount {
   on(job) { return this.#first(job.own) ?? (this.#seeks(job) && job.own.some(said => isSha(this.number(said))) ? null : this.#first(job.reads)); }
   // Whether `job` of task `issue` can have made open pull request `number`: it has none of its own, its task's page has that one, opened since it began, no builder returned on it and no other job has a return or a review on it.
   made(issue, job, number) { return this.#open.has(number) && this.#seeks(job) && this.#work.some(task => task.issue === issue && (task.closed.includes(number) || task.pulls.some(({ pr }) => pr === number))) && !(this.#open.get(number).opened < job.build.since) && !(this.#named.get(number) ?? []).some(by => by.job !== job || by.built); }
-  // Whether open pull request `number` is the work of task `issue`: its record names it, it tracks it, or one of its jobs can have made it.
-  works(issue, number) { return this.#open.has(number) && ((this.#named.get(number) ?? []).some(by => by.issue === issue) || this.#work.some(task => task.issue === issue && (task.tracks === number || task.jobs.some(job => this.made(issue, job, number))))); }
+  // Whether open pull request `number` is the work of task `issue`: its record names it, it tracks it, its record says that its landing is under way, or one of its jobs can have made it.
+  works(issue, number) { return this.#open.has(number) && ((this.#named.get(number) ?? []).some(by => by.issue === issue) || this.#work.some(task => task.issue === issue && (task.tracks === number || task.pulls.some(({ pr, landing }) => pr === number && landing) || task.jobs.some(job => this.made(issue, job, number))))); }
   // Whether `job`, one that moves, stands for it: the one it is on, or where there is none each that its builder can have made.
   #standsFor({ issue, job, on }, number) { return !job.plan && (on === null ? this.made(issue, job, number) : on === number); }
 
