@@ -19,16 +19,19 @@ const LARGEST = 65536, GROWTH = 2.5 ** 2;
 
 const timed = (run, text) => { const from = process.hrtime.bigint(); run(text); return Number(process.hrtime.bigint() - from) / 1e6; };
 const long = ([lead, run, end], length) => `${lead}${run.repeat(Math.max(0, Math.floor((length - lead.length - end.length) / run.length)))}${end}`;
-// How much longer four times the text takes, asked where the shorter takes `least` ms or is a quarter of the largest. A busy computer
+// How much longer four times the text takes, asked where the shorter takes `least` ms or is a quarter of the largest; 0 where even the
+// longer takes less than that. Four runs of the shorter stand against one of the longer, so a busy computer interrupts both alike. It
 // can only add time, so the least of some readings of each counts, and one answer in step is enough.
 function growth(run, shape, least) {
-  let length = 256, short = timed(run, long(shape, length)), far = Infinity;
-  while (short < least && length < LARGEST / 4) { length *= 2; short = timed(run, long(shape, length)); }
-  for (let again = 0; again < 5 && far / short > GROWTH; again += 1) {
-    short = Math.min(short, timed(run, long(shape, length)), timed(run, long(shape, length)));
+  const four = length => { let all = 0; for (let n = 0; n < 4; n += 1) all += timed(run, long(shape, length)); return all; };
+  let length = 256;
+  while (length < LARGEST / 4 && Math.min(four(length), four(length)) < least * 4) length *= 2;
+  let short = four(length), far = Infinity;
+  for (let again = 0; again < 12 && far >= least && far * 4 / short > GROWTH; again += 1) {
+    short = Math.min(short, four(length));
     far = Math.min(far, timed(run, long(shape, length * 4)));
   }
-  return far / short;
+  return far < least ? 0 : far * 4 / short;
 }
 
 // ---- Each expression as it is written ----
