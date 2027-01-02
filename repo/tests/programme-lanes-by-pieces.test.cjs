@@ -5,16 +5,13 @@
 // The failures it prevents: two slices whose pull requests nobody could be named for, and two reviews of one pull request, held one lane for two pieces, so a start went past the limit.
 
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
 const test = require('node:test');
-const cli = require('../../skills/github-program-reconciler/scripts/programme.cjs');
 const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { lanesDrawn } = require('../../skills/github-program-reconciler/scripts/programme-lane-cycles.cjs');
 const { TakeoverWork } = require('../../skills/github-program-reconciler/scripts/programme-takeover-work.cjs');
 const { LaneWorld, REPOSITORY, head } = require('./support/lane-world.cjs');
 const { LaneChat } = require('./support/lane-turn-end.cjs');
+const { rehearsed } = require('./support/lane-moments.cjs');
 const { NOW } = require('./support/owed-check-fixture.cjs');
 
 const MINUTE = 60000, [LOWER, A, B, C, FREE] = [240, 250, 260, 270, 280];
@@ -27,6 +24,8 @@ const shut = (w, slice) => w.ok(`gate-session --issue ${A} --assignment g1-${sli
 const opens = (w, number, names = [A], run = true) => { later(w); w.pr(number, names); if (run) w.checking.add(number); };
 const pushed = (w, number) => { later(w); w.pr(number, [A], 2); };
 const unread = (w, number) => w.change(A, doc => ({ ...doc, private: { ...doc.private, open_prs: doc.private.open_prs.map(({ opened, ...entry }) => (entry.pr === number ? entry : { ...entry, opened })) } }));
+// The train 170 with the finished 145 of #260 aboard, whose checks run.
+const trained = w => { later(w); w.built(B, 145); w.passed(B, 145); w.pass(B, 145, [], new Map([[145, { train: { pr: 170, checks: 'RUNNING', owner: false, pushed: w.now() } }]])); };
 
 const WORLDS = {
   'a plan at work in a slice, a stopped build and one at work, 140 runs': [2, w => { build(w, 'a'); build(w, 'b'); opens(w, 140); stop(w, 'a'); go(w, A, 'G0', 'g0-p', { slice: 'p' }); w.pass(A, 140); }],
@@ -62,17 +61,13 @@ const WORLDS = {
   'the same, and the task of that build is on hold': [1, w => { build(w, 'a'); opens(w, 140, [A, B]); opens(w, 141, [A], false); w.pass(A, 141, [140]); w.pass(B, 140); w.change(A, doc => ({ ...doc, lifecycle: 'HOLD' })); }],
   // As the programme was on 28 December at 03:57 UTC: one job and one pull request. Was 2: the record names it for that review, so the job stands for it.
   'a build that returned at a head no page lists, and its review back on the tracked 140': [1, w => { build(w, 'a'); w.back(A, 'g1-a', head(998)); opens(w, 140); w.pass(A, 140); go(w, A, 'G2', 'g2-a', { slice: 'a', over: true }); w.back(A, 'g2-a', head(140)); }],
+  // Its return names 140 for the build of slice a, so the other one does not stand for it.
+  'a slice that returned on 140 seven hours ago, whose checks run again, and another at work with none yet': [2, w => { w.github.clock -= 8 * 60 * MINUTE; build(w, 'a'); build(w, 'b'); opens(w, 140); w.pass(A, 140); w.back(A, 'g1-a', head(140)); w.github.clock = NOW; pushed(w, 140); w.pass(A, 140); }],
+  'a train that is built with the 145 of #260 aboard, and runs as the pull request #270 tracks too': [1, w => { trained(w); w.checking.add(170); w.pass(C, 170); }],
+  'the same with its own checks done, and a review of it at work on #270': [1, w => { trained(w); w.pass(C, 170); review(w, 'train', C); }],
   'one build at work, and 140 that only the page lists, opened before it began': [1, w => { opens(w, 140); build(w, 'a'); opens(w, 141); w.pass(A, 141, [140]); }],
 };
 
-// A dry run of one start.
-function rehearsed(w) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lane-pieces-')), file = path.join(dir, 'order.json');
-  let output = '';
-  fs.writeFileSync(file, JSON.stringify({ schema: 'toolkit.programme-holder-order.v1', order_id: `o-${w.live}`, parent_issue: 421, holder_session: 'controller-1', epoch: w.parent().fence.epoch,
-    expires_at: new Date(w.github.clock + 60 * MINUTE).toISOString(), record: 'INT-TEST-1', ops: [{ command: 'assign', issue: FREE, role: 'G0', assignment: 'g0-dry', 'queue-skip': 'INT-TEST-1' }] }));
-  try { cli.main(['run-order', '--order', file, '--session', 'controller-1', '--dry-run', '--json'], w.deps(text => { output += text; })); return JSON.parse(output).ops.map(op => op.code ?? op.status).join(); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-}
 // The same record with every list of it the other way round.
 const turned = doc => { const next = structuredClone(doc); for (const list of [next.prs, next.private.open_prs, next.private.pr_heads, next.private.jobs]) list?.reverse(); return next; };
 // The same record with the checks of pull request `number` running.

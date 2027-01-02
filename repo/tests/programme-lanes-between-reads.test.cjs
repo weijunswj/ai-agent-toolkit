@@ -6,29 +6,10 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
-const { LaneWorld, head } = require('./support/lane-world.cjs');
+const { head } = require('./support/lane-world.cjs');
 const S = require('./support/lane-steps.cjs');
-const { LaneChat } = require('./support/lane-turn-end.cjs');
-const { NOW } = require('./support/owed-check-fixture.cjs');
 
-const MINUTE = 60000, [A, B, FREE] = [250, 260, 280];
-const later = w => { w.github.clock += MINUTE; };
-const go = (w, issue, role, id, more) => { later(w); w.gate(issue, role, id, more); w.launched(issue, id); };
-const build = (w, slice, issue = A) => go(w, issue, 'G1', `g1-${slice ?? issue}`, slice ? { slice } : {});
-const stop = (w, slice, issue = A) => w.ok(`interrupt --issue ${issue}${slice ? ` --slice ${slice}` : ''} --reason ended`);
-const opens = (w, number, names = [A], run = true) => { later(w); w.pr(number, names); w.github.prs.get(number).createdAt ??= w.now(); if (run) w.checking.add(number); };
-// Task `issue`'s pull requests, each in the train that `trains` names for it.
-const aboard = (w, issue, trains, checks = 'RUNNING') => { const numbers = Object.keys(trains).map(Number); w.pass(issue, numbers[0], numbers.slice(1), new Map(numbers.map(number => [number, { train: { pr: trains[number], checks, owner: false, pushed: w.now() } }]))); };
-const world = () => { const w = new LaneWorld({ tasks: [A, B, FREE] }); w.github.clock = NOW; return w; };
-const counted = w => { const docs = w.docs(); return state.liveCycles(w.parent(), docs, w.board(docs)).length; };
-const offers = (t, w, live) => { w.lanes(live); return Number(/(\d+) lanes? free/.exec(new LaneChat(t, w).lanes())?.[1] ?? 0); };
-// What each place says of world `w`, whose right number is `right`: the queue, a start at that limit, and the turn end there and with one lane more.
-const said = (t, w, right) => {
-  const free = offers(t, w, right + 1), none = offers(t, w, right), queue = w.ok('show --queue').lanes.cycles.length;
-  return { queue, start: w.start(FREE, 'G0', 'g0-more').error?.code ?? 'starts', none, free };
-};
-const ALL = right => ({ queue: right, start: 'LANE_CAP', none: 0, free: 1 });
+const { A, B, ALL, build, counted, go, later, offers, opens, aboard, said, stop, world } = require('./support/lane-moments.cjs');
 
 // One build at work and 140 to 142 opened since it began, all done.
 const oneBuild = (...numbers) => { const w = world(); build(w, 'a'); for (const number of numbers) opens(w, number, [A], false); w.pass(A, numbers.at(-1), numbers.slice(0, -1)); w.cached(); w.lanes(9); return w; };
