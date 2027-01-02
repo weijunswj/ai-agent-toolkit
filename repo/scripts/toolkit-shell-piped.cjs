@@ -127,7 +127,8 @@ function readsStdin([given = '', ...rest]) {
   if (/^(?:\.|source)$/.test(shell)) return words.some(inputFile);
   if (!SHELLS.test(shell) && !shell.startsWith('-')) return false;
   const name = lastPart(shell).replace(/\.exe$/, '');
-  if (ONLY_POWERSHELL.test(name)) return [words.slice(1), expressionWords(words)].some(said => said.every(readsInput));
+  // Asked a third time as if each option of iex but its command took a value, so a value taken for a text hides no input.
+  if (ONLY_POWERSHELL.test(name)) return [words.slice(1), expressionWords(words), words.slice(1).filter((_, at, all) => !/^-(?![-c])/i.test(all[at - 1] || ''))].some(said => said.every(readsInput));
   if (name === 'cmd' && !words.slice(1).some(word => ASKED.script.test(word))) return true;
   const posix = POSIX_NAME.test(name);
   for (let at = shell.startsWith('-') ? 0 : 1; at < words.length; at += 1) {

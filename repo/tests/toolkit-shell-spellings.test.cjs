@@ -464,10 +464,10 @@ const PLACES = {
     ['pppp pppp rrrr', 'rrrr rrrr rrrr', "exec 3> >(sh); echo 'X' >&3"],
     ['pppp pppp pppp', 'rrrr rrrr rrrr', "echo 'X' | xargs -I{} watch {}"],
     ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | sh -c 'eval \"$1\" > log; sh' x '# a'"],
+    ['pppp pppp pppp', 'rrrr rrrr rrrr', "fish -C 'X'"], // fish runs it before all else
   ],
   'answers that stay as they are': [
     ['rrrp rrrp rrrr', 'rrrp rrrp rrrr', "Write-Output --% <# a\nX\n#>"],
-    ['pppp pppp pppp', 'pppp pppp pppp', "fish -C 'X'"],
     ['pppp prrr rrrr', 'pppp prrr rrrr', "iex @('X')[0]"],
     ['pppp prrr pppp', 'pppp prrr pppp', "'X' | % $ExecutionContext.InvokeCommand.InvokeScript"],
     ['pppp pppp rrrr', 'pppp pppp rrrr', "Write-Output --% \"a|b <<A\nX\nA"],
@@ -636,7 +636,7 @@ const LISTS = [
   ['rppr', 'rrrr', ['ash', '-c', '"$@"', 'a', 'WORDS']], ['rppr', 'rrrr', ['ash', 'f.sh', 'sh', '-c', 'X']], ['rrpr', 'rrpr', ['ash', '-c', 'X', 'a', 'sh', '-c', 'X']], ['rppp', 'rrpp', ['fish', '-o', 'x', '-c', 'X']], ['rrpr', 'rrpr', ['ash', '-c', 'X']], ['rrpr', 'rrpr', ['fish', '-c', "echo 'X' | sh"]],
   ['pppp', 'rrrr', ['ash', '-c', '. f', 'a', 'sh', '-c', "echo 'X' | sh"]], ['prrr', 'rrrr', ['ash', '-o', 'pipefail', '-c', 'f.sh', 'z', 'sh', '-c', "echo 'X' | sh"]],
   // No script of its own: the words joined, as before, and each in its quotes.
-  ['prrp', 'prrp', ['fish', '--command', 'X']], ['prrp', 'prrp', ['fish', '-C', 'X']], ['prrp', 'rrrp', ['fish', '--init-command', 'X']], ['prrr', 'rrrr', ['ash', 'run.sh', 'X']], ['prrr', 'rrrr', ['rbash', 'run.sh', 'a', 'X']], ['prrp', 'rrrr', ['ash', '-s', 'X']], ['prrp', 'rrrp', ['ash', 'X']],
+  ['prrp', 'rrrp', ['fish', '--command', 'X']], ['prrp', 'rrrp', ['fish', '-C', 'X']], ['prrp', 'rrrp', ['fish', '--init-command', 'X']], ['prrr', 'rrrr', ['ash', 'run.sh', 'X']], ['prrr', 'rrrr', ['rbash', 'run.sh', 'a', 'X']], ['prrp', 'rrrr', ['ash', '-s', 'X']], ['prrp', 'rrrp', ['ash', 'X']],
   // A quote left open in the script hides none of the words behind it.
   ['pppp', 'rrpp', ['fish', '-c', "echo 'it\\'s'; command $argv", 'sh', '-c', 'X']], ['rppp', 'rrrp', ['ash', '-c', "it's", 'a', 'sh', '-c', 'X']], ['rppp', 'rrrp', ['rbash', '-c', '"', 'a', 'sh', '-c', 'X']],
   // The first word behind the script is its own name, whatever program it spells, and the words behind that are looked through as behind any other.
