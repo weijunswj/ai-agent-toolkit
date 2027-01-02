@@ -1194,7 +1194,7 @@ function readCommands(text, depth, context) {
     const hidden = Boolean(context.hidden || unwrapped.hidden); const nextContext = { ...context, hidden };
     movesTarget ||= unwrapped.movesTarget;
     const from = command.offsets[command.words.length - words.length] ?? 0;
-    if (unwrapped.script === undefined) context.calls.push({ plain, said: command.words, program: words, live: expanding, docs, powershell: context.powershell, psLike: powershellLike(context), group: Boolean(command.opensGroup) && !/^\S*\s*\(;/.test(masked.slice(command.offsets.at(-1), command.offsets.at(-1) + 64)), called: [from, command.offsets[0]].some(at => CALLS.test(masked.slice(Math.max(0, at - 64), at))) });
+    if (unwrapped.script === undefined) context.calls.push({ inside: Boolean(context.inside), plain, said: command.words, program: words, live: expanding, docs, powershell: context.powershell, psLike: powershellLike(context), group: Boolean(command.opensGroup) && !/^\S*\s*\(;/.test(masked.slice(command.offsets.at(-1), command.offsets.at(-1) + 64)), called: [from, command.offsets[0]].some(at => CALLS.test(masked.slice(Math.max(0, at - 64), at))) });
     // PowerShell hash entries (@{a=gh ...}, @{a=iex '...'}) look like environment assignments but run
     // their value: a value that starts gh, a runner or Start-Process is read as that command.
     if (powershellLike(context)) {
@@ -1239,7 +1239,7 @@ function readCommands(text, depth, context) {
       const here = kind === 'posix' ? words.findIndex(word => /^0?<<</.test(word)) : -1;
       const expression = /^(?:eval|iex|invoke-expression)$/.test(program); const from = expression || index < 0 ? 1 : index + 1;
       // The words that are put together to one script, as written and without the redirections, which are no words of it.
-      const [written, joined] = [words.slice(from), withoutRedirects(command, words.slice(from), masked)].map(own => (attachedScript ? [attachedScript, ...own] : own));
+      const [written, joined] = [words.slice(from), asStands ? words.slice(from) : withoutRedirects(command, words.slice(from), masked)].map(own => (attachedScript ? [attachedScript, ...own] : own));
       script = expression ? expressionWords([words[0], ...joined]).join(' ') : kind === 'posix' ? (index >= 0 ? words[scriptAt] : here >= 0 ? words[here].replace(/^0?<<</, '') || words[here + 1] : null) : index >= 0 || program === 'powershell' ? joined.filter(Boolean).join(' ') : null;
       // Its words as written too, since one taken for an option's value or a redirection may be the text; and what stands behind a 0<<< as words of its own.
       const whole = written.filter(Boolean).join(' '); if (script !== null && kind !== 'posix' && script !== whole) result.push(...executableCommands(whole, depth + 1, { ...nextContext, outerExpansion: outerExpansion || expanding.slice(1).some(Boolean), movesTarget }));
@@ -1302,7 +1302,7 @@ function readCommands(text, depth, context) {
     if (script) {
       const knownShell = POSIX_SHELL.test(program) || POWERSHELL.test(program) || program === 'cmd' || HANDS_ON.test(program);
       const fromDocument = documentScript(script, docs); script = fromDocument.text; outerExpansion ||= fromDocument.expands;
-      const inner = [script, ...alsoRuns.filter(Boolean)].flatMap((one, at) => executableCommands(one, depth + 1, { ...nextContext, cmd: program === 'cmd' && at === 0, powershell: POWERSHELL.test(program) ? true : knownShell ? false : context.powershell, uncertainShell: knownShell ? false : context.uncertainShell, bashMayBePowershell: knownShell ? false : context.bashMayBePowershell, outerExpansion, movesTarget }));
+      const inner = [script, ...alsoRuns.filter(Boolean)].flatMap((one, at) => executableCommands(one, depth + 1, { ...nextContext, inside: true, cmd: program === 'cmd' && at === 0, powershell: POWERSHELL.test(program) ? true : knownShell ? false : context.powershell, uncertainShell: knownShell ? false : context.uncertainShell, bashMayBePowershell: knownShell ? false : context.bashMayBePowershell, outerExpansion, movesTarget }));
       result.push(...writingInto(inner, into));
       // PowerShell hands cmd.exe a script with legacy quoting, so embedded quotes may not quote there.
       if (program === 'cmd' && powershellLike(context) && script.includes('"') && /\bgh\b/i.test(script)) result.push(...executableCommands(script.replace(/"/g, ' '), depth + 1, { ...nextContext, cmd: true, powershell: false, uncertainShell: false, bashMayBePowershell: false, outerExpansion, movesTarget, hidden: true }));

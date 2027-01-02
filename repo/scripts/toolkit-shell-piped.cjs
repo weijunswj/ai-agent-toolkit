@@ -215,12 +215,15 @@ class HandedTexts {
     const xargs = starts(/^xargs$/); if (xargs >= 0 && (name ? !onlyText(name) : plainWords(said.slice(xargs + 1)).some(word => /^[^-\d]/.test(word)))) return true;
     // What runs its words as a command may be given one by a document or a here-string too.
     if ((MAKES_SCRIPT.test(first) && !inBash) || (/^(?:watch|iex|invoke-expression)$/.test(name) && words.some(word => /^\d*<</.test(word)))) return true;
-    if (readsStdin(given ? own : bare)) { if (inBash && ONLY_POWERSHELL.test(name)) return this.splits; const seen = startsText(call.plain); if (seen) this.#add(call.plain); return !seen; }
+    // Each command of a shell's script is asked these two by itself, whatever the words around it said: whether it reads its input, its words with their
+    // redirections too, and whether a value stands in its place. Only the two ways out below stand in front of them, each for its one case. Named
+    // failure: where the first was asked of the outer words alone, every word of those that was misread let a text go.
+    if (readsStdin(given ? own : bare) || (given && readsStdin(words.filter(word => !HEREDOC.test(word))))) { if (inBash && ONLY_POWERSHELL.test(name)) return this.splits; const seen = startsText(call.plain); if (seen) this.#add(call.plain); return !seen; }
     // A value alone is printed in PowerShell, and run behind &, a dot or a program that starts another, or where env splits a text.
     const printed = (powershell && !isWrapped(said, words) && !this.splits) || (psLike && /^["']?\$_\b/.test(first) && (this.block ??= /(?:^|[\s|;])(?:%|\?|foreach(?:-object)?|where(?:-object)?)\s*\{/i.test(this.#text)));
     if (first === '$' && (second !== ']]' || this.#isBroughtTo([]))) return true;
     if (first === '>&' && this.#unseen(second)) return true;
-    if (printed ? called && /[$`]|__subst__|^\(/.test(first) : this.#unseen(first)) return true;
+    if (printed && !(call.inside && this.#isBroughtTo(words)) ? called && /[$`]|__subst__|^\(/.test(first) : this.#unseen(first)) return true;
     // A shell may stand in one word with its options too, or as an alias (`--exec 'sh -s'`, `alias.x=!sh`), and in the words that git, gh or start hand on.
     const only = onlyText(name); const handed = only ? (/^(?:git|gh|start)$/.test(name) && only.hands(words.slice(1))) || [] : words; const spread = word => word.replace(/^(?:-[\w-]*=|[\w.]+=!|!)?\s*/, '').split(/\s+/, 1)[0];
     const at = handed.findIndex((word, i) => SHELLS.test(spread(word)) || (!only && !i && /^\\?(?:\.|source)$/.test(word)));
@@ -231,7 +234,7 @@ class HandedTexts {
   // that stands there is read there, and never answers for what a pipe brings beside it (zsh reads a pipe and a document, a block runs its $input).
   // One given to a shell `behind` a program nobody knows is read by no other reader. Named failure: a text piped to a shell that had a document or a
   // block too was let go.
-  #scriptUnseen(words, live, { group, psLike, behind }) {
+  #scriptUnseen(words, live, { group, psLike, powershell, behind }) {
     const shell = programOf(words[0]);
     if (ONLY_POWERSHELL.test(shell) && this.#inBash && psLike === false) return false;
     const given = plainWords(words).slice(1).filter(word => !HEREDOC.test(word));
@@ -243,7 +246,8 @@ class HandedTexts {
     }
     if (POWERSHELL.test(shell) && words.some(word => BLOCK.test(word)) && this.#isBroughtTo(words)) return true;
     const option = scriptAt(words); const script = option < 0 ? undefined : words[option + 1];
-    if (script !== undefined) return Boolean(live[option + 1]) || (/^\/+k/i.test(words[option]) && this.#isBroughtTo(words)) || // cmd /k reads on behind its script
+    if (script !== undefined) return Boolean(live[option + 1]) || // cmd /k reads on behind its script, and where Git Bash makes a path of an option behind one slash, cmd sees none and reads its input
+      (shell === 'cmd' && (powershell ? /^\/+k/i : /^\/(?:\/k|[^/])/i).test(words[option]) && (this.#isBroughtTo(words) || (behind && words.some(word => HEREDOC.test(word))))) ||
       /^\d*[<>]|^-$/.test(script);
     const named = words[fileAt(words)]; const file = named === '-' ? undefined : named;
     const brought = behind || this.#isBroughtTo(words); if (words.some(word => HEREDOC.test(word)) && (brought || !file)) return brought;
