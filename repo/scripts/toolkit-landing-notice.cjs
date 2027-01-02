@@ -75,16 +75,16 @@ const LOOSE = [
 // prevents: "It awaits your tap on a phone." went silent for "on a phone", and no list of asks could hold it (#1808 row 331).
 const WHOLE = [
   // The notice of a programme file that raises the oldest version: it says so of every computer.
-  /(?<=^(?:PRs (?:is )?(?:landed|merged): )?)the \p{L}+ file now asks every computer for Toolkit(?: or newer)?(?: \(it was \d+\.\d+\.\d+\))?(?:, and older copies update themselves)?(?=\W*$)/iu,
+  [/(?<=^(?:PRs (?:is )?(?:landed|merged): )?)the \p{L}+ file now asks every computer for Toolkit(?: or newer)?(?: \(it was \d+\.\d+\.\d+\))?(?:, and older copies update themselves)?(?=\W*$)/iu, 'nothing changes'],
   // One that landed by itself, though a check had said that it waits for them: it names the card that never came.
-  /^(?:Toolkit's |the )?(?:\p{L}+ )?check had said (?:this PR|it) would wait for your typed merge, but the merge hold let it through without a card(?=\W*$)/iu,
+  [/^(?:Toolkit's |the )?(?:\p{L}+ )?check had said (?:this PR|it) would wait for your typed merge, but the merge hold let it through without a card(?=\W*$)/iu, 'nothing changes'],
   // One on a build's checks, which names a job that is waited for. A check's name in words counts only where the sentence goes
   // on with it, as nobody can tell "order bulbs" from a name.
-  /^its (?:two|three) required checks \((\p{L}+(?: \p{L}+)?) and `[\w-]+`\) now run once per commit, and the \1 fails when a job it waits for didn['\u2019]t pass(?=\W*$)/iu,
+  [/^its (?:two|three) required checks \((\p{L}+(?: \p{L}+)?) and `[\w-]+`\) now run once per commit, and the \1 fails when a job it waits for didn['\u2019]t pass(?=\W*$)/iu, 'nothing changes'],
   // One of a list that staff use: what they do there reads as orders ("copy or reset").
-  /^an? \p{L}+ that staff (?:\p{L}+(?: back)?, )*\p{L}+ or \p{L}+ keeps its place(?: and gets its (?:\p{L}+ )?price again)?(?:, so there are fewer \p{L}+ to \p{L}+)?(?=\W*$)/iu,
+  [/^an? \p{L}+ that staff (?:\p{L}+(?: back)?, )*\p{L}+ or \p{L}+ keeps its place(?: and gets its (?:\p{L}+ )?price again)?(?:, so there are fewer \p{L}+ to \p{L}+)?(?=\W*$)/iu, 'nothing changes'],
   // Two that say only that live stays as it was.
-  /^live (?:is unchanged|hasn['\u2019]t changed)(?=\W*$)/i,
+  [/^live (?:is unchanged|hasn['\u2019]t changed)(?=\W*$)/i, 'nothing changes'],
 ];
 // The change itself: what is no longer so, and what came instead.
 const CHANGE = [[/\bno longer\b(?! than\b)/gi, 'now'], [/\s*\binstead\b(?: of\b)?/gi, '']];
@@ -113,7 +113,7 @@ const plainOf = text => NAMES.reduce((left, [span, word]) => left.replace(span, 
 // change." were named for "no longer" and "you won't see" alone, and went silent with them (#1808 row 353).
 function withoutHarmless(sentence) {
   const left = withoutBack(sentence);
-  const plain = LOOSE.reduce(without, WHOLE.reduce((text, shape) => text.replace(shape, 'nothing changes'), plainOf(left)));
+  const plain = LOOSE.reduce(without, WHOLE.reduce((text, [shape, word]) => text.replace(shape, word), plainOf(left)));
   let told = plain;
   for (const [span, word] of CHANGE) told = told.replace(span, word);
   if (HOLDS.test(told) || (told !== plain && (minds(told) || DAY.test(plain)))) return left;
