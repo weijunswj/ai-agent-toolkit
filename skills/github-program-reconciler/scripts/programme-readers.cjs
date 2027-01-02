@@ -27,7 +27,7 @@ const RETURN_VERDICTS_READERS_SINCE = '3.282.0';
 
 // The first release whose readers accept one that says PASS or FAIL, as a review's does (#1808 row 477); an older copy refuses
 // the whole journal. The checkpoint hook waits for it likewise; the merge bump sets it to the release that ships those readers.
-const RETURN_RESULTS_READERS_SINCE = '3.363.0';
+const RETURN_RESULTS_READERS_SINCE = '3.362.8';
 
 // The release a return's `verdict` waits for, or null for one every copy reads.
 const verdictReadersSince = verdict => ({ READY_FOR_G2: RETURN_VERDICTS_READERS_SINCE, PLAN_READY: RETURN_VERDICTS_READERS_SINCE, PASS: RETURN_RESULTS_READERS_SINCE, FAIL: RETURN_RESULTS_READERS_SINCE }[verdict] ?? null);
