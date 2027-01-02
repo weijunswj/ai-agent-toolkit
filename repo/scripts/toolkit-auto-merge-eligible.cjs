@@ -663,7 +663,7 @@ const UAT_STATES = Object.freeze(['NOT_REQUIRED', 'OWNER_TEST_NEEDED', 'PASSED']
 const UAT_FORMAT = 'UAT: NOT_REQUIRED (reason), UAT: OWNER_TEST_NEEDED (what the owner tries) or UAT: PASSED (the owner\'s OK)';
 const MAX_BODY_BYTES = 512 * 1024;
 const MAX_UAT_DETAIL = 500;
-const FENCE_LINE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const FENCE_LINE = /^ {0,3}(`{3,}(?!`)|~{3,}(?!~))(.*)$/;
 const MARKER_LINE = /^ {0,3}<!--\s*AI-AGENT-TOOLKIT:[^>]*?:(BEGIN|END)\b/;
 const GENERATED_STATUS = /^- UAT: [^;]*; review: /;
 // Break characters GitHub does not end a line at, but a terminal or another reader may.
@@ -868,7 +868,7 @@ function agentUatVerdict(body) {
   const [{ line, state: dressed }] = found;
   // The line as written, less a comment that begins and ends on it.
   const written = AGENT_UAT.exec(withoutComments(line.text));
-  if (!written || line.odd || line.code || line.footnote || line.kind === 'table' || page.wrapped(page.lines.indexOf(line))) return refused(`Agent UAT: ${dressed.split(' ')[0].replace(/[*_~`]+$/, '').slice(0, 40)}, not on a plain line as Agent UAT: PASSED (<evidence>)`, dressed);
+  if (!written || line.odd || line.code || line.footnote || line.kind === 'table' || page.wrapped(page.lines.indexOf(line))) return refused(`Agent UAT: ${dressed.split(' ')[0].replace(/(?<![*_~`])[*_~`]+$/, '').slice(0, 40)}, not on a plain line as Agent UAT: PASSED (<evidence>)`, dressed);
   const [, state, bracket] = written;
   // Whether any text shows (a test, not a clean-up: the line keeps its text as written).
   const evidence = bracket && showsText(bracket) ? bracket.trim() : null;
