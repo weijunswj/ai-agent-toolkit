@@ -895,8 +895,9 @@ class GitReader {
 
   emptyTree() { return this.text(['hash-object', '-t', 'tree', '--stdin'], { input: '' }).trim(); }
 
-  revList(args) {
-    const out = this.text(['rev-list', '--topo-order', '--reverse', ...args, '--']);
+  // `names` go in on git's input, since a command line has a length limit.
+  revList(args, names = []) {
+    const out = this.text(['rev-list', '--topo-order', '--reverse', '--stdin', ...args, '--'], { input: names.map((name) => `${name}\n`).join('') });
     return out.split('\n').filter(Boolean);
   }
 
@@ -918,9 +919,9 @@ class GitReader {
   // Raw changes: [{ status, oldMode, newMode, oldSha, newSha, path, oldPath }].
   diffTree(args) { return parseRaw(this.run(args))[0]; }
 
-  // blobs() for changes read together, or null when they are more than `most` bytes.
+  // blobs() for changes read together, a deleted file's left out, or null when they are more than `most` bytes.
   blobsOf(changes, most = Infinity) {
-    const shas = [...new Set(changes.flatMap(({ oldMode, oldSha, newMode, newSha }) => [oldMode !== '160000' && oldSha, newMode !== '160000' && newSha]).filter((sha) => sha && !ZERO_SHA.test(sha)))];
+    const shas = [...new Set(changes.filter(({ status }) => status !== 'D').flatMap(({ oldMode, oldSha, newMode, newSha }) => [oldMode !== '160000' && oldSha, newMode !== '160000' && newSha]).filter((sha) => sha && !ZERO_SHA.test(sha)))];
     const sizes = shas.length ? this.text(['cat-file', '--batch-check=%(objectsize)'], { input: `${shas.join('\n')}\n` }).trim().split('\n') : [];
     return sizes.reduce((sum, size) => sum + Number(size), 0) > most ? null : this.blobs(shas);
   }
@@ -1024,13 +1025,14 @@ class GitHubReader {
 class PersonalDataGuard {
   #config; #git; #findings = []; #notes = []; #allowMarkers = 0; #listedGaps = new Map(); #passedUnread = new Map();
   #counts = { commits: 0, files: 0, messages: 0, texts: 0 };
-  #pathIds = new Map(); #beforeText;
+  #pathIds = new Map(); #beforeText; #heldBytes;
 
   // `beforeText` runs before each text is read; a caller with a time limit throws from it.
-  constructor({ config, git, beforeText = () => {} }) {
+  constructor({ config, git, beforeText = () => {}, heldBytes = HELD_BYTES }) {
     this.#config = config;
     this.#git = git;
     this.#beforeText = beforeText;
+    this.#heldBytes = heldBytes;
   }
 
   get findings() { return this.#findings; }
@@ -1162,7 +1164,7 @@ class PersonalDataGuard {
     const left = [...new Set(commits)];
     for (let size = COMMITS_AT_ONCE; left.length;) {
       const group = this.#git.readCommits(left.slice(0, size));
-      const blobs = this.#git.blobsOf(group.flatMap(({ changes, others }) => [...changes, ...others.flat()]), group.length > 1 ? HELD_BYTES : Infinity);
+      const blobs = this.#git.blobsOf(group.flatMap(({ changes, others }) => [...changes, ...others.flat()]), group.length > 1 ? this.#heldBytes : Infinity);
       if (!blobs) { size = Math.ceil(group.length / 2); continue; }
       left.splice(0, group.length);
       for (const { commit, message, changes, others } of group) {

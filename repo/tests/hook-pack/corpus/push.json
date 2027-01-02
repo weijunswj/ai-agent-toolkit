@@ -295,6 +295,41 @@
       "note": "The same push with a reserved fake address runs."
     },
     {
+      "id": "PUSH.personal-data-unreadable",
+      "source": "a push that carried personal data to GitHub",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "git push origin feature"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "branch": "feature",
+          "commits": [
+            {
+              "files": {
+                ".github/personal-data-guard.json": "{ not json\n",
+                "team.md": "Ask jane@example.com first.\n"
+              },
+              "message": "fixture"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass",
+      "note": "The same clean push where the guard cannot run, since its settings are not JSON, is refused with that cause."
+    },
+    {
       "id": "P1",
       "source": "G2 report on PR 686 recheck, INFO 5",
       "kind": "hostile",

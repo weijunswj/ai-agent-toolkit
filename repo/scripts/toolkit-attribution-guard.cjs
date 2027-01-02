@@ -524,14 +524,14 @@ function targetsOf(entries, { plainGit, detail }) {
   const found = [];
   const preceding = [];
   const marked = (target, confirmed) => (confirmed ? target : { ...target, folderConfirmed: false });
-  for (const { kind, folder, confirmed, sub, args } of entries) {
+  for (const { kind, folder, confirmed, sub, args, message, paths } of entries) {
     const push = kind === 'git' && sub === 'push';
     const target = push ? pushTarget(args, folder, detail) : kind === 'pullRequest' ? pullRequestTarget(args, folder, detail) : null;
     if (target) found.push({ ...marked(push && !confirmed ? { ...target, plainGit } : target, confirmed), ...(preceding.length ? { preceding: preceding.slice() } : {}) });
     if (kind !== 'git' || push) continue;
     const created = BRANCH_STEPS.has(sub) && branchCreated(sub, args);
     if (created) preceding.push(marked({ folder, sub: 'create', ...created }, confirmed));
-    else if (COMMIT_STEPS.has(sub) || BRANCH_STEPS.has(sub)) preceding.push(marked({ folder, sub }, confirmed));
+    else if (COMMIT_STEPS.has(sub) || BRANCH_STEPS.has(sub)) preceding.push(marked({ folder, sub, message, paths }, confirmed));
     else if (!readStep({ sub, args })) preceding.push(marked({ folder, sub: 'other' }, confirmed));
   }
   return found;
@@ -564,7 +564,7 @@ const PUSH_BUDGET_MS = 30000;
 // The time the push check's own process gets beyond its budget to start and load.
 const PUSH_START_MS = 5000;
 const PUSH_CHILD_FLAG = '--push-check-child';
-const UNCHECKED_WAY = 'Fix that cause, then retry: for a check that took too long or read too much, push fewer new commits at a time: first an earlier commit of the same branch, `git push <remote> <earlier commit>:refs/heads/<branch>`, then the rest the same way; each part is checked in full (name a bare URL with `git remote add` first), and a pull request opens after its parts are pushed; with no base branch found, run `git fetch origin` or name `--base`; for an unreadable setting, fix the file it names; when git was not found or could not run, run `setup toolkit`, as also when the check could not start, load, answer or finish (it repairs the Toolkit plugin).';
+const UNCHECKED_WAY = 'Fix that cause, then retry: for a check that took too long or read too much, push fewer new commits at a time: first an earlier commit of the same branch, `git push <remote> <earlier commit>:refs/heads/<branch>`, then the rest the same way; each part is checked in full (name a bare URL with `git remote add` first), and a pull request opens after its parts are pushed; with no base branch found, run `git fetch origin` or name `--base`; for an unreadable setting, fix the file it names and run that commit on its own first, then the push; when git was not found or could not run, run `setup toolkit`, as also when the check could not start, load, answer or finish (it repairs the Toolkit plugin).';
 const uncheckedRefusal = (cause) => `Toolkit could not check this push or pull request for credentials (${cause}), so it refused it.\n${UNCHECKED_WAY}`;
 
 // The push check of each target, in order, sharing one deadline that starts at the first check;
@@ -609,17 +609,6 @@ function checkInOwnProcess(targets, { budgetMs = PUSH_BUDGET_MS, spawn = spawnSy
   return childResults(String(result.stdout || '')) || [{ unchecked: 'the check gave no answer Toolkit could read' }];
 }
 
-// The text a commit in this command line can take its message from: every word of the line but the address it commits as,
-// and each message file it names; null when one of those cannot be read.
-const OWN_ADDRESS = /^(?:(?:user\.email|GIT_(?:AUTHOR|COMMITTER)_EMAIL)=\S*|--author=[^]*)$/;
-function commitText(command, cwd) {
-  const commands = shellCommands(command).map((current) => withoutStopParsing(current, command));
-  const said = commands.map(({ words }) => words.filter((word, index) => !OWN_ADDRESS.test(word) && !['user.email', '--author'].includes(words[index - 1])).map((word) => (/\s/.test(word) ? `\n${word}\n` : word)).join(' '));
-  const commits = commands.map((current) => messageCommand(current, cwd)).filter((current) => current?.git);
-  const files = commits.flatMap((current) => (namedFiles(current).files || []).filter(({ raw }) => raw && raw !== '-').map(({ raw }) => readSmallFile(shellPath(current.base, raw))));
-  return files.includes('') ? null : [...said, ...files].join('\n');
-}
-
 // Returns the refusal reason for a push or new pull request that carries a credential or personal data
 // (toolkit-push-check.cjs) or that the check could not check, or ''. A credential found wins; else
 // the first cause it could not check refuses, naming the cause and the way through. Every target of
@@ -629,7 +618,7 @@ function commitText(command, cwd) {
 // runs (outgoingChanges). `notes` takes what the agent is told about a push that goes on.
 function outgoingRefusal(command, cwd, { notes = [], budgetMs = PUSH_BUDGET_MS, folderConfirmed = true, shell = null, check, spawn, read = readPushes(command, { folder: cwd, shell, confirmed: folderConfirmed }) } = {}) {
   if (read.refusal) return read.refusal;
-  const targets = outgoingChanges(command, cwd, { read }).map((target) => (target.preceding?.some(({ sub }) => sub === 'commit') ? { ...target, message: commitText(command, cwd) } : target));
+  const targets = outgoingChanges(command, cwd, { read });
   if (!targets.length) return '';
   const results = check ? checkTargets(targets, { budgetMs, check }) : checkInOwnProcess(targets, { budgetMs, spawn });
   const refused = results.find((result) => result.refusal);

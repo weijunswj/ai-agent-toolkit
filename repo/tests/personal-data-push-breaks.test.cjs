@@ -47,10 +47,10 @@ test('settings are newer only when they hold something this guard does not know'
   }
 });
 
-test('the message of a commit in the same command is read wherever it stands; only the address it commits as is left out', () => {
+test('the message of a commit in the same command is read whole; only the address it commits as is left out', () => {
   const repo = repository();
   write(repo, { 'a.md': 'Plain.\n', '.git/asks.txt': `Change\n\nAsk ${EMAIL}\n`, '.git/plain.txt': 'Change\n', '.git/long.txt': 'Plain words.\n'.repeat(90000) });
-  const unread = /\(personal data: the message file of the commit in this command could not be read; run the commit and the push as separate commands\)/;
+  const unread = /\(personal data: the message of the commit in this command could not be read before it runs; run the commit on its own first, then the push\)/;
   const message = /not committed yet: commit message:\d+: an email address/;
   for (const [name, steps, expected] of [
     ['the setting\'s name inside a message', `git commit -m "Set user.email=${EMAIL} there"`, message],
@@ -60,8 +60,8 @@ test('the message of a commit in the same command is read wherever it stands; on
     ['a second commit\'s message file', 'git commit -F .git/plain.txt && git commit --allow-empty -F .git/asks.txt', message],
     ['a message from the shell\'s own text', `git commit -F - <<'EOF'\nChange\n\nAsk ${EMAIL}\nEOF\n`, message],
     ['a message of several lines', `git commit -m "Change\n\nAsk ${EMAIL}"`, message],
-    ['a message a program hands over', `echo "Ask ${EMAIL}" | git commit -F -`, message],
-    ['a message kept in a variable', `M="Ask ${EMAIL}"; git commit -m "$M"`, message],
+    ['a message a program hands over', `echo "Ask ${EMAIL}" | git commit -F -`, unread],
+    ['a message kept in a variable', `M="Ask ${EMAIL}"; git commit -m "$M"`, unread],
     ['a phone number of several words', `git commit -m "Call ${pii.sgPlus()}"`, /commit message:\d+: a phone number/],
     ['a message file that is not there yet', 'git commit -F .git/later.txt', unread],
     ['a message file too long to read', 'git commit -F .git/long.txt', unread],
