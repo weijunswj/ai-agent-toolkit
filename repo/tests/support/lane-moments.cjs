@@ -55,6 +55,12 @@ const said = (t, w, right) => {
   const free = offers(t, w, right + 1), none = offers(t, w, right), queue = w.ok('show --queue').lanes.cycles.length;
   return { queue, start: w.start(FREE, 'G0', 'g0-more').error?.code ?? 'starts', none, free };
 };
+// The same with no lane more, and with what the turn end says is in use, UNKNOWN where it names no number.
+const UNKNOWN = 'not known';
+const answers = (t, w, right) => {
+  const end = ends(t, w), queue = w.ok('show --queue').lanes.cycles.length, at = Math.max(1, right === UNKNOWN ? queue : right); w.lanes(at);
+  return { queue, end: end ?? UNKNOWN, start: w.start(FREE, 'G0', 'g0-more').error?.code ?? 'starts' };
+};
 const ALL = right => ({ queue: right, start: 'LANE_CAP', none: 0, free: 1 });
 
-module.exports = Object.freeze({ A, B, C, ALL, later, go, build, stop, opens, aboard, world, counted, ends, inherits, keptThrough, offers, rehearsed, said });
+module.exports = Object.freeze({ A, B, C, ALL, UNKNOWN, answers, later, go, build, stop, opens, aboard, world, counted, ends, inherits, keptThrough, offers, rehearsed, said });

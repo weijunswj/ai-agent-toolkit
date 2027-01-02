@@ -8,9 +8,8 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { head } = require('./support/lane-world.cjs');
 const S = require('./support/lane-steps.cjs');
-const { A, B, C, aboard, build, counted, ends, go, inherits, keptThrough, later, opens, rehearsed, stop, world } = require('./support/lane-moments.cjs');
+const { A, B, C, UNKNOWN, aboard, answers, build, counted, ends, go, inherits, keptThrough, later, opens, rehearsed, stop, world } = require('./support/lane-moments.cjs');
 
-const UNKNOWN = 'not known';
 const step = (...prs) => w => { assert.equal(S.step(w, ...prs), 'goes on'); };
 const all = (...acts) => w => { for (const act of acts) act(w); };
 // The page of `issue` names its pull request, whose checks no pass read there.
@@ -42,7 +41,7 @@ const PLACES = {
     'a second one open, which the builder can have made': [2, w => { named(w); opens(w, 141); w.pass(A, 141, [140]); }, none],
     'its checks were not read': [2, w => { named(w); w.checking.delete(140); unread(w, A, 140); unread(w, B, 140); }, none],
     'it was named since the last whole read': [2, w => { build(w, 'a'); build(w, null, B); opens(w, 140, [A, B]); w.pass(B, 140); w.pass(A, 140); }, w => { later(w); w.back(B, `g1-${B}`, head(140)); later(w); stop(w, null, B); }],
-    'the other task has it on no page, and it runs beside that builder': [1, w => { opens(w, 149, [A], false); build(w, 'a'); build(w, null, B); opens(w, 140, [A, B]); w.back(B, `g1-${B}`, head(140)); later(w); stop(w, null, B); w.pass(A, 149, [140]); }, none],
+    'the other task has it on no page, and it runs beside that builder': [2, w => { opens(w, 149, [A], false); build(w, 'a'); build(w, null, B); opens(w, 140, [A, B]); w.back(B, `g1-${B}`, head(140)); later(w); stop(w, null, B); w.pass(A, 149, [140]); }, none, '1/1', '1/1'],
   },
   'programme-lane-cycles.cjs pulls: an open one that a page only lists adds none, but its landing step does': {
     'a step of it': [2, older(140), step(140), '1/1', null],
@@ -104,19 +103,19 @@ const PLACES = {
     'its blocker is done': [UNKNOWN, all(returned(A, 140), plan(C), waits(A, B)), done(B), '2/1', '2/1'],
     'a second job of it is at work': [UNKNOWN, w => { build(w, 's'); returned(A, 140)(w); waits(A, B)(w); }, done(B), '2/1', '2/1'],
     'a write on it while it waits': [UNKNOWN, all(returned(A, 140), waits(A, B), plan(C)), S.patched(A, { next_action: 'Controller: reads it' }), '1/1', '1/1'],
-    'a write on a third task changes nothing of it': [2, all(returned(A, 140), waits(A, B), plan(C)), plan(B), '2/1', null],
+    'a write on a third task': [UNKNOWN, all(returned(A, 140), waits(A, B), plan(C)), plan(B), '2/1', '2/2'],
     'a second write after one that left it not known': [UNKNOWN, all(returned(A, 140), plan(C), waits(A, B)), all(done(B), w => { later(w); stop(w, null, C); }), '1/1', '1/0'],
   },
   'programme-attention-cache.cjs withWork: a landing of one that two tasks have hangs on whose it is': {
     'the other task is written': [UNKNOWN, w => { landing(A, 140)(w); w.pass(B, 140); }, plan(B), '2/1', '2/2'],
     'it is written itself': [UNKNOWN, w => { landing(A, 140)(w); w.pass(B, 140); }, S.patched(A, { next_action: 'Controller: lands it' }), '1/1', '1/1'],
-    'a task that does not have it': [2, w => { landing(A, 140)(w); w.pass(B, 140); }, plan(C), '2/1', null],
+    'a task that does not have it': [UNKNOWN, w => { landing(A, 140)(w); w.pass(B, 140); }, plan(C), '2/1', '2/2'],
     'no other task has it': [2, landing(A, 140), all(plan(B), S.patched(A, { next_action: 'Controller: lands it' })), '2/1', null],
-    'the builder of another returns at its head, and its page does not list it': [2, w => { build(w, null, B); landing(A, 140)(w); }, w => { later(w); w.back(B, `g1-${B}`, head(140, 2)); }],
+    'the builder of another returns at its head, and its page does not list it': [UNKNOWN, w => { build(w, null, B); landing(A, 140)(w); }, w => { later(w); w.back(B, `g1-${B}`, head(140, 2)); }, '2/2', '2/2'],
     'the other task is finished': [UNKNOWN, w => { landing(A, 140)(w); plan(C)(w); w.pass(B, 140); }, done(B), '2/2', '2/2'],
     'a fix round of another task starts on it': [UNKNOWN, w => { landing(A, 140, [A, B])(w); opens(w, 145, [B], false); w.pass(B, 145, [140]); }, w => go(w, B, 'G1', 'g1-fix-140', { fix: 140 }), '1/1', '1/1'],
     'the builder of another task returns on it, which its page lists': [UNKNOWN, w => { landing(A, 140, [A, B])(w); opens(w, 145, [B], false); build(w, null, B); w.pass(B, 145, [140]); }, w => { later(w); w.back(B, `g1-${B}`, head(140, 2)); }, '1/2', '1/1'],
-    'the page of the other task only lists it': [2, w => { landing(A, 140)(w); opens(w, 145, [B], false); w.pass(B, 145, [140]); }, plan(B), '2/1', null],
+    'the page of the other task only lists it': [UNKNOWN, w => { landing(A, 140)(w); opens(w, 145, [B], false); w.pass(B, 145, [140]); }, plan(B), '2/1', '2/2'],
   },
   'programme-attention-cache.cjs withPatched: a write that came while a whole read ran stays in what it saves': {
     'a plan started': [1, none, S.midPass(plan(B)), '1/0', null],
@@ -127,10 +126,6 @@ const PLACES = {
   },
 };
 
-const answers = (t, w, right) => {
-  const end = ends(t, w), queue = w.ok('show --queue').lanes.cycles.length, at = Math.max(1, right === UNKNOWN ? queue : right); w.lanes(at);
-  return { queue, end: end ?? UNKNOWN, start: w.start(280, 'G0', 'g0-more').error?.code ?? 'starts' };
-};
 for (const [place, inputs] of Object.entries(PLACES)) for (const [what, [right, before, after, main, branch]] of Object.entries(inputs)) test(`${place}: ${what}: ${right}`, t => {
   const w = world(); w.cached(); before(w); later(w); w.cached(); later(w); after(w); later(w);
   const { queue, end, start } = answers(t, w, right);

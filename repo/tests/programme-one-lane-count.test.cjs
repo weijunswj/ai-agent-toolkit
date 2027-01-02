@@ -159,16 +159,16 @@ test('row 479: the file keeps the facts that the lanes are counted from, which e
   const deps = { attentionDir: dir, now: () => new Date(NOW).toISOString() };
   let n = 0;
   const write = part => { const name = `acme/app${n += 1}`; cache.writeCache(name, { complete: true, net: [], lanes: { picks: [], chores: { items: [], count: 0 }, ...part } }, deps); const { lanes, lanes_unknown: unknown } = cache.readCache(name, deps); return lanes ? [inUse(lanes), lanes.work, lanes.prs, lanes.patched] : unknown; };
-  const pull = { pr: 30, work: true, known: true, moves: 'checks', train: null, landing: false }, job = { assignment: 'g1-3', on: [30], may: [] };
+  const HEAD = '30'.padEnd(40, 'a'), pull = { pr: 30, heads: [HEAD], work: true, known: true, moves: 'checks', train: null, landing: false }, job = { assignment: 'g1-3', on: [30], may: [] };
   const lane = { issue: 3, named: [30], jobs: [job], pulls: [pull] }, alone = { issue: 9, named: [], jobs: [{ assignment: 'g0-9', on: [], may: [] }], pulls: [] }, patched = [{ issue: 3, at: deps.now() }];
   const bare = { ...lane, issue: 6, jobs: [] }, aboard = { issue: 6, named: [60], jobs: [], pulls: [{ ...pull, pr: 60, moves: null, train: { pr: 30, moves: 'checks' } }] };
   // One lane a pull request that runs and the job on it, and none for a member of a train that has one.
-  for (const [work, lanes] of [[[], 0], [[lane, alone], 2], [[lane, bare], 1], [[bare], 1], [[lane, aboard], 1], [[{ ...lane, held: 'waits' }, { ...alone, held: 'prs' }], 2]]) assert.deepEqual(write({ work, prs: [30, 60], patched }), [lanes, work, [30, 60], patched], JSON.stringify(work));
+  for (const [work, lanes] of [[[], 0], [[lane, alone], 2], [[lane, bare], 1], [[bare], 1], [[lane, aboard], 1], [[{ ...lane, held: true }, { ...alone, held: [30] }], 2], [[{ ...lane, named: [HEAD], jobs: [{ ...job, on: [HEAD] }] }], 1]]) assert.deepEqual(write({ work, prs: [30, 60], patched }), [lanes, work, [30, 60], patched], JSON.stringify(work));
   const many = Array.from({ length: 2001 }, (_, at) => at + 1);
   assert.deepEqual(write({ work: [lane], prs: many.slice(1) })[2], many.slice(1), 'hundreds of open pull requests');
   assert.equal(write({ work: [lane], prs: many }), 'MALFORMED', 'more than it holds');
   const jobs = change => [{ ...lane, jobs: [{ ...job, ...change }] }], pulls = change => [{ ...lane, pulls: [{ ...pull, ...change }] }];
-  for (const bad of [lane, 'x', [null], [lane, lane], [{ ...lane, issue: 'x' }], [{ ...lane, named: ['30'] }], [{ ...lane, held: 'x' }], [{ ...lane, jobs: null }], [{ ...lane, pulls: {} }], [{ ...lane, jobs: [null] }], [{ ...lane, pulls: [null] }],
-    jobs({ assignment: 7 }), jobs({ on: 30 }), jobs({ on: ['30'] }), jobs({ may: [0] }), pulls({ pr: '30' }), pulls({ work: 'x' }), pulls({ known: 1 }), pulls({ moves: 'x' }), pulls({ landing: null }), pulls({ train: 30 }), pulls({ train: { pr: 30, moves: 'x' } })]) assert.equal(write({ work: bad }), 'MALFORMED', JSON.stringify(bad));
+  for (const bad of [lane, 'x', [null], [lane, lane], [{ ...lane, issue: 'x' }], [{ ...lane, named: ['30'] }], [{ ...lane, held: 'x' }], [{ ...lane, held: false }], [{ ...lane, named: ['x'] }], [{ ...lane, jobs: null }], [{ ...lane, pulls: {} }], [{ ...lane, jobs: [null] }], [{ ...lane, pulls: [null] }],
+    jobs({ assignment: 7 }), jobs({ on: 30 }), jobs({ on: ['30'] }), pulls({ heads: null }), pulls({ heads: ['x'] }), jobs({ may: [0] }), pulls({ pr: '30' }), pulls({ work: 'x' }), pulls({ known: 1 }), pulls({ moves: 'x' }), pulls({ landing: null }), pulls({ train: 30 }), pulls({ train: { pr: 30, moves: 'x' } })]) assert.equal(write({ work: bad }), 'MALFORMED', JSON.stringify(bad));
   for (const bad of [{ prs: ['30'] }, { prs: 30 }, { patched: [{ issue: 3 }] }, { patched: [{ issue: 3, at: 'now' }] }]) assert.equal(write(bad), 'MALFORMED', JSON.stringify(bad));
 });

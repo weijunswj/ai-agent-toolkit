@@ -235,17 +235,16 @@ function landingOf({ landing }) {
 
 // What THE COUNT asks of each unfinished task (programme-lane-cycles.cjs LaneCount): a well-formed entry of it, each a task once.
 const MOVES = [null, 'checks', 'unread'], prsOf = list => Array.isArray(list) && list.length <= PRS_LIMIT && list.every(positive), saidOf = list => Array.isArray(list) && list.length <= PRS_LIMIT && list.every(said => positive(said) || SHA40.test(said));
-const isWork = entry => positive(entry?.issue) && saidOf(entry.named) && [undefined, 'waits', 'prs'].includes(entry.held) && [entry.jobs, entry.pulls].every(list => Array.isArray(list) && list.length <= PRS_LIMIT)
+const isWork = entry => positive(entry?.issue) && saidOf(entry.named) && (entry.held === undefined || entry.held === true || prsOf(entry.held)) && [entry.jobs, entry.pulls].every(list => Array.isArray(list) && list.length <= PRS_LIMIT)
   && entry.jobs.every(job => (job?.assignment === null || typeof job?.assignment === 'string') && saidOf(job.on) && prsOf(job.may))
   && entry.pulls.every(pull => positive(pull?.pr) && saidOf(pull.heads) && MOVES.includes(pull.moves) && [pull.work, pull.known, pull.landing].every(said => typeof said === 'boolean') && (pull.train === null || (positive(pull.train?.pr) && MOVES.includes(pull.train.moves))));
-// `work` with task `issue`'s entry as an accepted write left it (`own`: none once it is finished), or null where the facts do not say how many lanes that leaves: its own are not
-// known or hang on what its blockers are at; it began or ended while another task waits; or a pull request that it and another task have hangs on whose it is (`held`).
+// `work` with task `issue`'s entry as an accepted write left it (`own`: none once it is finished), or null where its own are not known, or where the facts do not say
+// how many lanes that leaves (LaneCount `sure`, asked of those before the write and after it).
 function withWork(work, issue, own) {
   if (!work || !own) return null;
-  const was = work.find(entry => entry.issue === issue), [now] = own, rest = work.filter(entry => entry.issue !== issue), waits = entry => entry?.held === 'waits';
-  const has = (entry, number) => Boolean(entry) && entry.pulls.some(({ pr, work: its }) => pr === number && its), hangsOn = (entry, others) => Boolean(entry?.held) && entry.pulls.some(({ pr }) => others.some(other => has(other, pr)));
-  if (waits(now) || hangsOn(now, rest) || rest.some(entry => (waits(entry) && !was !== !now) || hangsOn(entry, [was, now]))) return null;
-  return [...rest, ...own].sort((a, b) => a.issue - b.issue);
+  const { LaneCount } = require('./programme-lane-cycles.cjs');
+  if (!new LaneCount([...work, ...own]).sure) return null;
+  return [...work.filter(entry => entry.issue !== issue), ...own].sort((a, b) => a.issue - b.issue);
 }
 
 // What the lanes in use are counted from, the next tasks for a free lane, the controller's chores, the held tasks and the builds: { work,

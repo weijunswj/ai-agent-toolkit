@@ -1,6 +1,5 @@
 'use strict';
 
-const { isDeepStrictEqual } = require('node:util');
 const { MAIN, isSha, sliceText, taskPrHeads } = require('./programme-jobs.cjs');
 const { QUIET_HOURS } = require('./programme-quiet.cjs');
 const { checksMove, openPrFact } = require('./programme-open-prs.cjs');
@@ -24,8 +23,8 @@ const sorted = (list, ...keys) => [...list].sort((a, b) => keys.reduce((said, ke
 
 // THE COUNT, asked of facts alone, one entry an unfinished task (LaneCycles work): { issue, named, jobs, pulls, held }. `named` are the pull requests a return, a review or a fix round of it is on, each its number, or the head of a return that no pass has read for this task. `jobs` are those of its jobs that move, each { assignment, on, may }:
 // the gate at work or null, those of `named` and of its page that the record names for it, the surest first, and those its builder can have made by the task's document alone. `pulls` are the open ones it lists, each { pr, heads, work, known, moves, train, landing }: `heads` are those its page knows of it, `work` is whether it is the task's work, by its record
-// or as one that a job of it can have made, and so is each that `named` holds; the rest is what it does by itself as the task read it. `held`, left out for none, is why another task's write can change the rest of its entry: 'waits' on
-// what holds the task, or 'prs', whose its pull requests are.
+// or as one that a job of it can have made, and so is each that `named` holds; the rest is what it does by itself as the task read it. `held`, left out for none, is what of its entry only the whole record can say (`sure`):
+// true, whether it moves at all, or the pull requests whose landing is under way.
 // So what one task's record says of another's pull request is asked anew each time, and no answer is kept that another task's write makes old.
 class LaneCount {
   #work; #listed; #whose;
@@ -41,6 +40,10 @@ class LaneCount {
 
   // Whether no other task's record names pull request `number`, and none of its own does by a head that only another page knows, so that one of task `issue`'s jobs can have made it.
   unnamed(issue, number) { return !this.#work.some(task => task.named.some(said => (task.issue !== issue || isSha(said)) && this.number(said) === number)); }
+  // Whether these facts still say how many lanes are in use after a write on one task, in the facts before it and after it. Not where a task that waits for a task or a pull request, met or not, has a job between two chats or a landing under way: that wait ends both, and
+  // what it waits for is at is in another task's record. Nor where a landing is under way on a pull request that a second task names or lists: whose it is decides whether it lands. Everywhere else what moves is in the facts (programme-maker-waits.test.cjs asks every small world).
+  // The failure it prevents: a number guessed from the facts alone offered a lane at the turn end that the start then refused.
+  get sure() { return !this.#work.some(({ issue, held }) => held === true || (held || []).some(number => !this.unnamed(issue, number) || this.#work.some(task => task.issue !== issue && task.pulls.some(({ pr }) => pr === number)))); }
   // Whether `job`, one that moves, stands for it: the one the record names for it, or where there is none each that its builder can have made.
   #standsFor({ issue, on, may }, number) { return on === null ? may.includes(number) && this.unnamed(issue, number) : on === number; }
 
@@ -98,7 +101,7 @@ class LaneCount {
 // room; running builds on blocked tasks were counted nowhere, so a start went past the cap; and a pull request two tasks track went to
 // the lower task whoever built it.
 // `rules` are the programme's own readers of a task (programme-state.cjs): { isFinished, reopened, heldByTask, jobsOf, gateSessionOpen,
-// reviewEnded, handOver, jobWork, assignmentRole }. `board` holds the board's facts (boardFacts).
+// reviewEnded, handOver, jobWork, assignmentRole, waits }. `board` holds the board's facts (boardFacts).
 class LaneCycles {
   #rules;
   constructor(rules) { this.#rules = rules; Object.freeze(this); }
@@ -115,13 +118,15 @@ class LaneCycles {
     return count.of([...steps, { prs }]).lanes === count.of(steps).lanes;
   }
 
-  // What THE COUNT asks of each task (LaneCount). With `holds` each entry says what of it hangs on other tasks (`held`): it is asked again as if nothing held its task, as if all its blockers did, and as if its pull requests were another's.
+  // What THE COUNT asks of each task (LaneCount). With `holds` each entry says what of it hangs on other tasks (`held`), asked as if nothing held its task and its pull requests were nobody else's, so that what a wait has ended already is seen too.
   work(parent, docs, board, { holds = false } = {}) {
-    const of = facts => LaneCycles.#work(this.#jobs(parent, docs, facts), board.now), work = of(board);
+    const work = LaneCycles.#work(this.#jobs(parent, docs, board), board.now);
     if (!holds) return work;
-    const as = (unblocked, others) => of({ ...board, unblocked: new Set(unblocked), finished: new Set(), tracked: { get: () => others }, makers: () => ({ of: () => [], elsewhere: () => others[0] ?? null }) });
-    const all = parent.outcomes.map(({ issue }) => issue), [free, blocked, lent] = [as(all, []), as([], []), as(all, [NaN])];
-    return work.map((entry, at) => { const held = !isDeepStrictEqual(free[at], blocked[at]) ? 'waits' : !isDeepStrictEqual(free[at], lent[at]) ? 'prs' : null; return held ? { ...entry, held } : entry; });
+    const free = this.#jobs(parent, docs, { ...board, unblocked: new Set(parent.outcomes.map(({ issue }) => issue)), tracked: new Map(), makers: () => ({ of: () => [], elsewhere: () => null }) });
+    return work.map(entry => {
+      const of = free.filter(({ outcome }) => outcome.issue === entry.issue), [{ doc, underWay }] = of, held = this.#rules.waits(doc) && (underWay.size > 0 || of.some(({ moves }) => moves === 'handover')) ? true : underWay.size ? [...underWay] : null;
+      return held ? { ...entry, held } : entry;
+    });
   }
 
   // Every cycle of each task: Map<issue, cycles>, so the board and a refused start never disagree. A task not in it has none.

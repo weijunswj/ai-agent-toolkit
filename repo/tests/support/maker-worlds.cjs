@@ -153,7 +153,7 @@ function record(world, { own, order, pulls, turned }, { valid = false } = {}) {
   const other = { number: ELSEWHERE, state: 'OPEN', checks: 'GREEN', opened: iso(0), pushed: iso(0) }, second = theSecond(world), issue = secondOf(world), waits = first => ({ blockers: world.wait && world.wait.first === first ? [`${blockerOf(world)}: it is needed first`] : [] });
   const turn = list => (turned ? [...list].reverse() : list);
   const a = document(A, jobs, turn([...mine, ...free, ...(world.tracks === ELSEWHERE ? [other] : [])]), world.tracks, waits(true));
-  const on = free.find(pr => pr.number === world.on), landed = { number: 139, state: 'MERGED', checks: 'GREEN', opened: iso(-5), pushed: iso(-5) };
+  const on = [...free, ...mine].find(pr => pr.number === world.on), landed = { number: 139, state: 'MERGED', checks: 'GREEN', opened: iso(-5), pushed: iso(-5) };
   const theirs = turn(second.jobs.map(({ kind, since }, at) => ({ kind, key: `b${at}`, own: second.its ? world.on : null, at: since, fresh: second.page === 'never' }))).map((entry, at) => ({ ...entry, name: at ? `job-b${at}` : 'main' }));
   const b = document(issue, [...theirs, ...(second.own ? [{ kind: 'landed', key: 'b', own: 139, at: -6, name: 'main' }] : []), ...(world.tracks === ELSEWHERE ? [{ kind: 'accepted', key: 'c', own: ELSEWHERE, at: -5, name: 'other' }] : [])],
     turn([...(on && !second.page ? [on] : []), ...(second.own ? [landed] : []), ...(world.tracks === ELSEWHERE ? [other] : [])]), second.tracks ? world.on : null, { ...waits(false), heads: second.page === 'dropped' ? [on] : [] });
@@ -193,8 +193,8 @@ function buildsOf(world) {
     ...second.jobs.map(({ kind, since }, at) => fact(`b${at}`, kind, { own: second.its ? world.on : null, began: number => since < openedAt(pull(number).slot, number - 140), lists: number => world.on === number, reading: world.on }))];
 }
 
-// Whether the turn end's file may say a number after a write, by the facts alone: not while a task that waits, whatever for and met or not, has a job between two chats or a landing under way, as what holds it is another task's to say.
-function sayable(world, builds) { return !world.wait || !builds.some(({ id, between, lands }) => (typeof id === 'number') === world.wait.first && (between || lands)); }
+// Whether the turn end's file may say a number after a write, by the facts alone: not while a task that waits, whatever for and met or not, has a job between two chats or a landing under way, as what holds it is another task's to say; nor while the one that lands is the second task's too, as whose it is decides whether it lands.
+function sayable(world, builds) { return !builds.some(({ id, own, between, lands }) => (world.wait && (typeof id === 'number') === world.wait.first && (between || lands)) || (lands && own === world.on)); }
 // Whether a wait holds the first task (`first`), or the second: on a task until that one ends, and on a pull request unless it is that task's own, so one that its own page lists, and that the other has no job on or a gate of its own returned on.
 function holds(world, first, builds, over = []) {
   const { wait } = world;
@@ -256,14 +256,19 @@ function wrongs(world, { whole = false } = {}) {
 function* waiting() {
   const sets = [...Object.keys(KINDS).map(kind => [kind]), ['work', 'work'], ['returned', 'work'], ['returned', 'returned'], ['fix', 'work'], ['checked', 'returned']], seconds = ['tracks', 'works since before', ...Object.keys(ITS)];
   const waits = [null, ...[true, false].flatMap(first => Object.keys(WAITS).map(on => ({ first, on })))];
+  const world = (turn, kinds, second, on, wait) => {
+    const open = 1 + turn % 2, pulls = Array.from({ length: open }, (_, nth) => ({ slot: (turn + nth) % (kinds.length + 1), moves: (turn + nth) % 3 !== 0, look: (turn + nth) % 4, unread: turn % 7 === 0 }));
+    return { kinds, pulls, tracks: [140, null, ...kinds.flatMap((kind, at) => (KINDS[kind].own === 'OPEN' ? [ownOf(at)] : []))][turn % 3] ?? null, second, on, unread: turn % 7 === 0 ? 'all' : null, wait };
+  };
   let turn = 0;
   for (const kinds of sets) for (const second of seconds) for (const wait of waits) {
     // Whose the shared one is must be plain, so a wait on it stands only beside a job whose record names its number: whether a wait holds its task is not asked by a head that only another page knows.
     if (!(wait || ITS[second]?.page) || (wait?.on === 'shared' && !(ITS[second] && !(ITS[second].page === 'never' && ITS[second].jobs[0].kind !== 'fix') && (wait.first || !ITS[second].page)))) continue;
     turn += 1;
-    const open = 1 + turn % 2, pulls = Array.from({ length: open }, (_, nth) => ({ slot: (turn + nth) % (kinds.length + 1), moves: (turn + nth) % 3 !== 0, look: (turn + nth) % 4, unread: turn % 7 === 0 }));
-    yield { kinds, pulls, tracks: [140, null, ...kinds.flatMap((kind, at) => (KINDS[kind].own === 'OPEN' ? [ownOf(at)] : []))][turn % 3] ?? null, second, on: 140, unread: turn % 7 === 0 ? 'all' : null, wait };
+    yield world(turn, kinds, second, 140, wait);
   }
+  // The one that lands is the one the second task has to do with.
+  for (const kinds of [['lands'], ['lands', 'work']]) for (const second of seconds) for (const wait of waits) if (wait?.on !== 'shared') yield world(turn += 1, kinds, second, ownOf(0), wait);
 }
 
 function asked(environment = process.env) {

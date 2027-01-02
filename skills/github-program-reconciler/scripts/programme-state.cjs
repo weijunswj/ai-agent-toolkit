@@ -3320,7 +3320,7 @@ const lanePick = row => row.number !== null && !row.aboard && (Boolean(row.landi
 // The pull request cycles that hold a lane now, the open ones that hold none, and the lanes on each task: one count, which the
 // lane cap, `show --queue`, the turn end and the board all read (programme-lane-cycles.cjs).
 function laneCycles() {
-  return new (require('./programme-lane-cycles.cjs').LaneCycles)({ byNumber: queueNumbers.byNumber, isFinished, reopened, heldByTask, jobsOf, gateSessionOpen, jobWork, assignmentRole, reviewEnded: IdleStatus.reviewEnded, handOver: (...args) => idleStatus().handOver(...args), underWay: (...args) => idleStatus().underWay(...args) });
+  return new (require('./programme-lane-cycles.cjs').LaneCycles)({ byNumber: queueNumbers.byNumber, isFinished, reopened, heldByTask, waits: doc => holdingWaits(doc).some(({ wait }) => ['task', 'pr'].includes(wait?.kind)), jobsOf, gateSessionOpen, jobWork, assignmentRole, reviewEnded: IdleStatus.reviewEnded, handOver: (...args) => idleStatus().handOver(...args), underWay: (...args) => idleStatus().underWay(...args) });
 }
 const liveCycles = (parent, docs, board, steps) => laneCycles().live(parent, docs, board, steps);
 const waitingCycles = (parent, docs, board) => laneCycles().waiting(parent, docs, board);
