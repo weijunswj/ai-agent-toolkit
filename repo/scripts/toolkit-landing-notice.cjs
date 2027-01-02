@@ -32,6 +32,7 @@ const LANDED = /^\W*(?:also )?(?:(?:task )?auto-merge\b[^.]{0,40}\blanded\b|(?:(
 // Every word a way back needs; with any other word in it the words are about something else ("Undo the setting first"). What was
 // merged or released is a thing only behind "the", "that" and their like, or as a commit by its own number, else it is a second
 // act ("Revert it and merge PR 10."): a landing notice all the same (ANY_BACK), with its line named (actsToo).
+// No copy of UNDO_WORDS (toolkit-own-words.cjs): that one asks whether any line needs nothing of the owner, this one what a landing says.
 const BACK = /^\W*(?:(?:to|you can|you['\u2019]d|it can be|and|can be)\s+)*(?:undo(?:ne)?|revert(?:ing|ed)?)\b/i;
 const THINGS = '(?:(?:merge )?(?:commits?|trains?)|merges?|landing|version|release|patch)';
 const backWords = things => new RegExp(String.raw`\b(?:to|you(?:['\u2019]d)?|can|be|undo(?:es|ne)?|revert(?:s|ing|ed)?|the|that|this|it|its|them|both|each|either|all|by|with|an?|new|one|${things}|PRs?(?! ?#?\d)|pull requests?|on|in|through|via|main|or|of|and|back|own)\b|https?://\S+|(?:#|\bPRs? #?)\d+\b|\b[0-9a-f]{7,40}\b`, 'gi');

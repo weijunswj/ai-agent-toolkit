@@ -11,12 +11,12 @@ const path = require('node:path');
 const test = require('node:test');
 
 const ROOT = process.env.OWNER_STEPS_ROOT || path.join(__dirname, '..', '..');
-const { HOLDS, KINDS, LIST, SAMPLES, UNDO, before, cap, noticesOf, ordersAsked, readersOf } = require('./support/landing-answers.cjs');
+const { HOLDS, KINDS, LIST, OWN, SAMPLES, TOLD, UNDO, before, cap, noticesOf, ordersAsked, readersOf } = require('./support/landing-answers.cjs');
 const { controller } = require(path.join(ROOT, 'repo/tests/support/owner-lists-fixture.cjs'));
 const { WHOLE_ONLY = [] } = require(path.join(ROOT, 'repo/scripts/toolkit-landing-notice.cjs'));
 const { names, passes } = readersOf(ROOT);
 
-const HARMLESS = 'a harmless landing', OWN = 'an ask in a sentence of its own beside one';
+const HARMLESS = 'a harmless landing';
 // The turn end as a controller's chat meets it, with the step of LIST kept from the turn before.
 const turnEnd = t => { const fx = controller(t); fx.end(LIST.trim()); return reply => fx.end(reply).outcome === 'STEP_UNCLEAR'; };
 
@@ -28,16 +28,34 @@ test('the rule (row 331): each harmless sentence has a sample and is silent alon
   assert.deepEqual(HOLDS.filter(([, put]) => names(LIST + put('To undo it, revert PR 9'))).map(([layout]) => layout), []);
 });
 
-for (const kind of Object.keys(KINDS).filter(name => name !== HARMLESS)) test(`red-first, the rule (row 331): what was named is named, in every layout: ${kind}`, () => {
-  const was = before(kind), alone = kind === OWN ? before('the same without the harmless one') : () => true;
-  const lost = noticesOf(kind).filter(({ reply }, at) => was(at) && alone(at) && !names(reply));
+for (const kind of Object.keys(KINDS).filter(name => name !== HARMLESS && name !== OWN)) test(`red-first, the rule (row 331): what was named is named, in every layout: ${kind}`, () => {
+  const was = before(kind), lost = noticesOf(kind).filter(({ reply }, at) => was(at) && !names(reply));
   assert.deepEqual([lost.length, lost.slice(0, 10).map(({ layout, text }) => `${layout}: ${text}`)], [0, []]);
 });
 
-test('red-first, the general reader by itself (row 331): it passes no order to undo something that it named before', () => {
+// An ask in a sentence of its own is quiet with the harmless one where the old answer let the ask itself pass. Beyond that one
+// gap is known (row 518): beside a way back told through the controller, where the old answer is quiet too with UNDO in the
+// place of that way back. Both numbers stand exactly, so neither can grow unseen.
+const PASSED_ALONE = 156, KNOWN_GAP = { 'it is not signed': 22 };
+test(`the rule (row 331): what was named is named, in every layout: ${OWN}, but for the gap of row 518`, () => {
+  const [was, alone, swapped] = [OWN, 'the same ask alone', 'the same ask beside UNDO'].map(before);
+  const quiet = noticesOf(OWN).map((notice, at) => ({ ...notice, at })).filter(({ reply, at }) => was(at) && !names(reply));
+  const more = quiet.filter(({ at }) => alone(at)), isGap = ({ text, at }) => TOLD.test(text) && !swapped(at);
+  assert.deepEqual(more.filter(notice => !isGap(notice)).map(({ layout, text }) => `${layout}: ${text}`), []);
+  const asks = more.map(({ text }) => text.split('. ').find(sentence => !TOLD.test(sentence)).toLowerCase());
+  assert.deepEqual([Object.fromEntries([...new Set(asks)].map(ask => [ask, asks.filter(other => other === ask).length])), quiet.length - more.length], [KNOWN_GAP, PASSED_ALONE]);
+});
+
+test('the gap of row 518 holds no order: one beside a way back told through the controller is named, in front of it and behind it', () => {
+  const told = SAMPLES.filter(text => TOLD.test(text)).map(cap);
+  const texts = ['Sign it', 'Please sign it', 'You still have to sign it'].flatMap(order => told.flatMap(back => [`${back}. ${order}`, `${order}. ${back}`]));
+  assert.deepEqual(texts.flatMap(text => HOLDS.filter(([, put]) => !names(LIST + put(text))).map(([layout]) => `${layout}: ${text}`)), []);
+});
+
+test('red-first, the general reader by itself (row 331): its list for a way back is the old one, and it answers every order to undo something as before', () => {
   const was = before('the general reader by itself');
-  const lost = ordersAsked().filter((order, at) => !was(at) && passes(order));
-  assert.deepEqual([lost.length, lost.slice(0, 10)], [0, []]);
+  const unlike = ordersAsked().filter((order, at) => was(at) !== passes(order));
+  assert.deepEqual([unlike.length, unlike.slice(0, 10)], [0, []]);
 });
 
 // Both findings of the fourth review of PR 2531, and the fourth place itself on a line under the landing.

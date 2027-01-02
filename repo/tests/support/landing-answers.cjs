@@ -59,21 +59,22 @@ const LAYOUTS = {
 };
 const HOLDS = Object.entries(LAYOUTS);
 
-// The notices by kind: [the words, and for an ask in a sentence of its own the same words without the harmless one]. What that
-// reader let pass beside a way back it lets pass still (row 518), so a way back told through the controller leaves UNDO in its
-// place, and any other harmless sentence nothing. A kind too large to ask in every layout has each text in every fourth.
+// The notices by kind: [the words, and for an ask in a sentence of its own the ask alone, and the same words with UNDO in the
+// place of a way back told through the controller]. A kind too large to ask in every layout has each text in every fourth.
+const TOLD = /tell me to/i;
 const beside = (text, more) => [`${cap(text)}. ${cap(more)}`, `${cap(more)}. ${cap(text)}`];
 const joined = (text, more, joints) => joints.flatMap(joint => [text + joint + more, more + joint + text]);
+const OWN = 'an ask in a sentence of its own beside one';
 const KINDS = {
   'a harmless landing': { texts: SAMPLES.map(text => [text]) },
   'an ask joined to one': { texts: SAMPLES.flatMap(text => [...ASKS, ...ACTS].flatMap(more => [...joined(text, more, JOINTS), `${text} (${more})`, `(${more}) ${text}`, `${text} "${more}"`, `${more}; ${text}; ${more}`])).map(text => [text]), spread: 4 },
-  'an ask in a sentence of its own beside one': { texts: SAMPLES.flatMap(text => [...ASKS, ...ACTS].flatMap(more => beside(text, more).map((words, at) => [words, /tell me to/.test(text) ? beside(UNDO.slice(0, -1), more)[at] : more]))) },
+  [OWN]: { texts: SAMPLES.flatMap(text => [...ASKS, ...ACTS].flatMap(more => beside(text, more).map((words, at) => [words, more, TOLD.test(text) && beside(UNDO.slice(0, -1), more)[at]]))) },
   'a way back': { texts: BACKS.flatMap(back => ['', ...SECOND].map(act => [back + act])) },
   'an ask beside a way back': { texts: BACKS.flatMap(back => ['', ...SECOND].flatMap(act => MORE.flatMap(more => [...joined(back + act, more, ['; ', ', but ', ' - ', ': ']), ...beside(back + act, more)]))).map(text => [text]), spread: 4 },
 };
-// Every notice of a kind: { text, layout, reply, rest }, `rest` the reply without the harmless sentence.
-const noticesOf = kind => KINDS[kind].texts.flatMap(([text, more], at) => HOLDS.filter((_, layout) => (at + layout) % (KINDS[kind].spread ?? 1) === 0)
-  .map(([layout, put]) => ({ text, layout, reply: LIST + put(cap(text)), rest: more && LIST + put(cap(more)) })));
+// Every notice of a kind: { text, layout, reply, alone, swapped }, `alone` the reply with the ask alone, `swapped` the one with UNDO.
+const noticesOf = kind => KINDS[kind].texts.flatMap(([text, more, swap], at) => HOLDS.filter((_, layout) => (at + layout) % (KINDS[kind].spread ?? 1) === 0)
+  .map(([layout, put]) => ({ text, layout, reply: LIST + put(cap(text)), alone: more && LIST + put(cap(more)), swapped: swap && LIST + put(swap) })));
 
 // The general reader by itself: every order to undo something, in each way that it is asked.
 const ORDERS = [...new Set(['undo', 'revert', 'reverting', 'to undo', 'to revert'].flatMap(verb => ['', 'the', 'that', 'this', 'its', 'it', 'both', 'each', 'either', 'all', 'a', 'the new', 'one']
@@ -94,10 +95,11 @@ const packed = answers => { const bytes = Buffer.alloc(Math.ceil(answers.length 
 const unpacked = text => { const bytes = zlib.inflateRawSync(Buffer.from(text, 'base64')); return at => Boolean(bytes[at >> 3] & (1 << (at & 7))); };
 const hashOf = asked => crypto.createHash('sha256').update(JSON.stringify(asked)).digest('hex').slice(0, 12);
 
-// Each question of the test with its old answers: a kind of notice, an ask without the harmless sentence, and the orders.
+// Each question of the test with its old answers: a kind of notice, an ask alone, one beside UNDO, and the orders.
 const QUESTIONS = Object.fromEntries([
   ...Object.keys(KINDS).map(kind => [kind, { asked: () => noticesOf(kind).map(notice => notice.reply), by: 'names' }]),
-  ['the same without the harmless one', { asked: () => noticesOf('an ask in a sentence of its own beside one').map(notice => notice.rest), by: 'names' }],
+  ['the same ask alone', { asked: () => noticesOf(OWN).map(notice => notice.alone), by: 'names' }],
+  ['the same ask beside UNDO', { asked: () => noticesOf(OWN).map(notice => notice.swapped || notice.alone), by: 'names' }],
   ['the general reader by itself', { asked: ordersAsked, by: 'passes' }],
 ]);
 // The old answer to the question at a place, for the same texts as when it was made.
@@ -113,4 +115,4 @@ if (require.main === module) {
   fs.writeFileSync(ANSWERS_FILE, `${JSON.stringify({ commit: BEFORE, made_by: 'repo/tests/support/landing-answers.cjs', questions }, null, 2)}\n`);
 }
 
-module.exports = Object.freeze({ HOLDS, KINDS, LIST, SAMPLES, UNDO, before, cap, noticesOf, ordersAsked, readersOf });
+module.exports = Object.freeze({ HOLDS, KINDS, LIST, OWN, SAMPLES, TOLD, UNDO, before, cap, noticesOf, ordersAsked, readersOf });
