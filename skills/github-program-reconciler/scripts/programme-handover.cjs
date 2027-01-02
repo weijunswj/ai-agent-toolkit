@@ -25,6 +25,8 @@ const TITLE_LIMIT = 120;
 const EVIDENCE_LIMIT = 20;
 // As many as leave every decision listed that stood in the newest five before records without a tag were read too.
 const DECISIONS = 8;
+// How many comments a line of left-out or unread ones links.
+const LINKED = 5;
 const FINDINGS = 10;
 const PATH_DEPTH = 8;
 // A path on someone's computer: a drive letter, a home folder or a user profile.
@@ -203,14 +205,16 @@ function writeFile(transport, store, file, text, previous, { checked = false } =
 }
 
 // The recent decisions on an issue, newest first, as the lines of RECENT DECISIONS: those by accounts that
-// can write here (decision-history.cjs decisions), the newest under each topic, and as many owner records without one, so
-// neither kind crowds the other out. One whose author could not be read is neither
+// can write here (decision-history.cjs decisions), the newest under each topic, and as many owner records without one that no
+// later record here replaced, so neither kind crowds the other out. One whose author could not be read is neither
 // shown as a decision nor left out in silence: its link is, beside the older one it may replace. A summary that would hold
 // a path on a computer or a secret shape is withheld behind its link, so one comment cannot block the whole file.
 // `list` holds comments bound to the reader of who can write here.
 function recentDecisions(state, history, binding, issue, list) {
-  const options = { repo: binding.repository, prefix: binding.record_prefix }, unheard = history.unheardText(history.unheard(issue, list, options));
-  const said = history.decisions(issue, list, options)
+  const options = { repo: binding.repository, prefix: binding.record_prefix }, ours = ({ comment }) => standing(comment) !== 'other';
+  const unheard = history.unheardText(history.unheard(issue, list, options).filter(ours)), replacing = history.ownerReplacements(issue, list, options).filter(({ comment }) => standing(comment) === 'writer').map(({ entry }) => entry);
+  const replaced = ({ tag, record, created_at: at }) => !tag && replacing.some(entry => entry.created_at > at && entry.supersedes.includes(record));
+  const said = history.decisions(issue, list, options).filter(({ entry }) => !replaced(entry))
     .sort((a, b) => b.entry.created_at.localeCompare(a.entry.created_at) || Number(b.entry.id) - Number(a.entry.id));
   const settled = new Set(), decided = [], unread = [], other = [];
   for (const { comment, entry } of said) {
@@ -219,7 +223,7 @@ function recentDecisions(state, history, binding, issue, list) {
     if (who === 'writer') { if (entry.tag) settled.add(entry.tag); decided.push(entry); } else (who === 'unread' ? unread : other).push(entry);
   }
   // The first few records as links, the rest as a count.
-  const linked = (entries, name) => `${entries.slice(0, DECISIONS).map(entry => `[${name}](${entry.url})`).join(', ')}${entries.length > DECISIONS ? ` and ${entries.length - DECISIONS} more` : ''}`;
+  const linked = (entries, name) => `${entries.slice(0, LINKED).map(entry => `[${name}](${entry.url})`).join(', ')}${entries.length > LINKED ? ` and ${entries.length - LINKED} more` : ''}`;
   return [
     ...decided.map(entry => `- ${entry.tag ? `${unsafe(state, history.topicOf(entry)) ? 'Topic withheld' : history.topicOf(entry)} · ` : ''}${entry.date} · [${unsafe(state, entry.summary) ? 'Summary withheld: open the record' : entry.summary}](${entry.url})`),
     ...(unread.length ? [`- Not known when this was written, and it may change the list above: whether the author of ${linked(unread, 'this record')} can write here.`] : []),

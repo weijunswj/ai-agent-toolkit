@@ -6,72 +6,10 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { HOUR, MINUTE, TASK, load, page, row, world } = require('./support/row-checks-fixture.cjs');
-
-const ID = 'INT-TK421-77', OLD = 'INT-TK421-70', OTHER = 31;
-const say = (fx, body, issue = TASK, extra = {}) => { fx.later(MINUTE); return fx.github.addComment(issue, { body, createdAt: fx.now(), ...extra }); };
-const link = id => `#issuecomment-${id}`;
-
-// ---- the readers: each says whether it takes comment `id` as a decision, and `named` whether it names it at all ----
-
-const section = (text, from) => text.slice(text.indexOf(from) + from.length).split(/^## /m)[0];
-function read(text, id) {
-  const lines = text.split('\n').filter(line => line.includes(`${link(id)})`));
-  const other = /^- (?:Not read as an owner decision|Left out|Not known)|^Not read as an owner decision/;
-  return { takes: lines.some(line => line.startsWith('- ') && !other.test(line)), named: lines.length > 0 };
-}
-function trace(fx, { issue = TASK, args = [] } = {}) {
-  const gh = argv => {
-    const response = fx.github.request('GET', argv.at(-1));
-    assert.equal(response.status, 200, argv.at(-1));
-    return JSON.stringify(response.json);
-  };
-  let text = '';
-  load('decision-history.cjs').main(['--repo', 'acme/app', '--child', String(issue), '--parent', '421', '--record-prefix', 'INT-TK421-', '--full', ...args], { write: part => { text += part; } }, { gh });
-  return text;
-}
-// The heading of the trace's list that holds the comment.
-function listOf(text, id) {
-  let heading = null;
-  for (const line of text.split('\n')) { if (!line.startsWith('- ')) heading = line; else if (line.includes(`${link(id)})`)) return heading; }
-  return null;
-}
-const handed = (fx, issue = TASK) => section(fx.prints(`handover --issue ${issue}`), '## RECENT DECISIONS');
-function frozen(fx) {
-  Object.assign(fx.github.issues.get(TASK), { state: 'closed', state_reason: 'completed', closed_at: fx.now(), body: page(row(1, 'Thing 1', 'x')) });
-  say(fx, '<!-- toolkit-closing kind=story -->\nPlan in short: it is done.\n\nIt shipped.');
-  fx.patch(doc => { doc.lifecycle = 'DONE'; doc.completed_at = fx.now(); });
-  for (let i = 0; i < 4 && !fx.github.issues.get(TASK).body.includes('# RECORD'); i += 1) fx.look(25 * HOUR);
-  const text = fx.github.issues.get(TASK).body;
-  assert.ok(text.includes('## DECISIONS'), 'the page is frozen');
-  return section(text, '## DECISIONS');
-}
-const waiting = () => { const fx = world(); fx.look(); fx.patch(doc => { doc.blockers = [`owner #${TASK} after 2026-12-20: the price`]; }); fx.look(); return fx; };
-
-// What every reader makes of one comment on the task, which also says that #31 closes whole first.
-function readers(text, extra = {}) {
-  const body = `${text}\n\n#${OTHER} closes whole first.`, fx = waiting(), id = say(fx, body, TASK, extra), got = {};
-  fx.look();
-  got.wait = { takes: Boolean(fx.open('UNBLOCKED')) };
-  fx.github.issues.get(OTHER).body = page(row(1), row(2, '**PR 60 G2 L1 (wording, row):** three texts are out of date.'));
-  fx.patch(doc => { doc.blockers = [`task #${OTHER}: the new version is live`]; });
-  fx.look();
-  try { fx.ok(`dispose --finding ${fx.open('BLOCKER_WHOLE_TASK').id}`, '--reason', `${/INT-TK\d+-\d+/.exec(body)?.[0] ?? ID}: the owner closes it whole first`); got.answer = { takes: true }; } catch (error) {
-    assert.equal(error.code, 'FINDING_REASON_UNCHECKED'); got.answer = { takes: false };
-  }
-  fx.patch(doc => { doc.blockers = []; });
-  const status = JSON.parse(fx.prints(`status --issue ${TASK} --json`)), task = (status.tasks || [status])[0];
-  got.status = { takes: String(task.owner_record?.url || '').endsWith(link(id)) };
-  got.handover = read(handed(fx), id);
-  const heading = listOf(trace(fx), id);
-  got.trace = { takes: /live decisions|owner records without a topic/.test(heading), named: heading !== null };
-  got.frozen = read(frozen(fx), id);
-  return got;
-}
+const { ID, OLD, OTHER, TASK, THIRD, TOPIC, WHOLE, answered, by, frozen, handed, link, listOf, read, readers, rows, say, trace, waiting, waitsWhole, world } = require('./support/one-decision-fixture.cjs');
 
 // ---- row 421 ----
 
-const TOPIC = 'Order of work';
 const RECORDS = {
   'a topic right above it': `${TOPIC}\n---\n${ID} OWNER-DECISION: the price stays.`,
   'blank lines before and after the rule': `${TOPIC}\n\n---\n\n${ID} (OWNER-DECISION)\n\nThe price stays.`,
@@ -191,11 +129,6 @@ test('red-first (421): a topic in any words is printed as one safe line', () => 
   assert.match(handed(hidden), /^- Topic withheld · /m);
 });
 
-const rows = (fx, record) => {
-  const file = require('node:path').join(require('node:fs').mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'one-reader-')), 'rows.json');
-  require('node:fs').writeFileSync(file, JSON.stringify({ items: [{ id: 1, slice: 'S1', text: 'The price' }] }));
-  try { fx.ok(`rows --issue ${TASK} --file ${file} --record ${record}`); return 'set'; } catch (error) { return `${error.code} ${error.message}`; } finally { require('node:fs').rmSync(require('node:path').dirname(file), { recursive: true, force: true }); }
-};
 test('red-first (421): rows finds the owner\'s confirmation under blank lines, and names one that does not count', () => {
   const set = (body, extra) => { const fx = world(); fx.look(); const id = say(fx, body, TASK, extra), record = say(fx, 'Task 30 rows\n---\nINT-TK421-90: the rows.'); return [rows(fx, record), id]; };
   for (const body of ['SCOPE-CONFIRMED\n---\nINT-TK421-77: go.', `SCOPE-CONFIRMED\n\n---\n\n${ID} SCOPE-CONFIRMED: go.`, `Scope-confirmed\n\n---\n\n${ID} (OWNER-DECISION)\n\nGo.`]) assert.equal(set(body)[0], 'set', body);
@@ -210,27 +143,6 @@ test('red-first (421): rows finds the owner\'s confirmation under blank lines, a
 
 // ---- row 428: an answer that the next pass would bring back is refused, and says which comment stands against it ----
 
-const WHOLE = 'BLOCKER_WHOLE_TASK', THIRD = 32;
-const by = (on, body = `${TOPIC}\n---\nINT-TK421-79 (OWNER-DECISION) SUPERSEDES=${ID}\n\nAll go as they come.`) => fx => say(fx, body, on);
-// #30 waits on the whole of #31, as the owner decided on the programme's parent; then what happens.
-function waitsWhole(then = () => {}) {
-  const fx = world();
-  fx.github.issues.get(OTHER).body = page(row(1), row(2, '**PR 60 G2 L1 (wording, row):** three texts are out of date.'));
-  fx.github.addIssue(THIRD, { body: page(row(1)) });
-  fx.patch(doc => { doc.blockers = [`task #${OTHER}: first that one`]; });
-  fx.look();
-  say(fx, `${TOPIC}\n---\n${ID} (OWNER-DECISION)\n\n#${OTHER} closes whole first.`, 421);
-  const id = then(fx);
-  fx.look();
-  return { fx, id };
-}
-// What the command says, and whether the next pass brings the finding back.
-function answered(fx, code, reason) {
-  let said;
-  try { said = `taken: ${fx.ok(`dispose --finding ${fx.open(code).id}`, '--reason', reason).comes_back}`; } catch (error) { said = `${error.code}: ${error.message}`; }
-  if (said.startsWith('taken')) { fx.look(); said = `${fx.open(code) ? 'back, ' : 'stays, '}${said}`; }
-  return said;
-}
 const REPLACES_IT = {
   'a record on a third task': by(OTHER), 'a request there': by(OTHER, `${TOPIC}\n---\nINT-TK421-79 OWNER-DECISION WANTED: SUPERSEDES=${ID}`),
   'second in a list there': by(OTHER, `INT-TK421-79 OWNER-DECISION: SUPERSEDES=${OLD}, ${ID}. All go as they come.`), 'a task the programme does not hold': by(THIRD),

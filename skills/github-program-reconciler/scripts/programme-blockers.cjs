@@ -329,8 +329,8 @@ class BlockerFacts {
   // Whether there is one; null when there is no such issue.
   hasRecord(n, wanted) { const found = this.newest(n, wanted); return found === undefined ? null : found !== null; }
 
-  // The newest comment on issue n of that day or later that opens as an owner record and is none (decision-history unheard), or null.
-  unheardSince(n, day) { return this.once(`unheard ${n} ${day}`, () => this.said(n, since(day, null, null), 'unheard')?.[0]?.entry.url) ?? null; }
+  // The newest comment on issue n of that day or later, by an account that can write here, that opens as an owner record and is none (decision-history unheard), or null.
+  unheardSince(n, day) { return this.once(`unheard ${n} ${day}`, () => this.newest(n, since(day, null, null), 'unheard')?.url) ?? null; }
 
   // Whether issue n has an owner record made that day or later; with `naming`, one that names that task (`#<n>`); with
   // `record`, that very one; with `issues`, one that is not replaced (`replaced`).
@@ -347,11 +347,11 @@ class BlockerFacts {
   }
 
   // The tasks whose comments may replace `record`, by GitHub's search: none for a pass, which has read every task's. A search that
-  // did not answer leaves the record in `unsearched`, for the command to say so.
+  // did not answer, or not in full, leaves the record in `unsearched`, for the command to say so.
   namedOn(record) {
     if (!this.searches) return [];
     const query = encodeURIComponent(`repo:${this.repository} is:issue in:comments SUPERSEDES "${record}"`);
-    const found = this.once(`search ${record}`, () => { const { status, json } = this.request('GET', `search/issues?per_page=100&q=${query}`); return status === 200 && !json?.incomplete_results && Array.isArray(json?.items) ? json.items.map(item => item.number) : undefined; });
+    const found = this.once(`search ${record}`, () => { const { status, json } = this.request('GET', `search/issues?per_page=100&q=${query}`); return status === 200 && !json?.incomplete_results && json?.total_count === json?.items?.length ? json.items.map(item => item.number) : undefined; });
     if (!found) this.unsearched.add(record);
     return found || [];
   }
@@ -372,8 +372,8 @@ class BlockerFacts {
     return this.once(`note ${record} ${issue} ${issues}`, () => {
       const stood = issues.flatMap(n => (this.said(n, entry => (record ? entry.record === record : n === issue || namesTask(entry, issue))) || []).slice(0, 1)).map(({ entry }) => entry);
       const old = stood.find(entry => this.replaced(entry.record, issues)), by = old && this.replaced(old.record, issues);
-      const [meant] = record && !stood.length ? issues.flatMap(n => this.said(n, entry => entry.text.includes(record), 'unheard') || []) : [];
-      if (meant) return `. ${meant.entry.url} is not read as that record: its own line has to read "${record} OWNER-DECISION: <text>" and ask nothing`;
+      const [meant] = record && !stood.length ? issues.map(n => this.newest(n, entry => entry.text.includes(record), 'unheard')).filter(Boolean) : [];
+      if (meant) return `. ${meant.url} is not read as that record: its own line has to read "${record} OWNER-DECISION: <text>" and ask nothing`;
       return by ? `. ${old.record} is named as replaced in ${by.url}: name the record that stands, or if none does, post the owner's decision as a new record and name that one` : '';
     }) ?? '';
   }
