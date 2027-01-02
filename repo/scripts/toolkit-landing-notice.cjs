@@ -32,15 +32,15 @@ const LANDED = /^\W*(?:also )?(?:(?:task )?auto-merge\b[^.]{0,40}\blanded\b|(?:(
 // Every word a way back needs; with any other word in it the words are about something else ("Undo the setting first").
 const BACK = /^\W*(?:(?:to|you can|you['\u2019]d|it can be|and|can be)\s+)*(?:undo(?:ne)?|revert(?:ing|ed)?)\b/i;
 const BACK_WORDS = /\b(?:to|you(?:['\u2019]d)?|can|be|undo(?:es|ne)?|revert(?:s|ing|ed)?|the|that|this|it|its|them|both|each|either|all|by|with|an?|new|one|merges?|commits?|landing|trains?|PRs?(?! ?#?\d)|pull requests?|on|in|through|via|main|or|of|and|set|back|version|release|patch|own)\b|https?:\/\/\S+|(?:#|\bPRs? #?)\d+\b|\b[0-9a-f]{7,40}\b/gi;
-// A way back told through the controller is one only as a whole: "Tell me to revert it or to merge PR 10." asks for more.
-const TOLD = /^\W*(?:to (?:undo|revert) (?:it|this|that), )?tell me to (?:undo|revert) (?:it|this|that|PR #?\d+)\W*$/i;
-const isBack = words => TOLD.test(words) || ((BACK.test(words) || /^\W*(?:and\s+)?reverting\b.*\bundoes\b/i.test(words)) && !/[\p{L}\p{N}]/u.test(words.replace(BACK_WORDS, ' ')));
+// A way back told through the controller is one only as a whole sentence: "Tell me to revert it; your tap is next." asks for more.
+const TOLD = /^[^\p{L}\p{N}]*(?:to (?:undo|revert) (?:it|this|that), )?tell me to (?:undo|revert) (?:it|this|that|PR #?\d+)[^\p{L}\p{N}]*$/iu;
+const isBack = words => (BACK.test(words) || /^\W*(?:and\s+)?reverting\b.*\bundoes\b/i.test(words)) && !/[\p{L}\p{N}]/u.test(words.replace(BACK_WORDS, ' '));
 const linkless = text => unmarked(text).replace(/\s+/g, ' ').replace(/\]\([^()\s]*\)/g, ']').replace(/\[([^[\]]*)\]/g, '$1');
 const sentencesOf = text => text.split(/(?<=[.!?][)\]]?)\s+/);
 // A sentence with its ways back taken out, each with the mark in front of it.
 const JOINTS = /(;\s+|:\s+|,\s+(?=(?:and|but|so|which|to)\b)|\s*\(|\)|\s+[-\u2013\u2014]\s+)/;
 function withoutBack(sentence) {
-  if (isBack(sentence)) return '';
+  if (TOLD.test(sentence) || isBack(sentence)) return '';
   const [first, ...rest] = sentence.split(JOINTS);
   let left = isBack(first) ? '' : first;
   for (let at = 0; at < rest.length; at += 2) if (!isBack(rest[at + 1])) left += rest[at] + rest[at + 1];
@@ -75,16 +75,15 @@ const LOOSE = [
 // prevents: "It awaits your tap on a phone." went silent for "on a phone", and no list of asks could hold it (#1808 row 331).
 const WHOLE = [
   // The notice of a programme file that raises the oldest version: it says so of every computer.
-  [/(?<=^(?:PRs (?:is )?(?:landed|merged): )?)the \p{L}+ file now asks every computer for Toolkit(?: or newer)?(?: \(it was \d+\.\d+\.\d+\))?(?:, and older copies update themselves)?(?=\W*$)/iu, 'nothing changes'],
+  [/(?<=^(?:PRs (?:is )?(?:landed|merged): )?)the \p{L}+ file now asks every computer for Toolkit(?: or newer)?(?: \(it was \d+\.\d+\.\d+\))?(?:, and older copies update themselves)?(?=[^\p{L}\p{N}]*$)/iu, 'nothing changes'],
   // One that landed by itself, though a check had said that it waits for them: it names the card that never came.
-  [/^(?:Toolkit's |the )?(?:\p{L}+ )?check had said (?:this PR|it) would wait for your typed merge, but the merge hold let it through without a card(?=\W*$)/iu, 'nothing changes'],
-  // One on a build's checks, which names a job that is waited for. A check's name in words counts only where the sentence goes
-  // on with it, as nobody can tell "order bulbs" from a name.
-  [/^its (?:two|three) required checks \((\p{L}+(?: \p{L}+)?) and `[\w-]+`\) now run once per commit, and the \1 fails when a job it waits for didn['\u2019]t pass(?=\W*$)/iu, 'nothing changes'],
+  [/^(?:Toolkit's |the )?(?:\p{L}+ )?check had said (?:this PR|it) would wait for your typed merge, but the merge hold let it through without a card(?=[^\p{L}\p{N}]*$)/iu, 'nothing changes'],
+  // One on a build's checks, which waits for a job. A name in words counts only said twice: nobody can tell "order bulbs" from one.
+  [/^its (?:two|three) required checks \((\p{L}+(?: \p{L}+)?) and `[\w-]+`\) now run once per commit, and the \1 fails when a job it waits for didn['\u2019]t pass(?=[^\p{L}\p{N}]*$)/iu, 'nothing changes'],
   // One of a list that staff use: what they do there reads as orders ("copy or reset").
-  [/^an? \p{L}+ that staff (?:\p{L}+(?: back)?, )*\p{L}+ or \p{L}+ keeps its place(?: and gets its (?:\p{L}+ )?price again)?(?:, so there are fewer \p{L}+ to \p{L}+)?(?=\W*$)/iu, 'nothing changes'],
+  [/^an? \p{L}+ that staff (?:\p{L}+(?: back)?, )*\p{L}+ or \p{L}+ keeps its place(?: and gets its (?:\p{L}+ )?price again)?(?:, so there are fewer \p{L}+ to [a-z]+)?(?=[^\p{L}\p{N}]*$)/iu, 'nothing changes'],
   // Two that say only that live stays as it was.
-  [/^live (?:is unchanged|hasn['\u2019]t changed)(?=\W*$)/i, 'nothing changes'],
+  [/^live (?:is unchanged|hasn['\u2019]t changed)(?=[^\p{L}\p{N}]*$)/iu, 'nothing changes'],
 ];
 // The change itself: what is no longer so, and what came instead.
 const CHANGE = [[/\bno longer\b(?! than\b)/gi, 'now'], [/\s*\binstead\b(?: of\b)?/gi, '']];
@@ -179,4 +178,4 @@ function quietLines(lines) {
   return [quiet(first, true) && !asks, ...rest.map(line => quiet(line, ofLanding(line, first)))];
 }
 
-module.exports = Object.freeze({ quietLines, startsAsLanded, startsAsWayBack });
+module.exports = Object.freeze({ quietLines, startsAsLanded, startsAsWayBack, WHOLE_ONLY: [TOLD, ...WHOLE.map(([shape]) => shape)] });
