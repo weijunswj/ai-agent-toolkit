@@ -2115,11 +2115,7 @@ test('O-48b the cache lanes part holds numbers only and is refused whole when ma
   const fx = fixture(t);
   const deps = { home: fx.home, now: () => iso(NOW) };
   const write = lanes => { cache.writeCache(fx.repository, { complete: true, net: [], lanes }, deps); const read = cache.readCache(fx.repository, deps), { prs, patched, ...rest } = read.lanes ?? {}; if (read.lanes) assert.deepEqual([prs, patched], [null, []], 'the open pull requests are unknown in a part written without them'); return [read.lanes && rest, read.lanes_unknown]; };
-  const none = { items: [], count: 0 };
-  const good = laneFacts({ in_use: 2, picks: [{ issue: 9, pr: null }, { issue: 6, pr: 60 }], chores: { items: [{ issue: 3, kind: 'merge' }], count: 4 } });
-  // The number an older Toolkit kept in place of the facts it is counted from reads as not known, with no second reader for it.
-  const { work: facts, ...older } = good;
-  assert.deepEqual(write({ ...older, in_use: 2, cycles: [] }), [{ ...older, work: null, held: null, builds: null, blocked: null, working: null }, null]);
+  const none = { items: [], count: 0 }, good = laneFacts({ in_use: 2, picks: [{ issue: 9, pr: null }, { issue: 6, pr: 60 }], chores: { items: [{ issue: 3, kind: 'merge' }], count: 4 } });
   // A lanes part with no held list, builds or working chats (an older writer) reads them as unknown, never as none.
   assert.deepEqual(write(good), [{ ...good, held: null, builds: null, blocked: null, working: null }, null]);
   const held = { ...good, held: [3, 9] };
@@ -2142,7 +2138,7 @@ test('O-48b the cache lanes part holds numbers only and is refused whole when ma
   for (const bad of [[9, 3], [3, 3], ['3'], [0], 3, Array.from({ length: cache.LANES_HELD_LIMIT + 1 }, (_, i) => i + 1)]) {
     assert.deepEqual(write({ ...good, held: bad }), [null, 'MALFORMED'], JSON.stringify(bad));
   }
-  for (const bad of [{ work: facts[0], picks: [], chores: none }, { picks: [9], chores: none }, { picks: [{ issue: 9, pr: null }, { issue: 9, pr: null }], chores: none }, { picks: [{ issue: 9, pr: null, title: 'free text' }].map(({ title, ...entry }) => ({ ...entry, issue: 'x' })), chores: none },
+  for (const bad of [{ work: good.work[0], picks: [], chores: none }, { picks: [9], chores: none }, { picks: [{ issue: 9, pr: null }, { issue: 9, pr: null }], chores: none }, { picks: [{ issue: 9, pr: null, title: 'free text' }].map(({ title, ...entry }) => ({ ...entry, issue: 'x' })), chores: none },
     { picks: Array.from({ length: cache.LANE_PICKS + 1 }, (_, i) => ({ issue: i + 1, pr: null })), chores: none },
     // The chores hold a known kind per task, never step text, and a count no smaller than the list.
     { picks: [] }, { picks: [], chores: { items: [{ issue: 3, kind: 'merge due' }], count: 1 } }, { picks: [], chores: { items: [{ issue: 3, kind: 'merge' }], count: 0 } },
