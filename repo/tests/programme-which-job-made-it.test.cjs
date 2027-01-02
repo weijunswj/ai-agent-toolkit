@@ -14,6 +14,8 @@
 //   one opened by hand, and when each was opened was not read: 1, now 2 (3) a second one that was read: 1, now 2 (3)
 //   a build at work, one that another task tracks and a second one, where a stopped slice stands by: 1, now 2 (3)
 //   two reviews, in slices, back at heads no pass has read: 1, now 2 (1)
+// And two that are asked in programme-lanes-by-pieces.test.cjs:
+//   one at work, two open since, another task tracks the one that runs: 2, now 1 (3)     a build back at a head no page lists, its review back on the tracked one: 2, now 1 (3)
 
 const assert = require('node:assert/strict');
 const test = require('node:test');

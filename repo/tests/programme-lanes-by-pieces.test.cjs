@@ -57,6 +57,11 @@ const WORLDS = {
   'a stopped build on #260 and one at work on #250, 140 and 141 run': [2, w => { build(w, null, B); build(w, 'a'); opens(w, 140, [A, B]); opens(w, 141); w.pass(B, 140); w.pass(A, 141, [140]); stop(w, null, B); }],
   'a review at work on #260, which tracks the 140 that #250 fixes': [2, w => { later(w); w.built(A, 140, { names: [A, B] }); w.reviewed(A, 140, 'FAIL'); w.pass(B, 140); review(w, 'train', B); go(w, A, 'G1', 'g1-fix', { fix: 140, over: true }); w.pass(A, 140); }],
   'one build at work with two open since it began, both running': [2, w => { build(w, 'a'); opens(w, 140); opens(w, 141); w.pass(A, 141, [140]); }],
+  // A job stands for one it can have made, also where another task tracks it and its own task lists more than it has builders. Was 2, by the name; the fewest that can be moving is 1.
+  'one build at work with two open since it began, of which the one that runs is tracked by another task': [1, w => { build(w, 'a'); opens(w, 140, [A, B]); opens(w, 141, [A], false); w.pass(A, 141, [140]); w.pass(B, 140); }],
+  'the same, and the task of that build is on hold': [1, w => { build(w, 'a'); opens(w, 140, [A, B]); opens(w, 141, [A], false); w.pass(A, 141, [140]); w.pass(B, 140); w.change(A, doc => ({ ...doc, lifecycle: 'HOLD' })); }],
+  // As the programme was on 28 December at 03:57 UTC: one job and one pull request. Was 2: the record names it for that review, so the job stands for it.
+  'a build that returned at a head no page lists, and its review back on the tracked 140': [1, w => { build(w, 'a'); w.back(A, 'g1-a', head(998)); opens(w, 140); w.pass(A, 140); go(w, A, 'G2', 'g2-a', { slice: 'a', over: true }); w.back(A, 'g2-a', head(140)); }],
   'one build at work, and 140 that only the page lists, opened before it began': [1, w => { opens(w, 140); build(w, 'a'); opens(w, 141); w.pass(A, 141, [140]); }],
 };
 
@@ -192,4 +197,11 @@ for (const [place, inputs] of Object.entries(PLACES)) for (const [what, right, a
   assert.equal(lanes(new Map([...docs].reverse().map(([issue, doc]) => [issue, turned(doc)]))).length, right, 'in the other order');
   assert.equal(w.row(A)[0] + w.row(B)[0], right, `board: ${said}`);
   if (line !== null) assert.equal(said, line);
+});
+
+test('row 490: a task that only tracks one a build at work may have made is not at work itself, and its line says what is so', () => {
+  const w = new LaneWorld({ tasks: [A, B] });
+  w.github.clock = NOW; build(w, 'a'); opens(w, 140, [A, B]); opens(w, 150, [A], false); listed(w, 150, 140); w.pass(B, 140);
+  const [, , , status, line] = w.cells(B);
+  assert.deepEqual([status.trim(), line.trim()], ['NEXT UP', 'Checks running: PR #140']);
 });
