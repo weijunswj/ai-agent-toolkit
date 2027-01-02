@@ -138,8 +138,8 @@ const decoded = text => text.replace(/\\(?:x([\da-fA-F]{1,2})|u([\da-fA-F]{1,4})
 // The programs whose words are only text to them, each group with its reason. Every other program may hand its words to a shell. One that does so
 // in some places of its own says which words stand there (`hands`), and those are read as an unknown program's are.
 const GIT_TEXT = /^(?:-[A-Za-z]*m|-[SGF]|--(?:message|grep|author|trailer|format|pretty|date|file))$/; const GIT_GLUED = /^(?:-[A-Za-z]*m.|-[SG].|--(?:message|grep|author|trailer|format|pretty|date|file)=)/;
-const gitHands = given => { const verb = given.findIndex((word, at) => !word.startsWith('-') && !/^(?:-[cC]|--(?:git-dir|work-tree|namespace|attr-source|config-env|super-prefix))$/.test(given[at - 1] || '')); return given.filter((word, at) => (given[verb] === 'grep' && at > verb ? /^-O.|^--open/.test(word) : given[verb] === 'stash' && at > verb ? false : !GIT_GLUED.test(word) && !GIT_TEXT.test(given[at - 1] || ''))); };
-const startHands = given => { let at = given.findIndex(word => !word.startsWith('/')); if (at < 0) return given; if (/^$|\s/.test(given[at]) && at + 1 < given.length) at += 1; while (/^\//.test(given[at] || '')) at += 1; const only = onlyText(programOf(given[at] || '')); return only ? only.hands?.(given.slice(at + 1)) || [] : given.slice(at); }; const IN_PLACE = /^[^[]*\[[^]*(?:\$\(|`)/;
+const gitHands = given => { const verb = given.findIndex((word, at) => !word.startsWith('-') && !/^(?:-[cC]|--(?:git-dir|work-tree|namespace|attr-source|config-env|super-prefix))$/.test(given[at - 1])); return given.filter((word, at) => (given[verb] === 'grep' && at > verb ? /^-O.|^--open/.test(word) : given[verb] === 'stash' && at > verb ? false : !GIT_GLUED.test(word) && !GIT_TEXT.test(given[at - 1]))); };
+const startHands = given => { let at = given.findIndex(word => !word.startsWith('/')); if (at < 0) return given; if (/^$|\s/.test(given[at]) && at + 1 < given.length) at += 1; while (/^\//.test(given[at])) at += 1; const only = onlyText(programOf(given[at])); return only ? only.hands?.(given.slice(at + 1)) : given.slice(at); }; const IN_PLACE = /^[^[]*\[[^]*(?:\$\(|`)/;
 const ONLY_TEXT = Object.freeze([
   { names: /^(?:echo|printf|cat|[ef]?grep|findstr|rg|cut|sort|tr|od|head|tail|ls|stat|file|wc|jq|readlink|realpath|pwd|true|:|__subst__)$/, why: 'prints, searches or measures what it is given' },
   { names: /^(?:cd|pushd|popd|for|select|case|set|return|exit)$/, why: 'goes to a folder, or keeps a value: what runs a value is asked for itself' },
@@ -152,7 +152,7 @@ const ONLY_TEXT = Object.freeze([
   { names: /^start$/, why: 'takes a title for a window, but starts the program behind it', hands: startHands },
   { names: HOST_PROGRAM, why: 'takes a prompt, but runs the text of an MCP server and of a setting', hands: given => (given[0] === 'mcp' ? given : given.filter(word => /^(?:--settings=)?\{|^[\w.]+=\[/.test(word)).flatMap(word => word.match(/\\.|(["'])(?:(?!\1)[^\\]|\\.)*\1/gs)?.map(one => one.slice(1, -1)) || [])) },
   { names: /^git$/, why: 'takes a message or a pattern, but runs the text of an alias, a setting, --exec, bisect run, submodule foreach or a pager', hands: gitHands },
-  { names: /^gh$/, why: 'takes titles, bodies and queries, but runs an alias, an extension, a setting or a codespace command', hands: given => (/^(?:api|auth|browse|gist|issue|label|org|pr|project|release|run|search|secret|status|variable|workflow)$/.test(given.find((word, at) => !word.startsWith('-') && !/^(?:-R|--repo|--hostname)$/.test(given[at - 1] || '')) || '') ? [] : given) },
+  { names: /^gh$/, why: 'takes titles, bodies and queries, but runs an alias, an extension, a setting or a codespace command', hands: given => (/^(?:api|auth|browse|gist|issue|label|org|pr|project|release|run|search|secret|status|variable|workflow)$/.test(given.find((word, at) => !word.startsWith('-') && !/^(?:-R|--repo|--hostname)$/.test(given[at - 1]))) ? [] : given) },
 ]);
 const onlyText = name => ONLY_TEXT.find(({ names }) => names.test(name)); // and whether a shell's whole input starts only such programs, so that the rest of the call stays text:
 const startsText = (input = '(') => !/[(){}<>]/.test(input) && input.split(/[;&|\n]+/).every(part => { const name = programOf(part.trim().split(/\s/)[0]); const only = onlyText(name); return only && (!only.hands || /^(?:git|gh)$/.test(name)); });
@@ -165,7 +165,7 @@ const fileAt = words => { const value = POSIX_NAME.test(programOf(words[0])) ? P
 // Where the option of a shell stands whose value is its script, before any file, or -1. PowerShell's is a word of its own, and its others may hold a c (-ExecutionPolicy).
 const POWERSHELL = /^(?:pwsh|powershell)$/; const scriptAt = ([shell, ...words]) => { const option = POWERSHELL.test(programOf(shell)) ? /^--?c(?:om?|omma?|omman|ommand)?:?$/i : SCRIPT_OPTION; const at = words.findIndex(word => option.test(word)) + 1; const file = fileAt([shell, ...words]); return at && !(file > 0 && file < at) ? at : -1; };
 const SSH_VALUES = [...'BbcDEeFIiJLlmOopQRSWw'].map(letter => `-${letter}`); const RUNS_INPUT = /^(?:parallel|at|batch|crontab|script|chroot|unshare|nsenter|newgrp)$/; // ssh's options whose value is the next word; what runs its input or starts a shell
-const isPlain = (word, at, words) => (!REDIRECTION.test(word) || (/\s/.test(word) && !/^\d*<</.test(word))) && !TAKES_FILE.test(words[at - 1] || ''); const plainWords = words => words.filter(isPlain); // a quoted text that starts with a sign stays; next, whether a pipe, a group or a loop gives input to what may run it (a pattern behind =~ holds none)
+const isPlain = (word, at, words) => (!REDIRECTION.test(word) || (/\s/.test(word) && !/^\d*<</.test(word))) && !TAKES_FILE.test(words[at - 1]); const plainWords = words => words.filter(isPlain); // a quoted text that starts with a sign stays; next, whether a pipe, a group or a loop gives input to what may run it (a pattern behind =~ holds none)
 const feeds = text => /[<>]\(|\bdone\s{0,9}\d*</.test(text) || [...text.replace(/=~\s*\S+/g, '').matchAll(/(?<!\|)\|(?!\|)&?\s*([^\s;|&]*)/g)].some(([, word]) => /^(?:for|select|case)$/.test(word) || !(word === 'tee' || onlyText(programOf(word)))) || text.replace(/=~\s*\S+|'[^']*'|"[^"]*"/g, '').split(/[;\n]/).some(part => /^[^|]*(?:\|\|[^|]*)*\|(?!\|)[^]*(?:\(|(?<!\$)\{)/.test(part));
 // Whether a program of a command that starts another one (env, nohup) stands before its own.
 const isWrapped = (said, words) => said.slice(0, said.length - words.length).some(word => Object.hasOwn(RUNNERS, programOf(word)));
@@ -181,7 +181,7 @@ class HandedTexts {
   #text; #inBash; #budget; #names = null; texts = new Set(); #values = new Map(); #given = new Set(); documents = new Set();
   constructor(calls, text, { fed, inBash, budget }) {
     this.#text = text; this.#inBash = inBash; this.#budget = budget; this.fed = fed;
-    if (!isGuarded(text) && !text.includes('$') && !isGuarded(decoded(text))) return;
+    if (!text.includes('$') && !isGuarded(decoded(text))) return; // only saves time
     this.writes = WRITES_A_FILE.test(text); this.splits = /\benv\b/.test(text) && /(?:^|\s)-(?:[A-Za-z]*S|-sp)/.test(text); // env splits a text into a command
     // A file may have the name of a document's place, and then no word of the call says which of the two it is.
     this.fed ||= (/\d<<</.test(text) && /\bfd\/|stdin/.test(text)) || /__heredoc_\d/.test(text) || calls.some(call => this.#isFed(call));
@@ -191,7 +191,7 @@ class HandedTexts {
   // How often the call names a file or a program, by its last part and outside a shell's own place for it.
   #named(word) {
     if (!this.#names) { this.#names = new Map(); for (const [name] of this.#text.replace(SCRIPT_PLACE, ' ').toLowerCase().matchAll(/[\w.-]+/g)) this.#names.set(name, (this.#names.get(name) || 0) + 1); }
-    const name = lastPart(word); return /^[\w.-]+$/.test(name) && !name.startsWith('__subst') ? this.#names.get(name) || 0 : Infinity;
+    const name = lastPart(word); return /^[\w.-]+$/.test(name) ? this.#names.get(name) : Infinity;
   }
   #written(file, own = 0) { return this.writes && this.#named(file) > own; }
   // Whether each $( ) of the text only starts a program that stood there before the call (`eval "$(ssh-agent)"`).
@@ -207,19 +207,19 @@ class HandedTexts {
     const { said, program: words, live, called, psLike, powershell } = call; const [first = '', second = ''] = words; const name = programOf(first); const inBash = this.#inBash && psLike === false;
     const starts = names => said.findIndex(word => names.test(programOf(word))); const bare = plainWords(words);
     const own = bare.filter(word => !HEREDOC.test(word)); const given = own.length === bare.length || this.#isBroughtTo(words); // not a document alone
-    if (said.some(word => /^(?:BASH_ENV|ENV)=/.test(word)) || RUNS_INPUT.test(name) || (/^-/.test(plainWords(said)[0] || '') && said.some(word => /^\d*<|^__heredoc_/.test(word)))) return true;
+    if (said.some(word => /^(?:BASH_ENV|ENV)=/.test(word)) || RUNS_INPUT.test(name) || (/^-/.test(plainWords(said)[0]) && said.some(word => /^\d*<|^__heredoc_/.test(word)))) return true;
     // sudo, wsl, su and ssh start a shell of their own where no program stands behind them.
-    if (given && starts(/^(?:sudo|doas|wsl)$/) >= 0 && (!own.length || /^-[si]$/.test(first) || (name === 'wsl' && (words.at(-1) === '>' || own.slice(1).every(word => word.startsWith('-')))))) return true;
+    if (given && starts(/^(?:sudo|doas|wsl)$/) >= 0 && (!own.length || (name === 'wsl' && (words.at(-1) === '>' || own.slice(1).every(word => word.startsWith('-')))))) return true;
     if (name === 'su' ? !words.some(word => SCRIPT_OPTION.test(word)) : given && name === 'ssh' && own.filter((word, at, all) => at && !word.startsWith('-') && !valueFollows(SSH_VALUES, all[at - 1])).length < 2) return true;
     const xargs = starts(/^xargs$/); if (xargs >= 0 && (name ? !onlyText(name) : plainWords(said.slice(xargs + 1)).some(word => /^[^-\d]/.test(word)))) return true;
     // What runs its words as a command may be given one by a document or a here-string too.
-    if (/^(?:watch|iex|invoke-expression)$/.test(name) && words.some((word, at) => at && /^\d*<</.test(word))) return true;
+    if (/^(?:watch|iex|invoke-expression)$/.test(name) && words.some(word => /^\d*<</.test(word))) return true;
     if (readsStdin(given ? own : bare)) { if (inBash && ONLY_POWERSHELL.test(name)) return this.splits; const seen = startsText(call.plain); if (seen) this.#add(call.plain); return !seen; }
     // A value alone is printed in PowerShell, and run behind &, a dot or a program that starts another, or where env splits a text.
     const printed = (powershell && !isWrapped(said, words) && !this.splits) || (psLike && /^["']?\$_\b/.test(first) && (this.block ??= /(?:^|[\s|;])(?:%|\?|foreach(?:-object)?|where(?:-object)?)\s*\{/i.test(this.#text)));
     if (first === '$' && (second !== ']]' || this.#isBroughtTo([]))) return true;
     if (first === '>&' && this.#unseen(second)) return true;
-    if (printed ? (called && /[$`]|__subst__|^\(/.test(first)) || (first === '.' && this.#unseen(second)) : this.#unseen(first)) return true;
+    if (printed ? called && /[$`]|__subst__|^\(/.test(first) : this.#unseen(first)) return true;
     const at = onlyText(name) ? -1 : words.findIndex((word, i) => SHELLS.test(word) || (!i && /^\\?(?:\.|source)$/.test(word)));
     return at < 0 ? /^\.{0,2}[\\/]/.test(first) && this.#written(first, 1) : this.#scriptUnseen(words.slice(at), live.slice(at), { ...call, behind: at > 0 });
   }
@@ -231,7 +231,7 @@ class HandedTexts {
     const shell = programOf(words[0]);
     if (ONLY_POWERSHELL.test(shell) && this.#inBash && psLike === false) return false;
     const given = plainWords(words).slice(1).filter(word => !HEREDOC.test(word));
-    if (behind && !POSIX_NAME.test(shell) && this.#isBroughtTo(words) && (!given.length || given.some(word => SHELLS.test(word) || /\||\$input\b/i.test(word)))) return true;
+    if (behind && !POSIX_NAME.test(shell) && this.#isBroughtTo(words) && given.some(word => SHELLS.test(word) || /\||\$input\b/i.test(word))) return true;
     if (shell === 'eval' || ONLY_POWERSHELL.test(shell)) {
       const own = expressionWords(words); const lead = words.length - own.length;
       return !own.length || own.some((word, i) => (live[lead + i] && !(/__subst__|\$\(/.test(word) && (this.outside ??= this.#outside()))) || this.#unseen(word.replace(RUNS_FIRST, '')) || /^-$|^[\s-]*\d*[<>][^]*\s/.test(word) || inputFile(word.replace(/^[\s-]+|\s[^]*$/g, '')));
@@ -248,7 +248,7 @@ class HandedTexts {
   }
   // A text as it stands, with its number escapes read, and what stands behind a lone backtick. An alias of git or gh that runs a shell starts with a !.
   #add(given) {
-    for (const one of [given, ...(given.includes('\\') ? [decoded(given)] : []), ...(/^[^`]*`[^`]*$/.test(given) ? [given.split('`')[1]] : [])]) {
+    for (const one of [given, decoded(given), ...(/^[^`]*`[^`]*$/.test(given) ? [given.split('`')[1]] : [])]) {
       const script = one.trim().replace(/^!|\\+$/g, ''); if (/\s/.test(script) && script !== this.#text && isGuarded(script) && !this.texts.has(script)) { this.#budget.spend(script.length / 4); this.texts.add(script); }
     }
   }
@@ -263,34 +263,33 @@ class HandedTexts {
   #filled(word) { return word.replace(NAMES, (whole, name) => { const value = this.#values.get(name)?.at(-1) ?? whole; this.#budget.spend(value.length / 64); return value; }); }
   // A word, or what it gives a name or an option, and each part of a list.
   #word(given) {
-    const word = this.fed ? given : this.#filled(given); if (this.fed && /\$\{?[A-Za-z_]/.test(given)) this.#add(this.#filled(given)); // a script's own $1 is put in by the reader
+    const word = this.#filled(given); if (this.fed) this.#add(word);
     // Every value a name in it has is handed on with it, whichever it has by then.
     if (!this.fed) for (const [, name] of given.matchAll(NAMES)) { const values = this.#values.get(name) || []; if (!this.#given.has(name)) for (const one of values) this.#add(one); this.#given.add(name); }
     const [, value] = /^[\w.-]+(?:\[[^\]]*\])?\+?=(.*)$/s.exec(word) || [];
-    if (!/\s/.test(word)) return;
     if (IN_PLACE.test(word)) this.#add(word);
     this.#add(value ?? word.replace(/^(?:\d*<<[<-]?\s*|-[A-Za-z](?=\S))/, '')); if (word.includes(',')) for (const part of word.split(',')) this.#add(part);
   }
   #all({ said, program, docs }) {
     for (const word of said) this.#word(word);
     // Its words behind the program and its first options, as one line, and those from a here-string on.
-    if (said[0] !== 'set' || (this.joins ??= JOINED.test(this.#text.replace(WHOLE, '')))) for (const words of said.length === program.length ? [said] : [said, program]) this.#add(plainWords(words).slice(1).join(' ').replace(/^(?:-\S*\s+)+/, ''));
+    if (said[0] !== 'set' || (this.joins ??= JOINED.test(this.#text.replace(WHOLE, '')))) this.#add(plainWords(said).slice(1).join(' ').replace(/^(?:-\S*\s+)+/, ''));
     this.#here(said);
     if (programOf(program[0]) === 'printf') { const fills = program.slice(2); this.#add((program[1] || '').replace(/%[sbq]/g, () => fills.shift() ?? '')); }
-    if (VALUE.test(program[0] || '')) this.#add(this.#filled(program.join(' ')));
+    if (VALUE.test(program[0])) this.#add(this.#filled(program.join(' ')));
     // All commands of one text share its documents, so they are walked once: once for each command took time that grew with the square.
-    if (docs && !this.#given.has(docs)) for (const { value } of docs.values()) { this.#add(value); this.documents.add(value.trim()); }
+    if (!this.#given.has(docs)) for (const { value } of docs.values()) { this.#add(value); this.documents.add(value.trim()); }
     this.#given.add(docs);
   }
   #here(said) { const here = said.findIndex(word => /^\d*<<</.test(word)); if (here >= 0) this.#add(said.slice(here).join(' ').replace(/^\d*<<<\s*/, '')); }
-  #handed({ said, program: words, called, powershell, psLike }) {
+  #handed({ said, program: words, powershell, psLike }) {
     if (this.copies ??= /<&/.test(this.#text)) this.#here(said); // beside a copied input it is not told which of the two is read
     const program = plainWords(words); const [first = ''] = program; const name = programOf(first);
-    if (!program.length || /^-|,$/.test(first) || (powershell && !called && VALUE.test(first)) || (this.#inBash && psLike === false && ONLY_POWERSHELL.test(name))) return;
+    if (!program.length || /^-|,$/.test(first) || (powershell && VALUE.test(first)) || (this.#inBash && psLike === false && ONLY_POWERSHELL.test(name))) return;
     for (const word of said.slice(0, said.length - words.length)) if (SETTING.test(word)) this.#word(word);
     const own = program.slice(1); const only = onlyText(name); if (only) { for (const word of only.hands?.(own) || []) this.#word(word); return; }
     // A shell's script is read where it stands, but behind a sign in PowerShell, and the words behind it run only where it takes them or is a file.
-    if (SHELLS.test(first) && words[0] === first) { const option = scriptAt(program); const script = program[option + 1] || ''; if (option >= 0 && !/`|__subst__|(?:^|[\s;&|(])(?:\.|source)\s/.test(script)) return; }
+    if (SHELLS.test(first) && words[0] === first) { const option = scriptAt(program); const script = program[option + 1]; if (option >= 0 && !/`|__subst__|(?:^|[\s;&|(])(?:\.|source)\s/.test(script)) return; }
     const printer = name === 'watch' || own.slice(0, -1).some(word => /^[;&|]+$/.test(word)) ? -1 : own.findIndex(word => PRINTS.test(programOf(word)));
     for (const word of printer < 0 ? own : own.slice(0, printer)) this.#word(word);
   }

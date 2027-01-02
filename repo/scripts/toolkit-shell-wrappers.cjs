@@ -133,8 +133,8 @@ function flagValues(words, kind, expanding = []) {
     const word = words[i]; const long = word.startsWith('--');
     if (word === '--') { positional.push(...words.slice(i + 1)); break; }
     if (!word.startsWith('-')) { positional.push(word); continue; }
-    const equal = long || (at === 1 && !table.asGiven) ? word.indexOf('=') : word[at + 1] === '=' ? at + 1 : -1;
-    const key = long ? equal > 0 ? word.slice(0, equal) : word : `-${word[at] || ''}`;
+    const equal = long || !table.asGiven ? word.indexOf('=') : -1;
+    const key = long ? equal > 0 ? word.slice(0, equal) : word : `-${word.charAt(at)}`;
     const spec = aliases.get(key);
     if (!spec && table.asGiven) continue;
     if (!spec) throw new Error(`Unknown flag ${/^--?[a-zA-Z][a-zA-Z-]*$/.test(key) ? key : '(unreadable name)'} on a guarded GitHub write. Use the documented subcommand flags.`);

@@ -1239,12 +1239,12 @@ function readCommands(text, depth, context) {
       const here = kind === 'posix' ? words.findIndex(word => /^0?<<</.test(word)) : -1;
       const expression = /^(?:eval|iex|invoke-expression)$/.test(program); const from = expression || index < 0 ? 1 : index + 1;
       // The words that are put together to one script, as written and without the redirections, which are no words of it.
-      const [written, joined] = [words.slice(from), asStands ? words.slice(from) : withoutRedirects(command, words.slice(from), masked)].map(own => (attachedScript && !expression ? [attachedScript, ...own] : own));
+      const [written, joined] = [words.slice(from), withoutRedirects(command, words.slice(from), masked)].map(own => (attachedScript ? [attachedScript, ...own] : own));
       script = expression ? expressionWords([words[0], ...joined]).join(' ') : kind === 'posix' ? (index >= 0 ? words[scriptAt] : here >= 0 ? words[here].replace(/^0?<<</, '') || words[here + 1] : null) : index >= 0 || program === 'powershell' ? joined.filter(Boolean).join(' ') : null;
       // Its words as written too, since one taken for an option's value or a redirection may be the text; and what stands behind a 0<<< as words of its own.
       const whole = written.filter(Boolean).join(' '); if (script !== null && kind !== 'posix' && script !== whole) result.push(...executableCommands(whole, depth + 1, { ...nextContext, outerExpansion: outerExpansion || expanding.slice(1).some(Boolean), movesTarget }));
       // PowerShell's words up to another -Command, and each that names its input, by themselves too: whatever stands beside one, it may still run.
-      if (kind === 'powershell') { const again = joined.findIndex(word => /^--?com/i.test(word)); alsoRuns.push(...joined.filter(word => word !== script && /\$input\b/i.test(word)), again > 0 ? joined.slice(0, again).filter(Boolean).join(' ') : ''); }
+      if (kind === 'powershell') { const again = joined.findIndex(word => /^--?com/i.test(word)); alsoRuns.push(...joined.filter(word => /\$input\b/i.test(word)), again > 0 ? joined.slice(0, again).filter(Boolean).join(' ') : ''); }
       standing ||= here >= 0 && words[here].startsWith('0');
       // cmd hands a quoted word on whole, or drops its line's first and last quote: `script` is its words with no quotes,
       // cmdWords the same words with theirs, and both are read (`cmd /c bash -c "npx claude"`, `cmd /c "cd x &" claude`).
