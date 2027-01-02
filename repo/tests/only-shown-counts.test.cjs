@@ -124,6 +124,7 @@ const ASIDE = [
   '<kbd>\n\n- c</kbd>\n\nX', '<kbd>\n\n- c\n\n  </kbd>\n\nX', '<samp>\n\nc</samp>\n\nX', '<samp>\n\nc\n\n</samp> d\n\nX',
   '<samp>\n\n- c</samp>\n\nX', '<samp>\n\n- c\n\n  </samp>\n\nX', '**a <pre>b**\n\nX', '<del>\n<div>\n</del>\n\nX',
   '<del>\n\n<details>\n\na\n\n</del>\n\nX', '<kbd>\n<div>\n</kbd>\n\nX', '<kbd>\n\n<details>\n\na\n\n</kbd>\n\nX',
+  '[a](b(c "d\nX\ne")', '![a](b(c "d\nX\ne")', '[a](b(c(d \'e\nX\nf\')', 'x\n>\n[a]: b "c\nX\nd"', 'x\n>\n    X', 'x\n>\na\n> b\nX',
 ];
 const LEFT = [
   '- $$\n  X\n  $$', '1. $$\n   X\n   $$',
@@ -232,6 +233,22 @@ const PLACES = {
     ['```\nRefs #7\n```', ''], ['```\nRefs #7\n```\nRefs #8', '8'], ['~~~\n```\nRefs #7\n~~~\nRefs #8\n```', '8'], ['```\nRefs #7\n```\n\n<math>\n\nRefs #8', '']],
   'words of a quote above': [
     ['> a\nRefs #7', ''], ['> a\nRefs #7\n\nRefs #8', '8'], ['> a\nRefs #7\n> b\nRefs #8', ''], ['> a\nRefs #7\n\n<svg>\n\nRefs #8', '']],
+  'an address with a bracket that stays open': [
+    ['[a](b(c "d\nRefs #7\ne")', ''], ['[a](b(c "d\nRefs #7\ne")\nRefs #8', '8'], ['![a](b(c(d \'e\nRefs #7\nf\')\n[g](h "i\nRefs #8\nj")', ''], ['[a](b(c "d\nRefs #7\ne")\n\n<video>\n\nRefs #8', '']],
+  'a quote line with no words': [
+    ['x\n>\n[a]: b "c\nRefs #7\nd"', ''], ['x\n>\n    Refs #7\n\nRefs #8', '8'], ['x\n>\na\n> b\nRefs #7\n\nRefs #8', '8'], ['x\n>\n[a]: b "c\nRefs #7\nd"\n\n<svg>\n\nRefs #8', '']],
+  'where an address and its title end': [
+    ['[a](b "c\\"\nRefs #7\nd")', ''], ['[a](b "c" d\nRefs #7\ne")\nRefs #8', '7 8'], ['[a](<b\\>c> "d\nRefs #7\ne")\n[f](<g h "i\nRefs #8\nj")', '8'], ['[a](b\n"c\nRefs #7\nd")\n\n<math>\n\nRefs #8', '']],
+  'a tag in a link': [
+    ['[a](b "c <del>")\n\nRefs #7', ''], ['[a](b c <del>d\nRefs #7\ne</del>)\nRefs #8', ''], ['[a](b "c <del>\nRefs #7\n</del>")\nRefs #8', ''], ['Refs #7\n\n[a](b "<s>")\n\n<video>\n\nRefs #8', '7']],
+  'an end tag that ends no block': [
+    ['a <kbd>b\n</pre>\nRefs #7', ''], ['a <kbd>b</kbd> c\n</pre>\nRefs #7\nRefs #8', '7 8'], ['a <del>b\n</div>\nRefs #7\n\nRefs #8', '7 8'], ['a </pre> b\nRefs #7\n\n<select>\n\nRefs #8', '7']],
+  'a fifth tag of a name': [
+    ['<s><s><s><s><s>a\n\nb</s></s></s>\n\nRefs #7', '7'], ['<s><s><s><s><s>a\n\nb</s></s>\n\nRefs #7\n\nc</s>\n\nRefs #8', '8'], ['<s>a\n\n<s>b\n\n<s>c\n\n<s>d\n\nRefs #7\n\ne</s></s></s>\n\nRefs #8', ''], ['<s><s><s><s>a</s></s></s>\n\nRefs #7\n\n<math>\n\nRefs #8', '7']],
+  'marks with blanks beside them': [
+    ['a ~~ b\nRefs #7\nc~~', '7'], ['a\n|-|   \nb\n\nRefs #7\n\n# c   #   \nRefs #8', '7 8'], ['~~a\nRefs #7\nb ~~ c~~\nRefs #8', '8'], ['a ~~b\nRefs #7\nc ~~ d~~\n\n<video>\n\nRefs #8', '']],
+  'the title of a definition that holds its own sign': [
+    ['[a]: b "c\\"\nRefs #7\nd"', ''], ['Refs #8\n\n[a]: b "c\nRefs #7\nd\\" e"', '8'], ['[a]: b "c\\\\"\nRefs #7', ''], ['Refs #7\n\n[a]: b "c\\"\nRefs #8\n\n<svg>\n\nRefs #9', '7']],
 };
 for (const [place, inputs] of Object.entries(PLACES)) test(`what hides or shows a line, four times each: ${place}`, () => {
   assert.deepEqual(inputs.map(([body]) => [body, finder.memberLines(body).links.map(line => line.slice('Refs #'.length)).join(' ')]), inputs);

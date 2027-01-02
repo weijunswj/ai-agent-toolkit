@@ -197,7 +197,7 @@ class BlockReader {
     const enter = (type, extra = {}) => {
       if (!opened) this.#close(container);
       opened = true;
-      leaf = null;
+      leaf = this.leaf = null;
       if (container.type === 'list' && type !== 'item') container = container.parent;
       container.children += 1;
       container = { type, parent: container, depth: container.depth + 1, children: 0, ...extra };
