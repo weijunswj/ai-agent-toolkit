@@ -97,9 +97,11 @@ async function decide(input, environment = process.env, { transport } = {}) {
   // Shell commands, under any of the shell tool names Codex may report: refuse AI attribution in
   // commits and pull requests, force pushes, and pushes that carry a credential or could not be checked.
   // Codex's top-level cwd is the chat's folder, which may not be where a call with no workdir runs.
+  let noted = {};
   if (require('./toolkit-shell-call.cjs').ShellCall.isShellTool(input?.tool_name)) {
     const attribution = require('./toolkit-attribution-guard.cjs').attributionDecision(input, { sessionFolderOnly: true });
     if (attribution?.hookSpecificOutput?.permissionDecision === 'deny') return attribution;
+    noted = attribution || {};
   }
   let closure;
   try { closure = require('./toolkit-issue-closure.cjs').issueClosureDecision(input, shared); }
@@ -110,7 +112,7 @@ async function decide(input, environment = process.env, { transport } = {}) {
   if (closure) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: closure.deny } };
   const finalMergeDenial = mergeDecision(input, shared);
   if (finalMergeDenial) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: finalMergeDenial.deny } };
-  if (require('./toolkit-shell-call.cjs').ShellCall.isShellTool(input?.tool_name)) return {};
+  if (require('./toolkit-shell-call.cjs').ShellCall.isShellTool(input?.tool_name)) return noted;
   if (!gateRun(environment)) return {};
   const state = governance(input, environment);
   if (!state.governed) return {};
@@ -749,6 +751,8 @@ async function main() {
     const result = await decideInOwnProcess(raw);
     if (result.stalled) return plainRead(input) ? undefined : deny(stalledReason(result.stalled));
     if (result.output?.hookSpecificOutput?.permissionDecision === 'deny') return deny(result.output.hookSpecificOutput.permissionDecisionReason);
+    // What the agent is told about a push that goes on (toolkit-attribution-guard.cjs).
+    if (result.output?.hookSpecificOutput?.additionalContext) process.stdout.write(`${JSON.stringify(result.output)}\n`);
     return;
   }
   if (promptEvent(input)) {

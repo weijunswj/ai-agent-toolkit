@@ -49,6 +49,9 @@ const MAX_INFLATED_BYTES = 50 * 1024 * 1024;
 const ZERO_SHA = /^0+$/;
 const SHALLOW = 'this clone is shallow, so new commits cannot be told from old ones; fetch full history first (actions/checkout with fetch-depth: 0, or git fetch --unshallow)';
 const SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+// How many commits are read at once, and how many bytes of their files are held together.
+const COMMITS_AT_ONCE = 50;
+const HELD_BYTES = 256 * 1024 * 1024;
 const GITHUB_SLUG = /^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9._-]+$/;
 // The sweep's result as one GitHub Actions annotation: counts only.
 const SWEEP_TITLE = 'Toolkit personal data sweep';
@@ -386,19 +389,22 @@ function parseConfig(raw, name) {
   return validateConfig(config, name);
 }
 
+// The settings there are, and three no guard reads: a schema link for editors and the two retired ones of older guards.
+const CONFIG_KEYS = ['schema', 'scope', 'allow', 'not_scanned', 'pass_unread', 'required_check', '$schema', 'identity', 'identity_reason'];
+// `newer`, on the settings or the error: they hold something this guard is too old to know, and are not merely wrong.
 function validateConfig(config, file = 'config') {
-  const problem = (text) => { throw new GuardError(`${file}: ${text}`); };
+  const problem = (text, newer = false) => { throw Object.assign(new GuardError(`${file}: ${text}`), { newer }); };
   // Reasons and paths are printed in every report, so they must not carry personal data.
   const printable = (value, what) => { if (detect(normalise(value).text).length) problem(`${what} contains personal data; reword it`); };
   if (!config || typeof config !== 'object' || Array.isArray(config)) problem('must be a JSON object');
-  if (config.schema !== CONFIG_SCHEMA) problem(`schema must be ${CONFIG_SCHEMA}`);
+  if (config.schema !== CONFIG_SCHEMA) problem(`schema must be ${CONFIG_SCHEMA}`, /^personal-data-guard\/v\d+$/.test(config.schema));
   const scope = config.scope;
   const scopeKeys = ['file_content', 'paths', 'commit_messages', 'branch_names', 'pull_request_text'];
   if (!scope || typeof scope !== 'object') problem('scope is required');
   for (const key of scopeKeys) if (typeof scope[key] !== 'boolean') problem(`scope.${key} must be true or false`);
   // Optional, on when absent: repositories that want AI attribution in pull requests switch it off.
   if (scope.pull_request_attribution !== undefined && typeof scope.pull_request_attribution !== 'boolean') problem('scope.pull_request_attribution must be true or false');
-  for (const key of Object.keys(scope)) if (!scopeKeys.includes(key) && key !== 'pull_request_attribution') problem(`scope.${shown(key)} is not a known scope`);
+  for (const key of Object.keys(scope)) if (!scopeKeys.includes(key) && key !== 'pull_request_attribution') problem(`scope.${shown(key)} is not a known scope`, true);
   const allow = config.allow === undefined ? [] : config.allow;
   if (!Array.isArray(allow)) problem('allow must be a list');
   const allowed = new Set();
@@ -419,7 +425,7 @@ function validateConfig(config, file = 'config') {
   }
   // Optional, nothing when absent: the kinds of file that pass unread.
   const passUnread = config.pass_unread === undefined ? [] : config.pass_unread;
-  if (!Array.isArray(passUnread) || passUnread.some((kind, index) => typeof kind !== 'string' || !Object.hasOwn(PASS_UNREAD, kind) || passUnread.indexOf(kind) !== index)) problem(`pass_unread must be a list of ${Object.keys(PASS_UNREAD).map((kind) => `"${kind}"`).join(' and ')}, each at most once`);
+  if (!Array.isArray(passUnread) || passUnread.some((kind, index) => typeof kind !== 'string' || !Object.hasOwn(PASS_UNREAD, kind) || passUnread.indexOf(kind) !== index)) problem(`pass_unread must be a list of ${Object.keys(PASS_UNREAD).map((kind) => `"${kind}"`).join(' and ')}, each at most once`, Array.isArray(passUnread) && passUnread.some((kind) => typeof kind === 'string' && !Object.hasOwn(PASS_UNREAD, kind)));
   if (!['validate', 'personal-data', 'none'].includes(config.required_check)) problem('required_check must be "validate", "personal-data" or "none" (record the decision)');
   return Object.freeze({
     scope: Object.freeze({ ...scope, pull_request_attribution: scope.pull_request_attribution !== false }),
@@ -427,6 +433,7 @@ function validateConfig(config, file = 'config') {
     notScanned: notScanned.map((entry) => ({ path: entry.path.trim(), reason: entry.reason.trim(), pattern: globPattern(entry.path.trim()) })),
     passUnread: Object.freeze([...passUnread]),
     requiredCheck: config.required_check,
+    newer: Object.keys(config).some((key) => !CONFIG_KEYS.includes(key)),
   });
 }
 
@@ -893,13 +900,33 @@ class GitReader {
     return out.split('\n').filter(Boolean);
   }
 
-  parents(commit) {
-    const line = this.text(['rev-list', '--parents', '-n', '1', commit, '--']).trim().split(' ');
-    return line.slice(1);
+  // A group of commits in a few git calls, where one at a time takes four each: [{ commit, message, changes, others }],
+  // `changes` against the first parent (all of a root commit) and `others` a merge's against each further parent.
+  readCommits(commits) {
+    const input = (lines) => ({ input: `${lines.join('\n')}\n` });
+    const objects = this.blobs(commits);
+    const parents = new Map(this.text(['rev-list', '--no-walk=unsorted', '--parents', '--stdin'], input(commits)).split('\n').filter(Boolean).map((line) => [line.split(' ')[0], line.split(' ').slice(1)]));
+    const against = (pairs, ...options) => {
+      const lists = pairs.length ? parseRaw(this.run(['diff-tree', '--stdin', '--always', '--root', '-r', '-z', '--raw', '--no-abbrev', ...options, '--no-ext-diff', '--no-textconv'], input(pairs))).slice(1) : [];
+      if (lists.length !== pairs.length) throw new GuardError('git diff output could not be read');
+      return lists;
+    };
+    const first = against(commits.map((commit) => [commit, ...parents.get(commit).slice(0, 1)].join(' ')), '-M');
+    const further = against(commits.flatMap((commit) => parents.get(commit).slice(1).map((parent) => `${commit} ${parent}`)), '--no-renames');
+    return commits.map((commit, index) => ({ commit, message: splitObject(objects.get(commit)).message, changes: first[index], others: further.splice(0, Math.max(0, parents.get(commit).length - 1)) }));
   }
 
   // Raw changes: [{ status, oldMode, newMode, oldSha, newSha, path, oldPath }].
-  diffTree(args) { return parseRaw(this.run(args)); }
+  diffTree(args) { return parseRaw(this.run(args))[0]; }
+
+  // blobs() for changes read together: held once for all of them, or each time only what is asked for when they are large
+  // (or one is missing, which blobs() then says).
+  blobsOf(changes) {
+    const shas = [...new Set(changes.flatMap(({ oldMode, oldSha, newMode, newSha }) => [oldMode !== '160000' && oldSha, newMode !== '160000' && newSha]).filter((sha) => sha && !ZERO_SHA.test(sha)))];
+    const sizes = shas.length ? this.text(['cat-file', '--batch-check=%(objectsize)'], { input: `${shas.join('\n')}\n` }).trim().split('\n') : [];
+    const held = sizes.reduce((sum, size) => sum + Number(size), 0) <= HELD_BYTES ? this.blobs(shas) : null;
+    return (wanted) => held || this.blobs(wanted);
+  }
 
   // sha -> Buffer for every blob asked for; a missing blob is an error.
   blobs(shas) {
@@ -923,12 +950,15 @@ class GitReader {
   catFile(type, sha) { return this.run(['cat-file', type, sha]); }
 }
 
+// The changes in git's raw output, as lists: one, and a further one after each commit's own line (diff-tree --stdin).
 function parseRaw(buffer) {
   const fields = buffer.toString('utf8').split('\0');
-  const changes = [];
+  let changes = [];
+  const lists = [changes];
   for (let index = 0; index < fields.length;) {
     const meta = fields[index];
     if (!meta) { index += 1; continue; }
+    if (SHA.test(meta)) { lists.push(changes = []); index += 1; continue; }
     const match = /^:(\d+) (\d+) ([0-9a-f]+) ([0-9a-f]+) ([A-Z])(\d*)$/.exec(meta);
     if (!match) throw new GuardError('git diff output could not be read');
     const [, oldMode, newMode, oldSha, newSha, status] = match;
@@ -940,7 +970,7 @@ function parseRaw(buffer) {
       index += 2;
     }
   }
-  return changes;
+  return lists;
 }
 
 // The message part of a commit or tag object and, for a tag, the object it points to. The author,
@@ -1128,41 +1158,25 @@ class PersonalDataGuard {
     }
   }
 
-  scanCommit(commit) {
-    const git = this.#git;
-    this.#counts.commits += 1;
-    const short = commit.slice(0, 12);
-    const prefix = `commit ${short} `;
-    const { message } = splitObject(git.catFile('commit', commit));
-    this.scanMessage(`commit ${short} message`, message, authorAddress);
-    const parents = git.parents(commit);
-    const base = ['diff-tree', '-r', '-z', '--raw', '--no-abbrev', '--no-commit-id', '-M', '--no-ext-diff', '--no-textconv'];
-    if (!parents.length) {
-      this.scanChanges(git.diffTree([...base, '--root', commit]), (shas) => git.blobs(shas), prefix);
-      return;
-    }
-    const changes = git.diffTree([...base, parents[0], commit]);
-    let others = null;
-    if (parents.length > 1) {
-      others = parents.slice(1).map((parent) => new Map(git.diffTree([...base, '--no-renames', parent, commit]).map((change) => [change.path, change])));
-    }
-    this.scanChanges(changes, (shas) => git.blobs(shas), prefix, others);
-  }
-
   scanCommits(commits) {
-    const seen = new Set();
-    for (const commit of commits) {
-      if (seen.has(commit)) continue;
-      seen.add(commit);
-      this.scanCommit(commit);
+    const all = [...new Set(commits)];
+    for (let at = 0; at < all.length; at += COMMITS_AT_ONCE) {
+      const group = this.#git.readCommits(all.slice(at, at + COMMITS_AT_ONCE));
+      const blobs = this.#git.blobsOf(group.flatMap(({ changes, others }) => [...changes, ...others.flat()]));
+      for (const { commit, message, changes, others } of group) {
+        this.#counts.commits += 1;
+        const prefix = `commit ${commit.slice(0, 12)} `;
+        this.scanMessage(`${prefix}message`, message, authorAddress);
+        this.scanChanges(changes, blobs, prefix, others.length ? others.map((list) => new Map(list.map((change) => [change.path, change]))) : null);
+      }
     }
   }
 
-  scanStaged() {
+  scanStaged(prefix = 'staged ') {
     const git = this.#git;
     const head = git.resolve('HEAD') || git.emptyTree();
     const changes = git.diffTree(['diff-index', '--cached', '-z', '--raw', '--no-abbrev', '-M', head]);
-    this.scanChanges(changes, (shas) => git.blobs(shas), 'staged ');
+    this.scanChanges(changes, (shas) => git.blobs(shas), prefix);
   }
 
   scanTree(rev, prefix = '') {
@@ -1600,14 +1614,17 @@ module.exports = Object.freeze({
   GUARD_VERSION,
   PASS_UNREAD,
   RULES,
+  GitReader,
   GuardError,
   PersonalDataGuard,
+  authorAddress,
   decodeContent,
   detect,
   detectPrText,
   introducedLines,
   main,
   normalise,
+  parseConfig,
   validateConfig,
 });
 

@@ -20,8 +20,8 @@
 // which checks the store itself. With no cached binding the push is not judged here.
 //
 // Last, a `git push` or `gh pr create` that passed those checks is refused when what it would send
-// carries a credential (toolkit-push-check.cjs), including what a `git commit`
-// earlier in the same command could add. A push whose folder cannot be found is refused. A push or new
+// carries a credential or, in a repository with the personal-data guard, personal data (toolkit-push-check.cjs),
+// including what a `git commit` earlier in the same command could add. A push whose folder cannot be found is refused. A push or new
 // pull request the step could not check (git missing, too slow, a setting unreadable, no base branch,
 // or the check itself missing, throwing or never finishing) is refused too, on every host, with the
 // cause and the way through (outgoingRefusal): a credential that leaves cannot be taken back. The check
@@ -584,12 +584,12 @@ function checkTargets(targets, { budgetMs = PUSH_BUDGET_MS, check = (target, opt
 }
 
 // A result list from the push check's own process, or null when it is not one: each entry an object
-// whose refusal or unchecked, when present, is text.
+// whose refusal, unchecked or note, when present, is text.
 function childResults(stdout) {
   let results;
   try { results = JSON.parse(stdout); } catch { return null; }
   const valid = Array.isArray(results) && results.length > 0 && results.every((entry) => entry && typeof entry === 'object' && !Array.isArray(entry)
-    && ['refusal', 'unchecked'].every((key) => entry[key] === undefined || typeof entry[key] === 'string'));
+    && ['refusal', 'unchecked', 'note'].every((key) => entry[key] === undefined || typeof entry[key] === 'string'));
   return valid ? results : null;
 }
 
@@ -609,20 +609,32 @@ function checkInOwnProcess(targets, { budgetMs = PUSH_BUDGET_MS, spawn = spawnSy
   return childResults(String(result.stdout || '')) || [{ unchecked: 'the check gave no answer Toolkit could read' }];
 }
 
-// Returns the refusal reason for a push or new pull request that carries a credential
+// The text a commit in this command line can take its message from: every word of the line but the address it commits as,
+// and each message file it names; null when one of those cannot be read.
+const OWN_ADDRESS = /^(?:(?:user\.email|GIT_(?:AUTHOR|COMMITTER)_EMAIL)=\S*|--author=[^]*)$/;
+function commitText(command, cwd) {
+  const commands = shellCommands(command).map((current) => withoutStopParsing(current, command));
+  const said = commands.map(({ words }) => words.filter((word, index) => !OWN_ADDRESS.test(word) && !['user.email', '--author'].includes(words[index - 1])).map((word) => (/\s/.test(word) ? `\n${word}\n` : word)).join(' '));
+  const commits = commands.map((current) => messageCommand(current, cwd)).filter((current) => current?.git);
+  const files = commits.flatMap((current) => (namedFiles(current).files || []).filter(({ raw }) => raw && raw !== '-').map(({ raw }) => readSmallFile(shellPath(current.base, raw))));
+  return files.includes('') ? null : [...said, ...files].join('\n');
+}
+
+// Returns the refusal reason for a push or new pull request that carries a credential or personal data
 // (toolkit-push-check.cjs) or that the check could not check, or ''. A credential found wins; else
 // the first cause it could not check refuses, naming the cause and the way through. Every target of
 // one command line shares one time budget (30 seconds, or `budgetMs` in tests). The check runs in its
 // own process (checkInOwnProcess; `spawn` is for tests); `check(target, { deadline })` runs a stand-in
 // in this process instead (tests). `folderConfirmed` false says `cwd` may not be where the command
-// runs (outgoingChanges).
-function outgoingRefusal(command, cwd, { budgetMs = PUSH_BUDGET_MS, folderConfirmed = true, shell = null, check, spawn, read = readPushes(command, { folder: cwd, shell, confirmed: folderConfirmed }) } = {}) {
+// runs (outgoingChanges). `notes` takes what the agent is told about a push that goes on.
+function outgoingRefusal(command, cwd, { notes = [], budgetMs = PUSH_BUDGET_MS, folderConfirmed = true, shell = null, check, spawn, read = readPushes(command, { folder: cwd, shell, confirmed: folderConfirmed }) } = {}) {
   if (read.refusal) return read.refusal;
-  const targets = outgoingChanges(command, cwd, { read });
+  const targets = outgoingChanges(command, cwd, { read }).map((target) => (target.preceding?.some(({ sub }) => sub === 'commit') ? { ...target, message: commitText(command, cwd) } : target));
   if (!targets.length) return '';
   const results = check ? checkTargets(targets, { budgetMs, check }) : checkInOwnProcess(targets, { budgetMs, spawn });
   const refused = results.find((result) => result.refusal);
   if (refused) return refused.refusal;
+  notes.push(...new Set(results.map((result) => result.note).filter(Boolean)));
   const unchecked = results.find((result) => result.unchecked);
   return unchecked ? uncheckedRefusal(unchecked.unchecked) : '';
 }
@@ -656,12 +668,14 @@ function readDecision(input, options) {
   const folderConfirmed = !(options.sessionFolderOnly && !call.folders.length);
   // `options.host` is set by the hook entry point ('claude' or 'codex'), never read from the payload.
   const shell = shellOf(input, options.host);
+  const notes = [];
   const sent = () => {
     const read = readPushes(command, { folder: call.folder, shell, confirmed: folderConfirmed });
-    return forceRefusal(command, call.folder, { read }) || storePushRefusal(command, call.folder, { read }) || outgoingRefusal(command, call.folder, { ...options, read });
+    return forceRefusal(command, call.folder, { read }) || storePushRefusal(command, call.folder, { read }) || outgoingRefusal(command, call.folder, { ...options, read, notes });
   };
   const reason = call.refusal() || (command && (attributionRefusal(command, call.folder) || sent()));
-  return reason ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } } : {};
+  if (reason) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } };
+  return notes.length ? { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: notes.join('\n') } } : {};
 }
 
 if (require.main === module && process.argv[2] === PUSH_CHILD_FLAG) pushCheckChild();
