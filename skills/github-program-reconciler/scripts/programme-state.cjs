@@ -26,7 +26,7 @@ const { DEFAULT_THRESHOLD, INDEX_COMMENT_MARKER, DIRECTORY_COMMENT_MARKER, MAX_I
 const { OTHER_COMMENTS } = require('./decision-tags.cjs');
 const { ProgrammeError, resolveExecutable } = require('./resolve-executable.cjs');
 const queueNumbers = require('./programme-queue-numbers.cjs');
-const { githubReads, StoreReads, PrivateReads } = require('./programme-reads.cjs');
+const { githubReads, StoreReads, PrivateReads, ghFailure, notWhole, storedFile } = require('./programme-reads.cjs');
 const { AGENT_UAT_HANDED, MAIN, OWED_UAT_STATES, TaskJobs, agentUatAt, builtByOthers, isSha, jobsProblems, owedUat, sliceText, taskPrHeads, uatOwer, uatPr, withHeads } = require('./programme-jobs.cjs');
 const quietRule = require('./programme-quiet.cjs');
 const { IdleStatus } = require('./programme-idle-status.cjs');
@@ -1812,15 +1812,14 @@ function renderRowsBlockBody(child) {
 
 // Counts the DONE WHEN rows on a task page this pass read (rowTicks) into private.done_when, or
 // removes the count when the page has none. A page the pass did not read completely keeps the
-// stored count. `comments`: the task's comments this pass read, or undefined.
-function noteDoneWhen(child, issue, comments) {
+// stored count. `limitsOf(closed)`: the accepted known limits that do not hold (Reconciler.openLimitsOf).
+function noteDoneWhen(child, issue, limitsOf) {
   // An accepted known limit that does not hold counts as one more open row, its record checked as
-  // READY_TO_CLOSE and LIMIT_NOT_HOLDING check it (Reconciler.openLimitsOf): against the comments this
+  // READY_TO_CLOSE and LIMIT_NOT_HOLDING check it: against the comments this
   // pass read; an open task's unread thread holds every limit open, so Progress never reads n/n on a
   // record nobody read; a closed task's unread thread is judged by its page's own text.
   const read = issue && !issue.is_pull_request && issue.complete !== false && typeof issue.body === 'string';
-  const checked = Array.isArray(comments) ? comments : issue?.state === 'closed' ? undefined : [];
-  const limits = read ? childRows().openLimits(issue.body, { issue: child.issue, repository: child.repository, comments: checked }).length : 0;
+  const limits = read ? limitsOf(issue.state === 'closed').length : 0;
   // With rows set the count is the rows' (rowsCount), whatever the page shows.
   if (child.private?.rows) {
     const { done, counted } = rowsReader().rowsCount(child.private.rows);
@@ -4389,17 +4388,17 @@ function renderParentBlockBody(parent, children, issues, facts) {
 
 // A task page's decision link, in place of the old comment trace: the decision records stay as
 // tagged comments on the issue, listed by `programme.cjs trace <n>`, and the body keeps one link, to
-// the newest tagged comment by an account that can write here (`latest`, or null), and says how many `newer` ones it left out
-// because their author cannot. Index and directory pages an older Toolkit
+// the newest tagged comment or owner record (of `prefix`'s series) by an account that can write here (`latest`, or null), and
+// says how many `newer` ones it left out because their author cannot. Index and directory pages an older Toolkit
 // posted, archive comments and bot comments are never that link. Throws WriterUnread when its author could not be read.
-function latestDecisionComment(comments) {
+function latestDecisionComment(number, comments, prefix) {
   const { commentTag, isArchiveComment } = require('./decision-tags.cjs');
   const { isBot } = require('./decision-trace-audit.cjs');
-  const tagged = (comments || []).filter(comment => !isBot(comment) && commentTag(comment.body) && !isArchiveComment(comment.body)
+  const owner = new Set(require('./decision-history.cjs').ownerRecords(number, comments || [], { prefix }).map(found => found.comment));
+  const tagged = (comments || []).filter(comment => !isBot(comment) && (commentTag(comment.body) || owner.has(comment)) && !isArchiveComment(comment.body)
     && ![INDEX_COMMENT_MARKER, DIRECTORY_COMMENT_MARKER].some(marker => String(comment.body || '').includes(marker))
     && !String(comment.body || '').includes('programme-trace intent='));
-  tagged.sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')));
-  const latest = lastCounted(tagged.map(comment => ({ comment })))?.comment ?? null;
+  const latest = lastCounted(tagged.sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || ''))).map(comment => ({ comment })))?.comment ?? null;
   return { latest, newer: tagged.length - 1 - tagged.indexOf(latest) };
 }
 
@@ -4408,9 +4407,9 @@ function latestDecisionComment(comments) {
 // The line starts with the link to the task's handover file (`handover`), which holds the gate,
 // review, release, next action and blockers the page no longer shows. With the newest one's author unread, the page keeps
 // the link it has (`page` is its body).
-function renderTraceBlockBody(number, comments = [], repository = '', handover = null, page = '') {
+function renderTraceBlockBody(number, comments = [], repository = '', handover = null, page = '', prefix = null) {
   const newest = unlessUnread(() => {
-    const { latest, newer } = latestDecisionComment(comments);
+    const { latest, newer } = latestDecisionComment(number, comments, prefix);
     return `${newer ? `Left out: ${leftOut(newer)} · ` : ''}${latest ? `Newest: [${latest.id}](${commentLink(issueUrl(repository, number), latest.id)})` : newer ? 'Newest: none by an account that can.' : 'None yet.'}`;
   }) ?? / · ((?:Left out: [^·\n]* · )?Newest: \[\d+\]\(\S+\))$/m.exec(findStateBlock(String(page || ''), TRACE_BLOCK_NAME).block?.body)?.[1] ?? 'Newest: not read yet.';
   return ['# AGENT CONTEXT', `<!-- programme-trace issue=${number} -->`,
@@ -4631,7 +4630,7 @@ function pageWriteDecision({ writer, holder, frozen = false, broken = false, ahe
 // self-contained. Bytes outside the markers are never changed.
 
 function normalizeBlockBody(body) {
-  return String(body).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').replace(/\n+$/, '');
+  return String(body).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').replace(/(?<!\n)\n+$/, '');
 }
 
 function blockDigest(body) { return sha256(normalizeBlockBody(body)).slice(0, 12); }
@@ -5099,7 +5098,7 @@ function withoutReplacedSection(text, placement = {}) {
 // Only blank lines are trimmed at a join: a line's own trailing spaces (a Markdown line break) and
 // the indent of the next line (an indented code line) are kept.
 const blankOnly = text => (/\S/.test(text) ? text : '');
-const trimEnd = text => blankOnly(text.replace(/(?:\r?\n[ \t]*)+$/, ''));
+const trimEnd = text => blankOnly(pageLayout().dropBlankLines(text));
 const trimStart = text => blankOnly(text.replace(/^(?:[ \t]*\r?\n)+/, ''));
 
 // The body with the state block written. An existing block in its place is replaced in place, byte
@@ -5217,28 +5216,6 @@ class GitHubTransport {
 }
 
 function okStatus(status) { return status >= 200 && status < 300; }
-
-function ghFailure(response, what) {
-  return new ProgrammeError('GH_FAILED', `${what} failed (${response.status}): ${response.json?.message || 'no message'}`, { status: response.status });
-}
-
-// The Contents API gives no text for a file over this many bytes, but its blob id.
-const CONTENTS_TEXT_LIMIT = 1024 * 1024;
-
-// One stored file as GitHub answers it (`ask` sends the read): { status, sha, text }, all but `status` null when there is none, and
-// `text` null where GitHub leaves it out for the file's size. An answer that is not whole, as when it was cut off on its way (it is then
-// no JSON), tells nothing of the file: it is asked for once more, and then the read failed (#2366 row 150).
-function storedFile(ask, what) {
-  for (let again = false; ; again = true) {
-    const response = ask(), { status, json } = response;
-    if (status === 404) return { status, sha: null, text: null };
-    if (status !== 200) throw ghFailure(response, `Reading ${what}`);
-    const bytes = json?.encoding === 'base64' && typeof json.content === 'string' ? Buffer.from(json.content, 'base64') : null;
-    const whole = bytes ? bytes.length === json.size : json?.size > CONTENTS_TEXT_LIMIT;
-    if (whole) return { status, sha: json.sha ?? null, text: bytes && bytes.toString('utf8') };
-    if (again) throw new ProgrammeError('GH_FAILED', `Reading ${what} failed: GitHub's answer came back incomplete twice. That says nothing of the file itself: run the same command again.`);
-  }
-}
 
 // A write the store refuses for good, which no retry clears, by GitHub's status and words: an archived store
 // (403), a store or branch that is gone or hidden from this account (404), a branch rule that takes changes
@@ -5368,10 +5345,16 @@ class StateStore {
   // one store, and the sweep lease's write, which comes before any state is saved, proves it.
   verify() {
     const repo = this.transport.request(...this.reads.repository());
+    const limited = [403, 429].includes(repo.status) && requiredChecks().rateLimited({ status: repo.status, message: repo.json?.message, headers: repo.headers });
     // In a cloud session a refused or hidden store is most often one not attached to the session, not
     // a wrong store, so the advice is to wait for the owner's computer, never to pick another store.
-    if (this.cloudSession && [401, 403, 404].includes(repo.status)) {
+    if (!limited && this.cloudSession && [401, 403, 404].includes(repo.status)) {
       throw new ProgrammeError('STATE_STORE_UNVERIFIED', `The state store ${this.store.repository} is not reachable from this cloud session (${repo.status}), so nothing was read or written. The check waits for the owner's computer: the next refresh there reads the store.`);
+    }
+    // A failed or incomplete answer says nothing of the store, so it asks for no other one.
+    const whole = typeof repo.json?.private === 'boolean' && (this.installationWrite || typeof repo.json.permissions?.push === 'boolean');
+    if (repo.status === 200 ? !whole : limited || ![401, 403, 404].includes(repo.status)) {
+      throw new ProgrammeError('STATE_STORE_UNVERIFIED', `The state store ${this.store.repository} was not used because reading it failed (${repo.status === 200 ? 'an incomplete answer' : `${limited ? 'GitHub\'s limit on requests, ' : ''}HTTP ${repo.status}`}). That says nothing of the store itself: run the same command again${limited ? ' once the limit lifts' : ''}.`);
     }
     const writable = this.installationWrite || repo.json?.permissions?.push === true;
     const reason = repo.status !== 200 ? `it could not be read (${repo.status})`
@@ -5641,7 +5624,8 @@ class StateStore {
     if (secretShaped(text)) throw new ProgrammeError('PAGE_COPY_REFUSED', 'The page holds text shaped like a secret, so no copy was saved and nothing was moved.');
     const repo = this.transport.request('GET', `repos/${this.store.repository}`);
     if (repo.status !== 200) throw ghFailure(repo, 'Reading the private store');
-    if (repo.json?.private !== true) throw new ProgrammeError('STORE_NOT_PRIVATE', `The store ${this.store.repository} is not private, so no page copy was saved and nothing was moved.`);
+    if (typeof repo.json?.private !== 'boolean') throw notWhole('the private store', 'the store');
+    if (!repo.json.private) throw new ProgrammeError('STORE_NOT_PRIVATE', `The store ${this.store.repository} is not private, so no page copy was saved and nothing was moved.`);
     const digest = sha256(text);
     const docPath = this.pageCopyPath(issue, digest);
     const existing = this.readCopyText(docPath);
@@ -6575,8 +6559,8 @@ class BranchStateStore extends StateStore {
   // The private store must still be private before any sidecar is written.
   requirePrivateStore() {
     const repo = this.transport.request('GET', `repos/${this.binding.store.repository}`);
-    if (repo.status !== 200) throw new ProgrammeError('STATE_STORE_UNVERIFIED', `The private store ${this.binding.store.repository} could not be read (${repo.status}); no public state was written.`);
-    if (repo.json.private !== true) throw new ProgrammeError('STORE_NOT_PRIVATE', `The private store ${this.binding.store.repository} is no longer private, so no sidecar and no public state was written. Controller: make it private again.`);
+    if (repo.status !== 200 || typeof repo.json?.private !== 'boolean') throw new ProgrammeError('STATE_STORE_UNVERIFIED', `The private store ${this.binding.store.repository} could not be read (${repo.status === 200 ? 'an incomplete answer' : repo.status}); no public state was written.`);
+    if (!repo.json.private) throw new ProgrammeError('STORE_NOT_PRIVATE', `The private store ${this.binding.store.repository} is no longer private, so no sidecar and no public state was written. Controller: make it private again.`);
   }
 
   // Writes `next` only when its state differs from `previous`, as StateStore does: the sidecar first,
@@ -6927,6 +6911,7 @@ class ProgrammeGraphReader {
     const response = this.transport.request('GET', `repos/${this.repository}/issues/comments/${id}`);
     if (response.status === 404) return null;
     if (response.status !== 200) throw ghFailure(response, 'Reading an archive comment');
+    if (!response.json?.id) throw notWhole('an archive comment', 'the comment');
     return response.json;
   }
   nativeChildState(number) {
@@ -8469,7 +8454,7 @@ class Reconciler {
   // limits, so a task never reads ready to close on a record nobody read.
   openLimitsOf(number, body, observed, { closed = false } = {}) {
     const comments = observed?.comments?.get(number);
-    return childRows().openLimits(body, { issue: number, repository: this.binding.repository, comments: Array.isArray(comments) ? comments : closed ? undefined : [] });
+    return childRows().openLimits(body, { issue: number, repository: this.binding.repository, prefix: this.binding.record_prefix, comments: Array.isArray(comments) ? comments : closed ? undefined : [], seen: observed?.comments });
   }
 
   diffParentLifecycle(parent, observed, effects, findings, holds) {
@@ -9613,12 +9598,12 @@ class Reconciler {
       try { verdicts = (doc.prs || []).length && typeof this.reader.prComments === 'function' ? this.reader.prComments(doc.prs.map(pr => pr.number)) : new Map(); }
       catch (error) { if (error.code === 'GH_AUTH' || STOPS_PASS.has(error.code)) throw error; continue; }
       const prs = unlessUnread(() => (doc.prs || []).map(pr => ({ ...pr, verdict: require('./g2-verdict.cjs').newestVerdictLine(verdicts.get(pr.number)) })));
-      const tagged = history.records(outcome.issue, comments, { repo: this.binding.repository, prefix: this.binding.record_prefix }).filter(({ entry }) => entry.tag);
+      const options = { repo: this.binding.repository, prefix: this.binding.record_prefix }, tagged = history.traced(outcome.issue, comments, options).filter(({ entry }) => entry.record && (entry.tag || entry.owner));
       const decisions = unlessUnread(() => tagged.filter(({ comment }) => writes(comment)).map(({ entry }) => ({ date: entry.date, record: entry.record, summary: entry.summary, url: entry.url })));
       if (!prs || !decisions) continue;
       const storyText = String(written.story).split(/\r?\n/).filter(line => !line.includes(STORY)).join('\n').trim();
       const rendered = f.renderFrozen({ task: outcome.issue, chain: this.chainFor(parent, outcome.issue), page: issue.body, secret: secretShaped,
-        record: { prs, planInShort: f.PLAN_IN_SHORT.exec(storyText)?.[1] || null, decisions, leftOut: tagged.length - decisions.length,
+        record: { prs, planInShort: f.PLAN_IN_SHORT.exec(storyText)?.[1] || null, decisions, leftOut: tagged.length - decisions.length, unheard: history.unheardText(history.unheard(outcome.issue, comments, options)),
           uat: doc.uat?.state ? `UAT: ${doc.uat.state}${isSha(doc.uat.at_head) ? ` at ${shortSha(doc.uat.at_head)}` : ''}` : null, story: storyText } });
       if (rendered.refused) {
         if (day) held(outcome.issue, rendered.refused, [rendered.reason]);
@@ -10121,7 +10106,7 @@ class Reconciler {
     // table and the count draw the same whether or not a later pass can read the facts.
     const states = observed.rowStates?.get(outcome.issue)?.states;
     if (states && child.private?.rows) child.private = { ...child.private, rows: { ...child.private.rows, facts: { ...child.private.rows.facts, states } } };
-    child = noteDoneWhen(child, issue, observed.comments?.get(outcome.issue));
+    child = noteDoneWhen(child, issue, closed => this.openLimitsOf(outcome.issue, issue.body, observed, { closed }));
     // A thawed page: the state's frozen entry goes once the open page shows no frozen part.
     if (child.private?.frozen && issue?.state === 'open' && typeof issue.body === 'string' && !freezer().markOf(issue.body) && !/^# RECORD[ \t]*$/m.test(issue.body)) {
       child.private = { ...child.private };
@@ -10358,7 +10343,7 @@ class Reconciler {
 
   // A task page's TRACE block body; the programme page has none (null).
   traceBodyFor(number, comments, page) {
-    return number === this.binding.parent_issue ? null : renderTraceBlockBody(number, comments, this.binding.repository, this.handoverLink(number), page);
+    return number === this.binding.parent_issue ? null : renderTraceBlockBody(number, comments, this.binding.repository, this.handoverLink(number), page, this.binding.record_prefix);
   }
 
   // Whether a reopened page whose mark was taken out by hand is still to be thawed: the state says it
@@ -12749,7 +12734,8 @@ function bindRepository({ transport, originUrl, binding }) {
   if (!origin) throw new ProgrammeError('REPO_IDENTITY_MISMATCH', 'The origin remote is not a GitHub repository.');
   const response = transport.request(...githubReads.repository(origin));
   if (response.status !== 200) throw ghFailure(response, `Reading ${origin}`);
-  const live = response.json.full_name;
+  const live = response.json?.full_name;
+  if (typeof live !== 'string') throw notWhole(origin, 'the repository');
   if (live.toLowerCase() !== origin.toLowerCase() || live.toLowerCase() !== binding.repository.toLowerCase()) {
     throw new ProgrammeError('REPO_IDENTITY_MISMATCH', `origin is ${origin}, GitHub calls it ${live}, and the binding names ${binding.repository}; they must all match.`);
   }
@@ -12763,7 +12749,7 @@ module.exports = Object.freeze({
   SCHEMA, ASSIGNMENT_ID, BINDING_FILE, HELD_PACKAGE, RETIRED_BINDING_KEYS, withoutRetiredKeys, withoutRetiredKeysText, CLASSES, LIFECYCLES, REQUESTED_VERDICTS, PATCHABLE_CHILD_FIELDS, PATCHABLE_PARENT_FIELDS, BLOCK_SOURCE, BLOCK_NAME, TRACE_BLOCK_NAME,
   ProgrammeError, stopIfRunsRefused, graphqlData, GitHubTransport, StateStore, STORE_BACKENDS, ProgrammeGraphReader, GitHubMutator, Reconciler,
   canonical, canonicalText, contentDigest, sameState, validateParent, validateChild, validateBinding, bindingEnabled, assertValid, loadBinding,
-  REFRESH_MARK, workingChats, ghFailure, storedFile, graphPr, claimsIssue, claimsFor,
+  REFRESH_MARK, workingChats, graphPr, claimsIssue, claimsFor,
   SETUP_HOLDER, isSetupSession, newParent, newOutcome, newChild, isHolder, isLaneHolder, parentRefusal, authoriseWrite, claimDocument, claimLane, assignGate, assignedJob, reopenGate, reopenedJob, interruptGate,
   quietGate,
   recordReturn, consumeReturn, readyTasks, blockedTask, blockedTasks, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, noteOpenRows, refuseNewLegacy, legacyMigrationPatch, pickOrder, liveCycles, waitingCycles, landing, lanesInUse, freeLanePick, lanePickRow, laneClaims, landingHolds, openPrReads, boardVerdictsOf, tasksAhead, heldTasks, laneHeld, rowVariants, laneChores, controllerChore, CONTROLLER_CHORES, prerequisiteWaits, explainQueue, queueDueText, dependencyCycles, NOW_IN_PROGRESS, NOW_NEXT_UP, NOW_ON_HOLD, NOW_BLOCKED, QUIET_HOURS, AGENT_UAT_HOURS, boardFacts, BoardFactsReader, journalsNeeded, jobsOf, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,

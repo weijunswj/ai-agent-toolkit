@@ -56,7 +56,7 @@ test('P8 after the appointment the new controller writes its first child and run
     assert.equal(took.error, null, took.error?.message);
     const early = fx.run(['assign', '--issue', '423', '--role', 'G1', '--assignment', 'g1-a1', '--controller', '--session', NEW]);
     assert.equal(early.error?.code, 'TAKEOVER_OPEN', 'the first build waits for the steps of the first appointment too');
-    const settled = fx.run(['takeover-steps', '--done', 'gates,orientation,findings,sweep,shards,memory,table,scheduled,land', '--reason', 'a new programme', '--controller', '--session', NEW]);
+    const settled = fx.run(['takeover-steps', '--done', 'gates,orientation,findings,sweep,shards,memory,table,scheduled,land', '--controller', '--session', NEW]);
     assert.equal(settled.error, null, settled.error?.message);
     const assigned = fx.run(['assign', '--issue', '423', '--role', 'G1', '--assignment', 'g1-a1', '--controller', '--session', NEW]);
     assert.equal(assigned.error, null, assigned.error?.message);
@@ -252,10 +252,12 @@ test('6 each source alone trips the stop; a sweep\'s, a gate\'s or a bot\'s writ
       const fx = fixture();
       fx.github.intercept(call => (route.test(call.path) ? answer : undefined));
       const run = fx.takeover();
-      assert.equal(run.error?.code, 'STOP_UNREADABLE', name);
+      // The state commits are what names the account of a holder that left no record, so that is asked first.
+      const code = name === 'state commits' ? 'ACCOUNT_UNREAD' : 'STOP_UNREADABLE';
+      assert.equal(run.error?.code, code, name);
       assert.ok(run.error.message.includes(name), name);
       wroteNothing(fx, run, name);
-      assert.deepEqual(fx.dry().result.holds.map(hold => hold.code), ['STOP_UNREADABLE'], name);
+      assert.deepEqual(fx.dry().result.holds.map(hold => hold.code), [code], name);
     }
     // Unread only after the record: no claim, and the record waits for the next run, which uses it.
     if (name === 'parent comments') continue;
@@ -278,6 +280,9 @@ test('6 each source alone trips the stop; a sweep\'s, a gate\'s or a bot\'s writ
   // Nothing found in every page read: proven only back to the oldest row read.
   for (const [minutes, code] of [[1, 'OLD_WRITER_ACTIVE'], [12, undefined]]) {
     const busy = fixture();
+    // Its record names its account, as no state commit read does.
+    assert.equal(busy.takeover([], { session: 'desk-controller-5' }).error, null);
+    busy.wait(60);
     for (let n = 0; n < 320; n += 1) { busy.commit('sweep-lease.json', 'programme sweep: keep the lease'); busy.github.clock -= 900; }
     busy.wait(minutes);
     assert.equal(busy.takeover().error?.code, code, `${minutes} min after the oldest row read`);
@@ -290,7 +295,8 @@ test('6 the state commits: a list with no commit at all, for a parent just read 
     fx.oldWrites();
     fx.github.intercept(call => (/\/commits\?/.test(call.path) ? { status: 200, json: [] } : undefined));
     const run = fx.takeover();
-    assert.equal(run.error?.code, 'STOP_UNREADABLE', backend);
+    assert.equal(run.error?.code, 'ACCOUNT_UNREAD', backend);
+    assert.match(run.error.message, /the state commits were not read \(GH_FAILED\)/);
     wroteNothing(fx, run, backend);
   }
 });
@@ -441,7 +447,7 @@ test('9 a record is marked only for what it can never carry, and marked whole', 
   fx.github.intercept(call => (READS_RECORD(call) && !fx.once ? (fx.once = true, { status: 502, json: {} }) : undefined));
   const run = fx.takeover();
   assert.equal(run.error?.code, 'TAKEOVER_UNVERIFIED');
-  assert.match(run.error.message, /could not be read \(HTTP 502\)\. No claim was made\.$/);
+  assert.match(run.error.message, /could not be read \(HTTP 502\)\. No claim was made\. Run the same command again\.$/);
   assert.ok(fx.records()[0].body.startsWith(PREFIX), 'not marked');
   assert.equal(fx.takeover().result?.record.resumed, true, 'the next run uses it');
   // A record posted by hand in the exact form, with lines under it, is never resumed and keeps them when it is marked.
@@ -1072,7 +1078,7 @@ test('11 where governance is off the dry run checks only that off is real, in th
 
 test('2 the takeover\'s and the lane claim\'s options are refused on every other command', () => {
   for (const argv of [
-    ['show', '--parent', '--owner-stop', 'it is closed'], ['reconcile', '--apply', '--owner-stop', 'it is closed'], ['show', '--parent', '--surface', 'a harness'],
+    ['show', '--parent', '--owner-stop', 'it is closed'], ['reconcile', '--apply', '--owner-stop', 'it is closed'], ['show', '--parent', '--surface', 'a harness'], ['show', '--parent', '--owner-account', 'yes'],
     ['show', '--parent', '--lane'], ['show', '--parent', '--takeover'], ['reconcile', '--apply', '--lane'], ['update-parent', '--patch', __filename, '--takeover'], ['assign', '--issue', '423', '--role', 'G1', '--lane'],
   ]) {
     const fx = fixture();

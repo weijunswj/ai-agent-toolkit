@@ -12,7 +12,7 @@ const checkpoint = require('../../skills/github-program-reconciler/scripts/progr
 const { RowPainter } = require('../../skills/github-program-reconciler/scripts/programme-row-paint.cjs');
 const { PageWriter } = require('../../skills/github-program-reconciler/scripts/programme-page-write.cjs');
 const { joinReads, joinedCalls } = require('../../skills/github-program-reconciler/scripts/programme-joined-reads.cjs');
-const { githubReads } = require('../../skills/github-program-reconciler/scripts/programme-reads.cjs');
+const { githubReads, storedFile } = require('../../skills/github-program-reconciler/scripts/programme-reads.cjs');
 const { fixture, lateEditList, tmp, removeTemps, PARENT, LIVE, TASK, controller } = require('./support/programme-paint-board.cjs');
 const { laneSettingsHome } = require('./support/lane-settings.cjs');
 
@@ -292,7 +292,7 @@ const JOURNALS = reads.journalFolders([1]);
 test('a file from a joined answer is whole at the first read, with letters past plain ones too', () => {
   const words = 'n\u00e9 \u{1f600}\r\n', [answer] = joinReads([at('a'), at('b')]).answers({ status: 200, headers: {}, json: { data: { r0: text(words), r1: text('B') } } });
   let asked = 0;
-  assert.equal(state.storedFile(() => { asked += 1; return answer; }, 'a').text, words);
+  assert.equal(storedFile(() => { asked += 1; return answer; }, 'a').text, words);
   assert.equal(asked, 1);
 });
 const JOIN_ROWS = [

@@ -1,5 +1,34 @@
 # Toolkit Changelog
 
+## 3.362.11
+
+### Fixed
+
+- **Every list of decisions reads the owner's record as a wait for it does.** The handover file, a task's page (its newest decision, and the finished page's list), the trace listing and `rows` now show each owner record: one without a topic, one with blank lines around the `---`, and one of the task's own numbers. The handover file shows the newest eight with a topic and the newest eight without one, not five in all. A comment that opens like a record but is none is named there with the form that works, as is one a wait for the owner did not hear in `status --turn-end`. In the trace listing, a comment by an account that GitHub gives no standing confirms and replaces nothing, and is shown with its author.
+- **A record whose text opens with the number it replaces is heard,** as in `<ID> OWNER-DECISION: SUPERSEDES=<old ID>. The price stays.`
+- **`dispose` refuses an answer that the next pass would bring back.** Where the record it rests on is replaced on any task, or its comment is not read as a record, it names that comment and the form that works.
+- **An accepted known limit is approved by the same records as anything else the owner decides:** each form that ends a wait, in bold, in brackets or under a topic, and no record that another one replaced. A limit that does not hold links the comment and gives the form that works.
+- **The lookup names an owner's record in each of those forms,** with what it replaces.
+- **No long comment or page line holds a programme command up.** A trim or a pattern over a long run of blanks, signs or empty lines took four times as long for twice the text; each now takes time in step with it.
+- **Nothing in a blocker's `note:` is waited for, and that is now said** by the turn-end check, the delivery contract and `update`, which says it only where the note reads like a condition.
+
+## 3.362.10
+
+### Fixed
+
+- **A takeover no longer starts while nothing says which account the old controller writes as:** when neither its takeover record nor a state commit since names an account, the takeover stops with `ACCOUNT_UNREAD`. The newest account named since that record counts, and an older commit is of the controller before; without a time it counts as since. Where a read failed it asks for a second run first, then for the owner's words with `--owner-stop` and the new `--owner-account`; the blanks Toolkit printed are not taken for those words. The record holds both.
+- **A takeover record of the last controller that was not read is said so** in the dry run, the answer and the new record, in place of "no earlier record names" one.
+- **A failed or cut off read is told as one:** the repository, the evidence store, the account, its rights and the default branch say that they were not read and to run the same command again, in place of a crash or the advice to sign in or choose another store. One GitHub refuses for good keeps its own advice, and GitHub's limit on requests is told as that. In a takeover, a read that ran out of time says so and does not blame GitHub. The store command and the archive comments do the same.
+- **A stored settings copy that cannot be used is named, with the reason:** the takeover and the governance table took the defaults without a word of it. The copy is left as it is, and one whose removal was not confirmed is no longer said to be there.
+- **The findings step of a takeover reads the findings itself:** it cannot be marked done while one is due or while the tests behind a close were not read, and it names each one left. Where no findings list was ever written it says so, not that none is due.
+- **A reason belongs to the one step it is given for:** `takeover-steps` takes `--reason` with one step a call, a later mark leaves it as it was, and it can be put right after the last mark.
+- **The free lanes of a takeover say when the signed-in account was not read,** as a task named there may then have an open pull request already.
+
+### Changed
+
+- **A merge OK from the old chat is asked again only at a merge that needs the owner's OK,** in the takeover report and its playbook.
+- **The Projects guidebook points to the takeover's one order** and no longer gives a second one.
+
 ## 3.362.9
 
 ### Fixed

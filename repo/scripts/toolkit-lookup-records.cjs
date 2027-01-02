@@ -13,6 +13,7 @@ const { VERDICT } = require('../../skills/github-program-reconciler/scripts/g2-v
 const { WRITERS } = require('../../skills/github-program-reconciler/scripts/writer-standing.cjs');
 const { doneWhenChecks } = require('../../skills/github-program-reconciler/scripts/programme-child-rows.cjs');
 const { isArchiveComment, underTopic } = require('../../skills/github-program-reconciler/scripts/decision-tags.cjs');
+const { ownerRecords } = require('../../skills/github-program-reconciler/scripts/decision-history.cjs');
 const { INDEX_COMMENT_MARKER, DIRECTORY_COMMENT_MARKER } = require('../../skills/github-program-reconciler/scripts/decision-trace-audit.cjs');
 
 // The kinds that state what was asked for or decided; where tags are in use they are listed first.
@@ -47,10 +48,16 @@ const mayBeCut = body => body.length >= SEARCHED_TEXT - LONGEST_WORD - 1;
 const keptItem = item => ((item.number !== undefined && !item.pull) || holdsRows(item.body) ? item : { ...item, body: searched(item.body) });
 
 // A comment's own name, in each form the decision-trace playbook allows: first, under a topic and its `---`, and
-// after a SUPERSEDES= written before it. { tag, topic, start }, `start` being the text the name opens, or null.
+// after a SUPERSEDES= written before it; an owner's decision wherever a wait for the owner hears it (ownerRecords).
+// { tag, topic, start }, `start` being the text the name opens, or null.
 const REPLACES_FIRST = /^\s*(?:SUPERSEDES=\S+\s+)+/;
 function ownName(body, names, issue) {
   if (!names.inUse) return null;
+  const [owner] = names.prefixes.flatMap(prefix => ownerRecords(issue, [{ body }], { prefix }));
+  if (owner) {
+    const { record: tag, text } = owner.entry, above = underTopic(body, { spaced: true });
+    return { tag, topic: above?.text === text ? above.topic : '', start: text.replace(REPLACES_FIRST, '') };
+  }
   const read = (text, topic) => {
     const start = text.replace(REPLACES_FIRST, '');
     const tag = names.opening(start, issue);

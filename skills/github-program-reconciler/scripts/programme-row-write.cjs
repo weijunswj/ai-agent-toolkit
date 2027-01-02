@@ -158,7 +158,7 @@ function changedRow({ wrote: texts, was }, known, now, seen, ours = [], { named 
 }
 
 const MOVED = /^(.*): moved to #(\d+), which owns it$/;
-const movedText = (text, to) => `${text.replace(/[.\s]+$/, '')}: moved to #${to}, which owns it`;
+const movedText = (text, to) => `${text.replace(/(?<![.\s])[.\s]+$/, '')}: moved to #${to}, which owns it`;
 
 const rowChange = Object.freeze({
   // New rows go after the last one, so no row's place changes. A row already there, ticked or not, is left. One a finished row that

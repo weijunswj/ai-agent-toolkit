@@ -41,8 +41,8 @@ class FakeGitHub {
     this.storeRepository = store;
     this.repos = new Map([
       // Each repository's owner, a user account unless a test makes it an organisation.
-      [repository.toLowerCase(), { full_name: repository, private: false, permissions: { push: true }, owner: { login: repository.split('/')[0], type: 'User' } }],
-      [store.toLowerCase(), { full_name: store, private: storePrivate, permissions: { push: storeWritable }, owner: { login: store.split('/')[0], type: 'User' } }],
+      [repository.toLowerCase(), { full_name: repository, default_branch: branch, private: false, permissions: { push: true }, owner: { login: repository.split('/')[0], type: 'User' } }],
+      [store.toLowerCase(), { full_name: store, default_branch: branch, private: storePrivate, permissions: { push: storeWritable }, owner: { login: store.split('/')[0], type: 'User' } }],
     ]);
     this.branch = branch;
     this.issues = new Map();
@@ -294,6 +294,12 @@ class FakeGitHub {
     if (path.toLowerCase() === `repos/${this.storeRepository.toLowerCase()}/pulls` && method === 'GET') {
       const page = Number(params.get('page') || 1);
       return ok(200, this.storePulls.slice((page - 1) * 100, page * 100));
+    }
+    // GitHub's search for words in comments: the issues with each quoted phrase and bare word in some comment.
+    if (path === 'search/issues' && method === 'GET') {
+      const query = params.get('q'), words = [...query.matchAll(/"([^"]+)"|(?:^|\s)([^\s":]+)(?=\s|$)/g)].map(match => match[1] || match[2]);
+      const items = [...this.issues.values()].filter(issue => words.every(word => this.commentsOf(issue.number).some(comment => comment.body.includes(word))));
+      return ok(200, { total_count: items.length, incomplete_results: false, items: items.map(issue => this.issueJson(issue)) });
     }
     if (!(match = /^repos\/([^/]+\/[^/]+)\/(.+)$/.exec(path)) || match[1].toLowerCase() !== this.repository.toLowerCase()) return ok(404, { message: 'Not Found' });
     const rest = match[2];

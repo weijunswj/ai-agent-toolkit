@@ -555,7 +555,7 @@ class TakeoverWork {
     // A task with live work keeps its place for another conflict-free slice; its own pull request is its running cycle, never one to land first.
     const picks = lanePicks(parent, docs, board, unreadable).map(({ issue, pr, more, landing }) => ({ issue, more, landing, pr: landing ? pr : more ? null : [pr, ...(claims.get(issue) || [])].find(number => ready.has(number)) || null }));
     const chosen = startPicks(picks.filter(pick => !pick.pr), { lanesFree: free ?? Infinity });
-    return { unreadable, free, start: chosen.map(pick => pick.issue), more: chosen.filter(pick => pick.more).map(pick => pick.issue),
+    return { unreadable, free, account: account.known, start: chosen.map(pick => pick.issue), more: chosen.filter(pick => pick.more).map(pick => pick.issue),
       land: picks.filter(pick => pick.pr).flatMap(({ issue, pr, landing }) => landing?.prs ?? [{ issue, pr }]) };
   }
 }
@@ -565,9 +565,10 @@ class TakeoverWork {
 function slotsLine({ slots, unread }, { lanes = true } = {}) {
   if (!slots) return `free lanes: not read (${unread.slots})`;
   const notes = slots.unreadable.length ? ` (${refs(slots.unreadable)} not read, counted as in use)` : '';
+  const unsure = slots.account === false ? '; the signed-in account was not read, so one of them may have an open pull request already: run show --queue before you start it' : '';
   if (slots.free === 0) return `free lanes: none${notes}`;
   const count = slots.free === null ? 'not known, as no lane cap was read' : lanes ? String(slots.free) : 'some';
-  return `free lanes: ${count}${notes}: ${slots.start.length ? `${fillText(slots)} can start once every step of the takeover is settled` : 'no task with a queue number can start'}`;
+  return `free lanes: ${count}${notes}: ${slots.start.length ? `${fillText(slots)} can start once every step of the takeover is settled${unsure}` : 'no task with a queue number can start'}`;
 }
 
 // The starts in queue order, each run of tasks with live work marked once as lanes for another conflict-free slice
@@ -598,7 +599,7 @@ function looseLines({ loose, unread }) {
   const said = branches.map(({ branch, head, at }) => `${branchText(branch)} at ${short(head)} (${day(at)})`).join(', ') || 'none among those read';
   return [`Branches on GitHub with no pull request and in no gate's record, newest first (one may be a build whose first turn never ended): ${[said, ...more].join('; ')}`];
 }
-const MERGE_OKS = 'A merge OK the owner gave in the old controller\'s chat does not carry over: ask again at each merge';
+const MERGE_OKS = 'A merge OK the owner gave in the old controller\'s chat does not carry over: ask again at each merge that needs the owner\'s OK';
 
 // The queue numbers in one line for the report and the done line.
 function numbersLine({ numbers, unread }) {

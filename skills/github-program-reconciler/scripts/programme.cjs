@@ -50,10 +50,10 @@
 //                                                      its first number yourself; change one an open task already has,
 //                                                      --shift included, only after the owner agreed, and name that
 //                                                      agreement in --reason
-//   takeover --session <new name> --surface <text> --next <text> [--owner-stop <the owner's words>] [--live-lanes <1-9> --lanes-said <their words>] [--session-copy <folder>] [--apply]
+//   takeover --session <new name> --surface <text> --next <text> [--owner-stop <the owner's words> [--owner-account <their words>]] [--live-lanes <1-9> --lanes-said <their words>] [--session-copy <folder>] [--apply]
 //                                                      without --apply, a dry run anyone may make: the facts and the
 //                                                      record it would post; with it, that and the claim, both read back. Only this moves a parent's epoch
-//   takeover-steps [--done <ids> | --skip <ids>] [--reason <text>]
+//   takeover-steps [--done <ids> | --skip <id>] [--reason <text>, one step a call]
 //                                                      the claim's steps, before any new plan or build: anyone may list them, the holder marks
 //   claim --issue <n> --lane [--takeover]
 //                                         a start by this chat is recorded with its assignment (programme-gate-starts.cjs);
@@ -114,6 +114,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const state = require('./programme-state.cjs');
+const { ghFailure } = require('./programme-reads.cjs');
 const rowWrite = require('./programme-row-write.cjs'), rowChecks = require('./programme-row-checks.cjs');
 const gateStart = require('./programme-gate-start.cjs');
 const queueAnswers = require('./programme-queue-answers.cjs');
@@ -152,7 +153,7 @@ const COMMANDS = ['reconcile', 'refresh', 'show', 'init-parent', 'update-parent'
   'inventory', 'attention', 'ack', 'dispose', 'migrate-state', 'closing-comment', 'run-order', 'mark-archive', 'gate-session', 'done-when-rows', 'status', 'file', 'rows', 'shape', 'row-write'];
 const FLAGS = new Set(['--owner', '--apply', '--parent', '--include-private', '--takeover', '--route-read-back', '--json', '--controller', '--supersede', '--lane', '--refresh', '--dry-run', '--force-another', '--scheduled', '--closed', '--seen', '--replace', '--queue', '--open', '--turn-end', '--setup', '--rebuild', '--full', '--shift', '--check', '--add', '--number']);
 const VALUES = new Set(['--done', '--skip', '--budget-ms', '--issue', '--parent-file', '--catalogue', '--patch', '--role', '--model', '--effort', '--record', '--consume', '--verdict', '--session',
-  '--prefix', '--repo-root', '--assignment', '--title', '--file', '--out', '--under', '--reason', '--at-head', '--surface', '--owner-stop', '--live-lanes', '--lanes-said', '--session-copy', '--message-file', '--finding', '--deadline-ms', '--plan-digest', '--pr', '--body-file', '--order', '--next', '--due', '--before', '--remove', '--host', '--host-session', '--for-pr', '--queue-skip', '--queue-full', '--queue-no-chat', '--slice', '--set', '--tick', '--untick', '--reword', '--move', '--to', '--confirm', '--waits']);
+  '--prefix', '--repo-root', '--assignment', '--title', '--file', '--out', '--under', '--reason', '--at-head', '--surface', '--owner-stop', '--owner-account', '--live-lanes', '--lanes-said', '--session-copy', '--message-file', '--finding', '--deadline-ms', '--plan-digest', '--pr', '--body-file', '--order', '--next', '--due', '--before', '--remove', '--host', '--host-session', '--for-pr', '--queue-skip', '--queue-full', '--queue-no-chat', '--slice', '--set', '--tick', '--untick', '--reword', '--move', '--to', '--confirm', '--waits']);
 const EXECUTOR_COMMANDS = ['bind', 'checkpoint'];
 const LANE_COMMANDS = ['assign', 'interrupt'];
 const DRY_RUN_COMMANDS = ['run-order', 'closing-comment', 'migrate-state', 'file', 'shape', 'rows', 'row-write'];
@@ -971,7 +972,7 @@ function answerFacts(context, deps) {
   const request = (...args) => context.transport.request(...args), repository = context.repository;
   const reader = new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository });
   return new (require('./programme-blockers.cjs').BlockerFacts)({ request, repository, version: () => installedToolkit(context, deps) || null, pageRows: require('./programme-moved-rows.cjs').rowReader({ request, repository }),
-    prefix: context.binding.record_prefix, history: require('./decision-history.cjs'), readComments: n => reader.comments(n) });
+    prefix: context.binding.record_prefix, history: require('./decision-history.cjs'), readComments: n => reader.comments(n), searches: true });
 }
 
 const governanceStart = (context, parent, deps) => require('./programme-governance-start.cjs').GovernanceStart.of({ transport: context.transport, binding: context.binding, parent, now: () => nowText(deps), rules: state });
@@ -994,7 +995,7 @@ function answer(args, context, deps, answerState) {
   const drawn = result.doc ? paint(context, deps, painter => painter.paintAttention({ parentDoc: result.doc, finding: entry })) : null;
   const kept = result.outcome === 'NOOP' && answerState === 'acknowledged' && entry?.due
     ? { note: `Already acknowledged until ${entry.due} with this next step; nothing changed.` } : {};
-  return { ...writeResult('parent', context.binding.parent_issue, result, writer), finding: args.finding, state: answerState, ...(entry?.due && answerState === 'acknowledged' ? { due: entry.due } : {}), ...(entry && answerState === 'disposed' ? { comes_back: require('./programme-answers.cjs').comesBack(entry, args.reason) } : {}), ...kept,
+  return { ...writeResult('parent', context.binding.parent_issue, result, writer), finding: args.finding, state: answerState, ...(entry?.due && answerState === 'acknowledged' ? { due: entry.due } : {}), ...(entry && answerState === 'disposed' ? { comes_back: `${require('./programme-answers.cjs').comesBack(entry, args.reason)}${facts.unsearched.size ? `. GitHub's search did not answer, so a comment on a task other than #${entry.issue} and #${context.binding.parent_issue} that replaces ${[...facts.unsearched].join(', ')} was not looked for: one there brings this back at the next pass` : ''}` } : {}), ...kept,
     attention: state.attentionLine(result.doc.attention, nowText(deps)), ...painted(drawn) };
 }
 
@@ -1242,7 +1243,7 @@ function jobHeads(context) {
   const { JobHeads, PullReads } = require('./programme-job-heads.cjs');
   const { repository } = context;
   const reader = new state.ProgrammeGraphReader({ transport: context.transport, repository, login: context.login || null, cloudOwner: context.cloudOwner ?? null });
-  return new JobHeads({ reader, pullReads: new PullReads({ transport: context.transport, repository, failure: state.ghFailure }), jobsOf: state.jobsOf, trainCarried: require('./issue-closure.cjs').trainCarried, facts: raw => state.graphPr(raw, repository),
+  return new JobHeads({ reader, pullReads: new PullReads({ transport: context.transport, repository, failure: ghFailure }), jobsOf: state.jobsOf, trainCarried: require('./issue-closure.cjs').trainCarried, facts: raw => state.graphPr(raw, repository),
     claims: (pr, issue) => state.claimsIssue(pr.body, issue, pr.number, repository) && state.claimsFor(reader.ownAccount(), pr) });
 }
 const forPrHeads = (heads, doc, { slice, forPr }) => (forPr !== null && (state.jobsOf(doc).named || ![null, MAIN].includes(slice)) ? heads.seen(doc) : []);
@@ -1767,7 +1768,7 @@ const commands = {
   // The takeover's steps after its claim (programme-takeover-steps.cjs): listed by anyone, marked by the parent's holder.
   'takeover-steps'(args, context, deps = {}) {
     return new takeoverSteps.TakeoverStepsCommand({ context, now: nowText(deps), holder: doc => requireParentHolder(context, doc), commands: takeoverSteps.commandsOf(context), tell: doc => cacheTakeover(context, doc, deps),
-      tidied: () => attentionCache.readMemoryTidy(context.repository, deps),
+      tidied: () => attentionCache.readMemoryTidy(context.repository, deps), owed: doc => childDocsOf(context, doc, deps).owed,
       written: (result, writer) => writeResult('parent', context.binding.parent_issue, result, writer) }).run(args, readParent(context));
   },
 
@@ -1920,9 +1921,10 @@ const commands = {
     }
     // Only comments from accounts that can write here count, asked for the two records that decide.
     const { firstCounted, writes } = require('./writer-standing.cjs');
-    const said = require('./decision-history.cjs').records(args.issue, context.writers.bind(comments), { repo: context.repository, prefix: context.binding.record_prefix });
-    if (!firstCounted(said.filter(({ entry }) => entry.tag === 'SCOPE-CONFIRMED').map(({ comment }) => comment))) {
-      throw new ProgrammeError('SCOPE_UNCONFIRMED', `#${args.issue} has no SCOPE-CONFIRMED record: rows are set only after the owner confirms the task's scope (decision-trace playbook). Nothing was written.`);
+    const history = require('./decision-history.cjs'), options = { repo: context.repository, prefix: context.binding.record_prefix };
+    const said = history.records(args.issue, context.writers.bind(comments), options), listed = history.traced(args.issue, comments, options);
+    if (!firstCounted(listed.filter(({ entry }) => entry.record && entry.tag === history.CONFIRMATION_TAG).map(({ comment }) => comment))) {
+      throw new ProgrammeError('SCOPE_UNCONFIRMED', `#${args.issue} has no SCOPE-CONFIRMED record: rows are set only after the owner confirms the task's scope (decision-trace playbook). ${history.unconfirmedText(listed, context.binding.record_prefix)}Nothing was written.`);
     }
     const page = new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }).issue(args.issue);
     if (!page || typeof page.body !== 'string') throw new ProgrammeError('GH_FAILED', `#${args.issue} could not be read; nothing was written.`);
