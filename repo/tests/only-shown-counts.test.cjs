@@ -256,7 +256,7 @@ const PLACES = {
   'a block left open in a tag that ends': [
     ['<tt><pre>a\n\n</tt>\n\nRefs #7', ''], ['<b><pre>a\n\n</b>\n\nRefs #7\n\n</pre>\n\nRefs #8', '8'], ['a <s><blockquote>b\n\n</s>\n\nRefs #7\n\n</blockquote>\n\n<u><pre>c\n\n</u>\n\nRefs #8', ''], ['<s><div>a\n\n</s>\n\nRefs #7\n\n</div>\n\n<svg>\n\nRefs #8', '7']],
   'a formula with a tag': [
-    ['$$\n</b>\nRefs #7\n$$', ''], ['Refs #7\n\n$$ a</div>\nRefs #8\n$$ <b title="$$>">', '7'], ['$$ a<img>b$$\nRefs #7\n$$c$$', '7'], ['$$\n</div>\nRefs #7\n$$\n\n$$ a<span>\nRefs #8\n$$', '7']],
+    ['$$</b>\nRefs #7\n$$ <blockquote>a\nb', ''], ['Refs #7\n\n$$ a</div>\nRefs #8\n$$ <b title="$$>">', '7'], ['$$ a<img>b$$\nRefs #7\n$$c$$', '7'], ['$$\n</div>\nRefs #7\n$$\n\n$$ a<span>\nRefs #8\n$$', '7']],
 };
 for (const [place, inputs] of Object.entries(PLACES)) test(`what hides or shows a line, four times each: ${place}`, () => {
   assert.deepEqual(inputs.map(([body]) => [body, finder.memberLines(body).links.map(line => line.slice('Refs #'.length)).join(' ')]), inputs);

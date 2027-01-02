@@ -675,14 +675,14 @@ class AsideMarks {
   }
 
   // `rows` are [line index, text], `rowAt` tells which of them holds a place; `mark` is told each line that starts within a mark, `doubt` one in a
-  // formula with a tag: which tags GitHub draws a formula round hangs on the tag.
+  // formula with a tag: the tag may split the paragraph, and which ones GitHub draws a formula round hangs on the tag.
   done(rows, rowAt, mark, doubt) {
     this.#strikes(0); const change = new Array(rows.length + 1).fill(0);
     for (const [from, to] of this.spans) { change[rowAt(from) + 1] += 1; change[rowAt(to - 1) + 1] -= 1; }
     // GitHub draws a formula only in a paragraph that starts and ends with its sign and holds no code, link or address. In a list with no blank
     // line between its items it draws none: such a line counts for nothing here all the same, as this reader does not tell the two lists apart.
     let plain = '', from = 0; for (const [at, end] of this.tags) { plain += this.text.slice(from, at) + this.text.slice(at, end).replace(/[^\n]+/g, ''); from = end; } plain += this.text.slice(from);
-    const drawn = this.only && /^[*_\s\\]*\$\$[^]*\$\$[*_\s]*$/.test(asDrawn(plain)) && !ADDRESS.test(plain) ? plain.split('\n').map(words => asDrawn(words).split('$$').length - 1) : [];
+    const drawn = this.only && (this.tags.length ? /\$\$[^]*\$\$/ : /^[*_\s\\]*\$\$[^]*\$\$[*_\s]*$/).test(asDrawn(plain)) && !ADDRESS.test(plain) ? plain.split('\n').map(words => asDrawn(words).split('$$').length - 1) : [];
     rows.reduce(({ deep, formula }, [index], row) => { deep += change[row]; if (deep > 0 || formula && !this.tags.length) mark(index); else if (formula) doubt(index, 'a formula there holds a tag'); return { deep, formula: formula !== (drawn[row] % 2 === 1) }; }, { deep: 0, formula: false });
   }
 }
