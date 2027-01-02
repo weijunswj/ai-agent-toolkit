@@ -72,7 +72,7 @@ const UNSAVED = Object.freeze({
   GH_AUTH: 'gh is not signed in',
   GH_FAILED: 'GitHub refused it or gave no answer',
 });
-const unsavedWhy = code => (Object.hasOwn(UNSAVED, String(code)) ? UNSAVED[code] : 'the save failed');
+const unsavedWhy = ({ code, why }) => `${Object.hasOwn(UNSAVED, String(code)) ? UNSAVED[code] : 'the save failed'}${why ? `: ${why}` : ''}`;
 
 class UnreadReads {
   #local = new Map();
