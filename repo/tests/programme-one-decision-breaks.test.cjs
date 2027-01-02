@@ -9,7 +9,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { ID, OLD, OTHER, TASK, THIRD, TOPIC, WHOLE, answered, by, frozen, handed, link, read, rows, say, trace, waiting, waitsWhole, world } = require('./support/one-decision-fixture.cjs');
+const { ID, OLD, OTHER, TASK, THIRD, TOPIC, WHOLE, answered, by, frozen, handed, link, listOf, read, rows, say, trace, waiting, waitsWhole, world } = require('./support/one-decision-fixture.cjs');
 
 const YES = 'OWNER-DECISION: the price stays.', BAD = 'OWNER-DECISION the price stays.', RULE = '\n\n---\n\n';
 const STRANGER = { association: 'NONE', login: 'passer-by' };
@@ -74,6 +74,12 @@ const PLACES = {
     ['1', () => { const fx = world(); say(fx, `${ID} ${YES}`); say(fx, `INT-TK421-78 OWNER-DECISION: SUPERSEDES=${ID}. It goes.`); return /(\d+) owner record\(s\) without a topic/.exec(trace(fx))?.[1]; }],
     ['true', () => { const fx = world(); say(fx, `${ID} ${BAD}`); return String(!/owner record\(s\) without a topic/.test(trace(fx))); }],
   ],
+  'the trace names who wrote a record that GitHub gives no standing, and lets it replace nothing (decision-history.cjs run)': [
+    ['passer-by', () => traceOf([[`${ID} ${YES}`, STRANGER]])],
+    ['-, passer-by', () => traceOf([`${ID} ${YES}`, [`INT-TK421-78 OWNER-DECISION: SUPERSEDES=${ID}. It goes.`, STRANGER]])],
+    ['gone, -', () => traceOf([`${ID} ${YES}`, `INT-TK421-78 OWNER-DECISION: SUPERSEDES=${ID}. It goes.`])],
+    ['passer-by, -', () => traceOf([[`Price\n---\n${ID} ${YES}`, STRANGER], `${TOPIC}\n---\nINT-TK421-78 ${YES}`])],
+  ],
   'a wait says which comment it did not hear (programme-blockers.cjs unheardSince)': [
     ['unmet, names 1', () => wait([`${ID} ${BAD}`])],
     ['unmet, names 1', () => wait([`${ID} ${BAD}`, [`INT-TK421-78 ${BAD}`, STRANGER]])],
@@ -111,6 +117,11 @@ const PLACES = {
     ['', () => noted(`task #${OTHER}: note: the reader it needs`)],
   ],
 };
+// Per comment what the trace's two live lists say: the author it names, '-' for a line without one, 'gone' where neither holds it.
+function traceOf(bodies) {
+  const fx = world(), ids = bodies.map(body => say(fx, [body].flat()[0], TASK, [body].flat()[1])), text = trace(fx);
+  return ids.map(id => (/live decisions|owner records without a topic/.test(listOf(text, id)) ? / by (\S+), not known to write here/.exec(text.split('\n').find(line => line.includes(`${link(id)})`)))?.[1] ?? '-' : 'gone')).join(', ');
+}
 function confirmed(...bodies) {
   const fx = world(); fx.look();
   for (const body of bodies) say(fx, [body].flat()[0], TASK, [body].flat()[1]);

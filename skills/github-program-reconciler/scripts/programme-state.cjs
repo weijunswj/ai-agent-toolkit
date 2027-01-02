@@ -9613,8 +9613,7 @@ class Reconciler {
       try { verdicts = (doc.prs || []).length && typeof this.reader.prComments === 'function' ? this.reader.prComments(doc.prs.map(pr => pr.number)) : new Map(); }
       catch (error) { if (error.code === 'GH_AUTH' || STOPS_PASS.has(error.code)) throw error; continue; }
       const prs = unlessUnread(() => (doc.prs || []).map(pr => ({ ...pr, verdict: require('./g2-verdict.cjs').newestVerdictLine(verdicts.get(pr.number)) })));
-      const options = { repo: this.binding.repository, prefix: this.binding.record_prefix };
-      const tagged = history.traced(outcome.issue, comments, options).filter(({ entry }) => entry.record && (entry.tag || entry.owner));
+      const options = { repo: this.binding.repository, prefix: this.binding.record_prefix }, tagged = history.traced(outcome.issue, comments, options).filter(({ entry }) => entry.record && (entry.tag || entry.owner));
       const decisions = unlessUnread(() => tagged.filter(({ comment }) => writes(comment)).map(({ entry }) => ({ date: entry.date, record: entry.record, summary: entry.summary, url: entry.url })));
       if (!prs || !decisions) continue;
       const storyText = String(written.story).split(/\r?\n/).filter(line => !line.includes(STORY)).join('\n').trim();

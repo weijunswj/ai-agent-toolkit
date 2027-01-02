@@ -65,8 +65,8 @@ function readers(text, extra = {}) {
   const status = JSON.parse(fx.prints(`status --issue ${TASK} --json`)), task = (status.tasks || [status])[0];
   got.status = { takes: String(task.owner_record?.url || '').endsWith(link(id)) };
   got.handover = read(handed(fx), id);
-  const heading = listOf(trace(fx), id);
-  got.trace = { takes: /live decisions|owner records without a topic/.test(heading), named: heading !== null };
+  const listed = trace(fx), heading = listOf(listed, id);
+  got.trace = { takes: /live decisions|owner records without a topic/.test(heading) && !listed.split('\n').some(line => line.includes(`${link(id)})`) && line.includes('not known to write here')), named: heading !== null };
   got.frozen = read(frozen(fx), id);
   return got;
 }

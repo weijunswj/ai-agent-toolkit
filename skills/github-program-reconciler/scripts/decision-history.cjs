@@ -23,6 +23,7 @@ const { spawnSync } = require('node:child_process');
 const { resolveExecutable } = require('./resolve-executable.cjs');
 const { OTHER_COMMENTS, byTime, splitTag, groupByTag, isArchiveComment, isTag, underTopic } = require('./decision-tags.cjs');
 const { INDEX_COMMENT_MARKER, recordId } = require('./decision-trace-audit.cjs');
+const { standing } = require('./writer-standing.cjs');
 
 const CONFIRMATION_TAG = 'SCOPE-CONFIRMED';
 const SUPERSEDES = /SUPERSEDES=([A-Za-z0-9._-]+)/g;
@@ -83,7 +84,7 @@ function entriesFromComments(issue, comments, { repo = '', prefix = null } = {})
 // The comments that hold a record of `prefix`'s series, as [{ comment, entry }] in the order given: the only ones a
 // reader acts on. Every such reader starts here, keeps those whose whole text is what it looks for, and only then asks whether their author can write here (writer-standing.cjs, as for G2
 // verdicts): the repository can be public, so any other account's record decides nothing, and one that could not be read
-// is neither. The trace listing alone shows every comment.
+// is neither. The trace listing alone shows every comment, and asks for none: it names the author GitHub gives no standing.
 const entriesOf = (issue, comments, options) => comments.map(comment => ({ comment, entry: entriesFromComments(issue, [comment], options).entries[0] })).filter(({ entry }) => entry);
 const records = (issue, comments, options) => entriesOf(issue, comments, options).filter(({ entry }) => entry.record);
 
@@ -212,7 +213,7 @@ function analyseTrace(entries, explicit = new Set()) {
 }
 
 function explicitSet(...lists) {
-  return new Set(lists.flat().flatMap(entry => entry.supersedes));
+  return new Set(lists.flat().flatMap(entry => (entry.outside ? [] : entry.supersedes)));
 }
 
 // The history for one child: its own trace and the parent's, analysed separately.
@@ -230,7 +231,7 @@ function childHistory({ child, parent, childEntries, parentEntries }) {
 function line(entry, extra = '') {
   const parts = [entry.date, entry.record || 'comment', `[${entry.summary}](${entry.url})`];
   if (entry.supersedes?.length) parts.push(...entry.supersedes.map(id => `SUPERSEDES=${id}`));
-  return `- ${parts.join(' · ')}${extra}`;
+  return `- ${parts.join(' · ')}${entry.owner && entry.outside ? ` · by ${entry.author || 'a deleted account'}, not known to write here` : ''}${extra}`;
 }
 
 function capped(items, max, render) {
@@ -424,7 +425,7 @@ function run(argv, out) {
   }
   const read = issue => {
     const comments = readComments(args.repo, issue), options = { repo: args.repo, prefix: args.recordPrefix };
-    return { entries: traced(issue, comments, options).map(({ entry }) => entry), counts: entriesFromComments(issue, comments, options).counts };
+    return { entries: traced(issue, comments, options).map(({ comment, entry }) => ({ ...entry, outside: standing(comment) !== 'writer' })), counts: entriesFromComments(issue, comments, options).counts };
   };
   if (args.programme) {
     const numbers = [...readSubIssues(args.repo, args.parent)];
