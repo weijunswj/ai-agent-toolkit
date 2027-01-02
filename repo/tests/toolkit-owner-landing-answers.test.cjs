@@ -44,7 +44,7 @@ test('red-first, the general reader by itself (row 331): it passes no order to u
 const UNDO_A_RELEASE = ['PR 9 failed its checks. Revert the release.', 'The build is red. Undo the release.', 'The check failed on live. Undo the patch.', 'The tests are red. Revert the new version.', 'The release failed: revert the release.', 'The build is red; undo the new release.',
   'The build is running. Undo the release by 10.', 'PR 9 is green. Revert the release of PR 8.', 'PR 9 landed: the page is faster. Undo the release, then the parcel is at your desk.'];
 const ON_A_LINE = ['Your tap is next; to undo it, revert PR 9 and merge PR 10', 'The contract is not signed; revert it or release PR 10', 'The bill is not paid - to undo it, revert that PR and set the version back', 'To undo it, revert it by a new PR and merge that one, but your yes is not in',
-  'Live is unchanged; revert it and merge PR 10', "Live hasn't changed: revert it, merge PR 10", 'Revert it and merge that one', 'Live is unchanged; revert it and merge that one'];
+  'Live is unchanged; revert it and merge PR 10', "Live hasn't changed: revert it, merge PR 10", 'Revert it and merge that one', 'To undo it, revert it and merge that one'];
 test('red-first (row 331): the turn end sends back an order to undo a release, and a second act with what stands beside it on a line under the landing', t => {
   const isNamed = turnEnd(t);
   const lines = ON_A_LINE.flatMap(said => [`**PR 9 landed:** the page is faster.\n- ${said}.`, `**Merged PR 9 (#4) as 0123abc4:**\n- ${said}.\n- ${UNDO}`]);

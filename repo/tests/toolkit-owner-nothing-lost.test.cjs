@@ -539,7 +539,7 @@ const BREAKS = {
     ['another script in front of it', () => word('**Landed:** PR 8. \u8bf7\u7b7e\u5b57\uff1btell me to revert it.'), 'named'],
     ['a digit of another script behind it', () => word('**Landed:** PR 8. Tell me to revert it \uff12.'), 'named'],
   ],
-  'merge, release and their like are things in a way back (UNDONE)': [
+  'merge, release and their like are things in a way back (THINGS)': [
     ['plain: a merge behind no "the"', () => word('**Landed:** PR 8. To undo it, revert it and merge the new one.'), 'named', 'silent'],
     ['a second act behind it', () => word(`**Landed:** PR 8; revert that merge and release PR 10. ${UNDO}`), 'named', 'silent'],
     ['a joint no list holds', () => word('**Landed:** PR 8. To undo it, revert it \u2192 merge PR 10.'), 'named', 'silent'],
