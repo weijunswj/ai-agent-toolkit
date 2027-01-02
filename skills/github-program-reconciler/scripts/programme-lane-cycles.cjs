@@ -165,7 +165,7 @@ class LaneCycles {
 
   // Every job of every unfinished task, and of one given a gate again after it was completed, lowest issue first. `moves` is why it moves, by its gate: one at work (`role`), back at the head `unread` that no pass has read, or between two chats
   // (`handed`); else null. `on` is the open pull request the record names for it then: for a builder its known one; for a review that of the build it reads, else the one its task tracks for it, else the newest its gates worked on, else
-  // the one the task tracks where no other job claims it. `may`: where there is none, each that its builder can have made by the task's document alone, and `standsFor(number)`: that one, or each of those that no other task's record names.
+  // the one the task tracks where no other job claims it. `may`: each that its builder can have made by the task's document alone, asked where there is none, and `standsFor(number)`: that one, or each of those that no other task's record names.
   #jobs(parent, docs, board) {
     // What holds a task is asked without the lanes, which are only now being counted. `named`: each pull request that a return, a review or a fix round of the task is on, with those of its jobs.
     const rules = this.#rules, facts = { ...board, cyclesOn: undefined };
@@ -188,7 +188,7 @@ class LaneCycles {
         const moves = role ? 'gate' : unread ? 'unread' : handed ? 'handover' : null, on = !moves || gate.role === 'G0' ? null : gate.role === 'G1' ? build?.pr ?? null : read;
         const makes = number => board.makers?.().of(number).find(made => made.issue === outcome.issue && [name, null].includes(made.name)) ?? null;
         return { ...worked, named, makes, jobs, outcome, view, gate, id: gate.assignment?.id ?? '', slice: jobs.named ? name : null, doc, role, handed, unread, moves, blocked, underWay, open, on };
-      }).map(job => Object.assign(job, { may: job.on === null && job.gate.role !== 'G0' ? [...open].filter(number => canHaveMade(job, number)) : [], standsFor: number => (job.on === null ? job.may.includes(number) && job.can(number) : job.on === number) }));
+      }).map(job => Object.assign(job, { may: job.gate.role !== 'G0' ? [...open].filter(number => canHaveMade(job, number)) : [], standsFor: number => (job.on === null ? job.may.includes(number) && job.can(number) : job.on === number) }));
     });
   }
 }

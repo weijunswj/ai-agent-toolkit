@@ -75,6 +75,9 @@ const PLACES = {
     'a review waits on another pull request than the one its task works on': [3, [gate(B, 'G1')], end([start(B, 'G2', 'Job: PR 999')]), '1 free: 250', '2 free: 250 260 270'],
     'two wait, and one of them was started since': [4, [], end([start(E), start(D)], gate(E)), '2 free: 250 260', '4 free: 250 260 270'],
     'its fix round waits beside its running build': [3, [gate(B, 'G1')], end([start(B, 'G1'), start(E)]), '1 free: 250', '2 free: 250 270'],
+    'the review of a build that came back waits, and nobody knows its pull request yet': [2, [gate(A, 'G1'), w => w.back(A, `g1-${A}-x`, head(1))], end([start(A, 'G2')]), '1 free: 250 260', '1 free: 250 260'],
+    'the review of a pull request whose checks run waits, and no job of the task moves': [2, [w => { w.built(A, 140); w.checking.add(140); w.pass(A, 140); }, freed(A)], end([start(A, 'G2')]), '1 free: 250 260', '1 free: 250 260'],
+    'its chat is recorded here, which the picture does not show, and the same start is tried once more': [2, [], end([start(A)], later(-2 * HOUR), look, behind(record(A)), later(2 * HOUR)), '1 free: 260', '2 free: 260'],
     'the facts they are counted from do not read': [3, [], end([start(E)], edited(kept => { kept.lanes.work = 'x'; })), UNCHECKED, '3 free: 250 260 270'],
   },
   'toolkit-owed-landing-items.cjs unseen: a start recorded here that the picture shows, or that ended, adds no lane': {

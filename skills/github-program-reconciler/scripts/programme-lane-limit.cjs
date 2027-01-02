@@ -252,12 +252,12 @@ class LaneLimit {
   }
 
   // What task `issue` still wants a lane for (state.laneClaims), by its own document alone: { more } another slice beside its work and
-  // { lands } its finished pull requests ({ issue, pr, why, alone }), with the { chores } it leaves the controller and its facts for THE COUNT (`work`, kept): null, so not known, for a task that is not
-  // the programme's. When its chats last wrote changes nothing of that, so no journal is read.
+  // { lands } its finished pull requests ({ issue, pr, why, alone }), with the { chores } it leaves the controller and its facts for THE COUNT (`work`, kept).
+  // When its chats last wrote changes nothing of that, so no journal is read.
   wants(parentDoc, issue, doc, deps) {
     const own = { ...parentDoc, outcomes: parentDoc.outcomes.filter(outcome => outcome.issue === issue) }, docs = new Map([[issue, doc]]);
     const facts = state.boardFacts(own, docs, { now: this.#tools.nowText(deps), journals: new Map([[issue, new Map([...state.jobsOf(doc).liveAssignments()].map(id => [id, null]))]]) }), rows = state.laneClaims(own, docs, facts);
-    return { work: own.outcomes.length ? LaneLimit.kept(own, docs, facts).work : null, more: rows.some(row => row.more), lands: rows.flatMap(({ landing, alone }) => (landing?.prs ?? []).map(entry => ({ ...entry, alone }))), chores: state.laneChores(own, docs, facts).items };
+    return { work: LaneLimit.kept(own, docs, facts).work, more: rows.some(row => row.more), lands: rows.flatMap(({ landing, alone }) => (landing?.prs ?? []).map(entry => ({ ...entry, alone }))), chores: state.laneChores(own, docs, facts).items };
   }
 }
 

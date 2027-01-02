@@ -52,6 +52,7 @@
     "repo/tests/toolkit-test-temp-guard.cjs",
     "repo/tests/support/remove-temp-folder.cjs",
     "repo/tests/support/quiet-git.cjs",
+    "repo/tests/support/lane-work.cjs",
     "repo/tests/support/lane-settings.cjs",
     "repo/tests/support/hook-pack-main-merge.cjs",
     "repo/tests/support/hook-pack-open-train.cjs",

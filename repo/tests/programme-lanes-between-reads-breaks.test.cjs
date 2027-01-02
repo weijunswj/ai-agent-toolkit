@@ -97,6 +97,7 @@ const PLACES = {
     'one runs and one has a step': [2, w => { build(w, 'a'); opens(w, 140, [A], false); opens(w, 141); w.pass(A, 141, [140]); }, step(140), '1/1', null],
     'the builder is stopped after the step': [1, w => { build(w, 'a'); opens(w, 140, [A], false); w.pass(A, 140); }, all(step(140), w => { later(w); stop(w, 'a'); }), '0/1', null],
     'its train has another that the builder can have made': [1, still(w => { build(w, 'a'); opens(w, 140, [A], false); aboard(w, A, { 140: 170 }, 'GREEN'); }, train(B, 145, 'GREEN')), step(145)],
+    'a plan follows the builder that can have made it, and it runs': [2, w => { build(w, 'a'); later(w); stop(w, 'a'); go(w, A, 'G0', 'g0-a', { slice: 'a' }); opens(w, 140, [A], false); runs(A, 140)(w); }, none],
     'a plan at work makes none': [2, w => { plan(A)(w); opens(w, 140, [A], false); w.pass(A, 140); }, step(140), '1/1', null],
   },
   'programme-attention-cache.cjs withWork: what a task waits on is not in its own record': {
