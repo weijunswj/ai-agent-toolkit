@@ -9,7 +9,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { ID, OLD, OTHER, TASK, THIRD, TOPIC, WHOLE, answered, by, frozen, handed, limitPage, link, listOf, lookedUp, read, rows, say, trace, waiting, waitsWhole, world } = require('./support/one-decision-fixture.cjs');
+const { ID, OLD, OTHER, TASK, THIRD, TOPIC, WHOLE, answered, by, frozen, handed, limitPage, link, listOf, load, lookedUp, read, rows, say, trace, waiting, waitsWhole, world } = require('./support/one-decision-fixture.cjs');
 
 const YES = 'OWNER-DECISION: the price stays.', BAD = 'OWNER-DECISION the price stays.', RULE = '\n\n---\n\n';
 const STRANGER = { association: 'NONE', login: 'passer-by' };
@@ -147,6 +147,25 @@ const PLACES = {
     ['open', () => limit([[`${ID} ${YES}`, { association: 'COLLABORATOR', login: 'helper' }]])],
     ['no pass, GH_FAILED', () => limit([`${ID} ${YES}`], fx => { fx.fails = (method, endpoint) => endpoint.includes(`issues/${TASK}/comments`); })],
   ],
+  'a replaced ID is passed over as a comment\'s own (decision-trace-audit.cjs recordId)': [
+    [ID, () => own(`SUPERSEDES=${OLD} ${ID} ${YES}`)],
+    [ID, () => own(`SUPERSEDES=${OLD} SUPERSEDES=INT-TK421-71 ${ID} ${YES} SUPERSEDES=INT-TK421-72`)],
+    [ID, () => own(`${ID} ${YES} SUPERSEDES=${OLD}`)],
+    ['null', () => own(`SUPERSEDES=${OLD} and ${ID.slice(0, -2)} with no number`)],
+  ],
+  'a shape may take a heading away whose words went into a part (programme-task-shape.cjs goneHeadings)': [
+    ['gone Cost; dropped -', () => shaped('## Cost\n\nten a day\n', 'ten a day')],
+    ['gone Cost, Cost; dropped -', () => shaped('## Cost\n\nten a day\n\n## Cost\n\nsix a week\n', 'ten a day\n\nsix a week')],
+    ['gone Cost; dropped Cost a six week', () => shaped('## Cost\n\nten a day\n\n## Cost\n\nsix a week\n', 'ten a day')],
+    ['gone -; dropped Cost', () => shaped('## Cost\n\nten a day\n', 'A thing.', '\n## Price\n\nten a day\n')],
+    ['gone -; dropped Cost a day ten', () => shaped('## Cost\n\nten a day\n', '')],
+  ],
+  'the comments of a task are read once for all who ask (programme-blockers.cjs comments)': [
+    ['unmet', () => wait(['Plain words.'])],
+    ['dead', () => wait([], fx => { fx.patch(doc => { doc.blockers = ['owner #999 after 2026-12-20: the price']; }); })],
+    ['unknown, unknown', () => twice(fx => { fx.fails = (method, endpoint) => endpoint.includes(`issues/${TASK}/comments`); })],
+    ['met, unmet', () => twice(fx => say(fx, `${ID} ${YES}`, TASK, { createdAt: '2026-12-20T09:00:00Z' }))],
+  ],
   'the lookup names a comment by the record in it (toolkit-lookup-records.cjs ownName)': [
     [ID, () => lookedUp(`${TOPIC}${RULE}**${ID}** ${YES}`)],
     [ID, () => lookedUp(`${ID} OWNER-DECISION: SUPERSEDES=${OLD}. It stays.\n\nINT-TK421-78 ${YES}`)],
@@ -175,6 +194,20 @@ const SIBLINGS = {
     ['shown, named', () => onParent([`${ID} ${YES}`, `INT-TK421-78 ${BAD}`])],
   ],
 };
+const own = body => load('decision-trace-audit.cjs').recordId(body, 'INT-TK421-');
+// What a shape may take away of `extra`, a heading of somebody's own behind the parts, where `why` is what its part WHY has after.
+function shaped(extra, why, after = '') {
+  const text = (said, rest) => `# TASK\n\n## WHAT\n\nA thing.\n\n## WHY\n\n${said}\n\n## DONE WHEN\n\n- [ ] 1. x\n${rest}`;
+  const { gone, dropped } = load('programme-task-shape.cjs').wordProof(text('', `\n${extra}`), text(why, after));
+  return `gone ${gone.join(', ') || '-'}; dropped ${dropped.sort().join(' ') || '-'}`;
+}
+// What the turn-end status says of two waits for the owner on the one task, since two days.
+function twice(before) {
+  const fx = waiting();
+  fx.patch(doc => { doc.blockers = [`owner #${TASK} after 2026-12-20: the price`, `owner #${TASK} after 2026-12-21: the name`]; });
+  before(fx);
+  return JSON.parse(fx.prints('status --turn-end --json')).blocked.find(task => task.issue === TASK).entries.map(({ result }) => result).join(', ');
+}
 // Whether a pass holds the task for an accepted known limit that stands on the first of some comments, and which one it names.
 function limit(bodies, before = () => {}) {
   const fx = world(), ids = bodies.map(body => say(fx, [body].flat()[0], [body].flat()[2] ?? TASK, [body].flat()[1]));

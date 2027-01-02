@@ -165,6 +165,14 @@ test('red-first (421): rows finds the owner\'s confirmation under blank lines, a
   assert.doesNotMatch(set('Nothing of the kind.')[0], /does not count as one/);
 });
 
+test('red-first (421): the handover list says whose comments were asked what is replaced, where it lists a record', () => {
+  const line = /^- Only this issue's own comments were asked which record is replaced/m, fx = world();
+  assert.doesNotMatch(handed(fx), line);
+  say(fx, RECORDS['no topic']);
+  say(fx, `INT-TK421-78 OWNER-DECISION: SUPERSEDES=${ID}. It goes.`, OTHER);
+  assert.match(handed(fx), line);
+});
+
 // ---- row 428: an answer that the next pass would bring back is refused, and says which comment stands against it ----
 
 const REPLACES_IT = {

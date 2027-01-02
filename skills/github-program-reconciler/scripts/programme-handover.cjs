@@ -230,6 +230,7 @@ function recentDecisions(state, history, binding, issue, list) {
     ...(unread.length ? [`- Not known when this was written, and it may change the list above: whether the author of ${linked(unread, 'this record')} can write here.`] : []),
     ...(other.length ? [`- Left out: ${leftOut(other.length)}: ${linked(other, 'left-out record')}. Read them if that person still decided here when they wrote.`] : []),
     ...(unheard ? [`- ${unheard}`] : []),
+    ...(decided.length ? ["- Only this issue's own comments were asked which record is replaced: one on another task may replace one of these."] : []),
     ...(decided.length || unread.length || other.length || unheard ? [] : ['- None recorded yet.']),
   ];
 }

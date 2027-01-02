@@ -167,7 +167,7 @@ function recordFacts(people, recordPrefix) {
         if (!old || !commentOf.has(old)) continue;
         const by = records.get(String(comment.id)) || `comment ${comment.id}`;
         if (!supersededBy.has(old)) { supersededBy.set(old, by); supersededById.set(old, String(comment.id)); }
-        supersedes.set(String(comment.id), [...(supersedes.get(String(comment.id)) || []), old]);
+        if (!supersedes.get(String(comment.id))?.push(old)) supersedes.set(String(comment.id), [old]);
       }
     }
   }
