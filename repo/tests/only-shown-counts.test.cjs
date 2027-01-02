@@ -32,7 +32,7 @@ const SHOWN = [
   'a <span hidden>\nX\n</span> b', '<div data-hidden title="hidden">\n\nX\n\n</div>', '<DIV HIDDEN>\n\nX\n\n</DIV>',
   '<details><summary>a</summary>\n\nX\n\n</details>', '\\[a\\](b "c\nX\nd")', '\\[a](b "c\nX\nd")', '[a\\](b "c\nX\nd")', "\\[a\\](b 'c\nX\nd')",
   '\\[a\\](b (c\nX\nd))', 'a](b "c\nX\nd")', '[a\nX\nb](c)', 'a $$b\nX\nc$$ d', '$$\nX\n`$$`', '$$\nX\nb', '$$a$$\nX\n$$b$$', 'a$$\nX\n$$b',
-  '$$\n<b>x</b>\nX\n$$', '$$\n[x](y)\nX\n$$', '<div>\n$$\nX\n$$\n</div>', 'a $$5 and\nX\n$$6 b', '$\nX\n$', '$$\n<!-- x -->\nX\n$$', '~~ a\nX\nb~~',
+  '$$\n[x](y)\nX\n$$', '<div>\n$$\nX\n$$\n</div>', 'a $$5 and\nX\n$$6 b', '$\nX\n$', '$$\n<!-- x -->\nX\n$$', '~~ a\nX\nb~~',
   '~~a\nX\nb ~~', '~~a\nX\nb~', '\\~~a\nX\nb~~', '\\~\\~a\nX\nb~~', '**a ~~b**\nX\nc~~', '~~a\nX\n`b~~`', '[a ~~b](c)\nX\nd~~', '~~a~~\nX\n~~b~~',
   '~~\nX\n~~', 'see ~/a and\nX\n~/b too', '~5 files\nX\n~6 more', '~~a.\nX\nb.~~c', '~~a\nX\n[b](c~~)', '[a]\n\n[a]: b\n"c\nd"\nX',
   '[a]\n\n[a]: b "t"\n"c\nX\nd"', '[a]: b\n"c\nX\nd" e', '[a]: b\n(c (x)\nX\nd)', '[a]: b\n""\nX', '![a\nX\nb](c d)', '![a\nX\nb][nope]',
@@ -127,9 +127,9 @@ const ASIDE = [
   '[a](b(c "d\nX\ne")', '![a](b(c "d\nX\ne")', '[a](b(c(d \'e\nX\nf\')', 'x\n>\n[a]: b "c\nX\nd"', 'x\n>\n    X', 'x\n>\na\n> b\nX',
 ];
 const LEFT = [
-  '- $$\n  X\n  $$', '1. $$\n   X\n   $$',
+  '- $$\n  X\n  $$', '1. $$\n   X\n   $$', '$$\n<b>x</b>\nX\n$$',
 ];
-// GitHub draws these two as text. In a list with no blank line between its items it makes no formula, which the page reader does not tell apart from one that has some: they count for nothing.
+// GitHub draws these as text. Whether it makes a formula with a tag in it hangs on the tag, which the page reader calls in doubt. In a list with no blank line between its items it makes no formula, which the page reader does not tell apart from one that has some: they count for nothing.
 
 const registry = gateRoute.loadRegistry();
 const stampOf = member => { const { model, effort } = pinFor(registry, 'owner-claude', member); return `Route: host-verified ${model}/${effort} pin=owner-claude/${member}`; };
@@ -255,8 +255,8 @@ const PLACES = {
     ['| a |\n|---|\n| b |\n|\n~~c\nRefs #7\nd~~', ''], ['| a |\n|---|\n|\n`c\nRefs #7\nd`\n\nRefs #8', '8'], ['| a |\n|---|\n| b |\n | \nc <strike>\n\nRefs #7\n\nd</strike>\n\nRefs #8', '8'], ['| a |\n|---|\n||\n~~c\nRefs #7\nd~~\n\nRefs #8\n\n<video>\n\nRefs #9', '7 8']],
   'a block left open in a tag that ends': [
     ['<tt><pre>a\n\n</tt>\n\nRefs #7', ''], ['<b><pre>a\n\n</b>\n\nRefs #7\n\n</pre>\n\nRefs #8', '8'], ['a <s><blockquote>b\n\n</s>\n\nRefs #7\n\n</blockquote>\n\n<u><pre>c\n\n</u>\n\nRefs #8', ''], ['<s><div>a\n\n</s>\n\nRefs #7\n\n</div>\n\n<svg>\n\nRefs #8', '7']],
-  'a formula with a tag that draws nothing': [
-    ['$$\n</b>\nRefs #7\n$$', ''], ['$$ </b>\nRefs #7\n$$ </s>\n\nRefs #8', '8'], ['</strike>$$\nRefs #7\n$$\n\n$$\n<br>\nRefs #8\n$$', ''], ['$$\n</div>\nRefs #7\n$$\n\n$$\n<b>\nRefs #8\n$$\n\n<video>\n\nRefs #9', '7 8']],
+  'a formula with a tag': [
+    ['$$\n</b>\nRefs #7\n$$', ''], ['Refs #7\n\n$$ a</div>\nRefs #8\n$$ <b title="$$>">', '7'], ['$$ a<img>b$$\nRefs #7\n$$c$$', '7'], ['$$\n</div>\nRefs #7\n$$\n\n$$ a<span>\nRefs #8\n$$', '7']],
 };
 for (const [place, inputs] of Object.entries(PLACES)) test(`what hides or shows a line, four times each: ${place}`, () => {
   assert.deepEqual(inputs.map(([body]) => [body, finder.memberLines(body).links.map(line => line.slice('Refs #'.length)).join(' ')]), inputs);

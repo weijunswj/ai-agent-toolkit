@@ -620,8 +620,6 @@ const ADDRESS = /^[^[]*(?:(?<![a-z])https?:\/\/[a-z0-9]|(?<![^\s*_~(])www\.)[a-z
 const INSTRUCTION = /<\?|<!\[CDATA\[|<![A-Za-z]/y;
 // What makes a link or a picture of the words before it, when no address does: the name of a definition.
 const NAME = /\]\[((?:\\[^]|[^[\]\\])*)\]/y;
-// A tag that draws nothing in the words of a paragraph, so a formula holds it: an end tag that no block has, or a new line's.
-const EMPTY_TAG = new RegExp(`<(?:/(?!(?:${BLOCK_TAGS})\\b)[a-z]|br\\b)[^<>]*>`, 'giy');
 const MAX_NAME = 999; // the longest name GitHub's Markdown takes
 const PUNCTUATION = /[!-/:-@[-`{-~]/;
 const SIGN = /[\p{P}$+<=>^`|~]/u;
@@ -629,7 +627,7 @@ const SIGN = /[\p{P}$+<=>^`|~]/u;
 // What one paragraph over several lines draws otherwise than as its own words: a link's address and title, a picture's words, struck-out text and a
 // formula. `inline` gives it each mark it reads as text, in order; `done` then marks every line that starts within one of them (`aside`).
 class AsideMarks {
-  constructor(text, names, unread, formulas) { Object.assign(this, { text, names, unread, spans: [], brackets: [], dead: 0, runs: [], only: formulas }); }
+  constructor(text, names, unread, formulas) { Object.assign(this, { text, names, unread, spans: [], brackets: [], tags: [], dead: 0, runs: [], only: formulas }); }
 
   // Reads the mark at `at` and gives where to read on.
   read(at) {
@@ -676,14 +674,16 @@ class AsideMarks {
     }
   }
 
-  // `rows` are [line index, text], `rowAt` tells which of them holds a place; `mark` is told each line that starts within a mark.
-  done(rows, rowAt, mark) {
+  // `rows` are [line index, text], `rowAt` tells which of them holds a place; `mark` is told each line that starts within a mark, `doubt` one in a
+  // formula with a tag: which tags GitHub draws a formula round hangs on the tag.
+  done(rows, rowAt, mark, doubt) {
     this.#strikes(0); const change = new Array(rows.length + 1).fill(0);
     for (const [from, to] of this.spans) { change[rowAt(from) + 1] += 1; change[rowAt(to - 1) + 1] -= 1; }
-    // GitHub draws a formula only in a paragraph that starts and ends with its sign and holds no code, tag, link or address. In a list with no blank
+    // GitHub draws a formula only in a paragraph that starts and ends with its sign and holds no code, link or address. In a list with no blank
     // line between its items it draws none: such a line counts for nothing here all the same, as this reader does not tell the two lists apart.
-    const drawn = this.only && /^[*_\s\\]*\$\$[^]*\$\$[*_\s]*$/.test(asDrawn(this.text.replace(new RegExp(EMPTY_TAG, 'gi'), ''))) && !ADDRESS.test(this.text) ? rows.map(([, words]) => asDrawn(words).split('$$').length - 1) : [];
-    rows.reduce(({ deep, formula }, [index], row) => { deep += change[row]; if (deep > 0 || formula) mark(index); return { deep, formula: formula !== (drawn[row] % 2 === 1) }; }, { deep: 0, formula: false });
+    let plain = '', from = 0; for (const [at, end] of this.tags) { plain += this.text.slice(from, at) + this.text.slice(at, end).replace(/[^\n]+/g, ''); from = end; } plain += this.text.slice(from);
+    const drawn = this.only && /^[*_\s\\]*\$\$[^]*\$\$[*_\s]*$/.test(asDrawn(plain)) && !ADDRESS.test(plain) ? plain.split('\n').map(words => asDrawn(words).split('$$').length - 1) : [];
+    rows.reduce(({ deep, formula }, [index], row) => { deep += change[row]; if (deep > 0 || formula && !this.tags.length) mark(index); else if (formula) doubt(index, 'a formula there holds a tag'); return { deep, formula: formula !== (drawn[row] % 2 === 1) }; }, { deep: 0, formula: false });
   }
 }
 
@@ -709,7 +709,7 @@ function inline(rows, stream, doubt, formulas = false) {
   };
   const show = (from, to) => each(from, to, (index, words) => stream.text(index, words));
   const aside = rows.length > 1 && new AsideMarks(text, stream.names, () => stream.unsure(), formulas);
-  const leave = () => aside && aside.done(rows, rowAt, index => { stream.lines[index].aside = true; });
+  const leave = () => aside && aside.done(rows, rowAt, index => { stream.lines[index].aside = true; }, doubt);
   // Each run of backticks by its length, so a run with no partner is found at once.
   const runs = new Map();
   for (const { 0: { length }, index } of text.matchAll(/`+/g)) if (runs.has(length)) runs.get(length).push(index); else runs.set(length, [index]);
@@ -759,7 +759,7 @@ function inline(rows, stream, doubt, formulas = false) {
       }
     }
     if (end < 0) { at += 1; continue; }
-    if (aside && past(EMPTY_TAG, text, at) === at) aside.only = false;
+    if (aside) aside.tags.push([at, end]);
     // A `<` inside a link's own brackets is part of the link: only a link that clearly ended is read past.
     for (; nextLink >= 0 && nextLink < at; nextLink = text.indexOf('](', nextLink + 1)) { ended = targetEnd(text, nextLink); reach = Math.max(reach, ended); }
     if (ended < 0 || reach > at) { show(from, at); doubt(rows[rowAt(at)][0], 'HTML there may be part of a link'); leave(); return; }
