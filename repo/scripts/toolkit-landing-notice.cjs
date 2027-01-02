@@ -23,7 +23,7 @@
 // through that was on no list of it ("Call the bank now about the old card.", row 350). Here a wording that is on no list is
 // named: one more reply, never a lost step.
 
-const { headingKind, isLeft, isOwnWords, instructs, mayAsk, minds, opens, orders, staysOnWork, unmarked } = require('./toolkit-own-words.cjs');
+const { headingKind, isLeft, isOwnWords, instructs, mayAsk, minds, opens, orders, staysOnWork, UNDONE, unmarked } = require('./toolkit-own-words.cjs');
 
 // ---- the shape ----
 
@@ -31,7 +31,7 @@ const { headingKind, isLeft, isOwnWords, instructs, mayAsk, minds, opens, orders
 const LANDED = /^\W*(?:also )?(?:(?:task )?auto-merge\b[^.]{0,40}\blanded\b|(?:(?:merge )?trains?|PRs?|pull requests?)\b(?:[^.]|\.(?=\S)){0,160}\b(?:landed|merged)\b|(?:landed|merged)\b)/i;
 // Every word a way back needs; with any other word in it the words are about something else ("Undo the setting first").
 const BACK = /^\W*(?:(?:to|you can|you['\u2019]d|it can be|and|can be)\s+)*(?:undo(?:ne)?|revert(?:ing|ed)?)\b/i;
-const BACK_WORDS = /\b(?:to|you(?:['\u2019]d)?|can|be|undo(?:es|ne)?|revert(?:s|ing|ed)?|the|that|this|it|its|them|both|each|either|all|by|with|an?|new|one|merges?|commits?|landing|trains?|PRs?(?! ?#?\d)|pull requests?|on|in|through|via|main|or|of|and|set|back|version|release|patch|own)\b|https?:\/\/\S+|(?:#|\bPRs? #?)\d+\b|\b[0-9a-f]{7,40}\b/gi;
+const BACK_WORDS = new RegExp(String.raw`\b(?:to|you(?:['\u2019]d)?|can|be|undo(?:es|ne)?|revert(?:s|ing|ed)?|the|that|this|it|its|them|both|each|either|all|by|with|an?|new|one|${UNDONE}|PRs?(?! ?#?\d)|pull requests?|on|in|through|via|main|or|of|and|back|own)\b|https?://\S+|(?:#|\bPRs? #?)\d+\b|\b[0-9a-f]{7,40}\b`, 'gi');
 // A way back told through the controller is one only as a whole sentence: "Tell me to revert it; your tap is next." asks for more.
 const TOLD = /^[^\p{L}\p{N}]*(?:to (?:undo|revert) (?:it|this|that), )?tell me to (?:undo|revert) (?:it|this|that|PR #?\d+)[^\p{L}\p{N}]*$/iu;
 const isBack = words => (BACK.test(words) || /^\W*(?:and\s+)?reverting\b.*\bundoes\b/i.test(words)) && !/[\p{L}\p{N}]/u.test(words.replace(BACK_WORDS, ' '));

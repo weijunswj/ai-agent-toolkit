@@ -79,9 +79,10 @@ const NOUN = /^\W*(?:run|check|test|build|review|close|update|change|release|mer
 // A label in front of a report ("Update: PR 9 passed", "Change since yesterday: two rows closed").
 const LABEL = /^\W*(?:updates?|changes?|status|news|progress|results?|report|fyi|background|next|meanwhile|so far)(?:\s+(?:since|from|for|of|in)\b[^:]{0,40})?\W*$/i;
 const UNDO = /^\W*(?:to undo\b|undo\b|revert(?:ing)?\b)/i;
-// Every word that how to undo a landing needs. With any other word in it the line is about something else ("Undo the
-// setting on the phone first.").
-const UNDO_WORDS = /\b(?:to|undo(?:es)?|undone|revert(?:s|ing)?|the|that|this|it|its|them|both|each|all|by|with|an?|new|one|merges?|commits?|landing|trains?|PRs?|pull requests?|on|in|through|via|main|or|of)\b|https?:\/\/\S+|#?\b\d+\b|\b[0-9a-f]{7,40}\b/gi;
+// Every word that how to undo a landing needs; any other is about something else ("Undo the setting on the phone first."). What
+// was merged is a thing only behind "the", "that" and their like, else it is a second act ("Revert it and merge PR 10.").
+const UNDONE = String.raw`(?<=\b(?:undo|revert(?:ing)?|the|that|this|its|both|each|either|all|an?|new|one) )(?:(?:merge )?(?:commits?|trains?)|merges?|landing|version|release|patch)`;
+const UNDO_WORDS = new RegExp(String.raw`\b(?:to|undo(?:es)?|undone|revert(?:s|ing)?|the|that|this|it|its|them|both|each|all|by|with|an?|new|one|${UNDONE}|PRs?|pull requests?|on|in|through|via|main|or|of)\b|https?://\S+|#?\b\d+\b|\b[0-9a-f]{7,40}\b`, 'gi');
 const undoes = words => UNDO.test(words) && !/[\p{L}\p{N}]/u.test(words.replace(UNDO_WORDS, ' '));
 const WHEN = /(?:^\W*|\s+)(?:once|when|until|till|before|after|if|unless|as soon as|so that)\b[^,;:]*?(?=$|[,;:]|\s(?:I|we)(?!\p{L}))/giu;
 const main = clause => clause.replace(WHEN, ' ').trim();
@@ -282,4 +283,4 @@ const isLeft = text => LEFT.test(text);
 // Whether a sentence is a plain statement, with nothing in it for the owner to do, answer or know by heart.
 const tellsOnly = sentence => !sentence.includes('?') && isStatement(sentence.replace(/[.!]\W*$/, ''));
 
-module.exports = Object.freeze({ headingKind, instructs, isAfterList, isBlank, isForOwner, isLeft, isOwnWords, mayAsk, minds, opens, orders, questionsOf, staysOnWork, tellsOnly, unmarked });
+module.exports = Object.freeze({ headingKind, instructs, isAfterList, isBlank, isForOwner, isLeft, isOwnWords, mayAsk, minds, opens, orders, questionsOf, staysOnWork, tellsOnly, UNDONE, unmarked });
