@@ -309,39 +309,34 @@ Object.assign(TAKES, {
     [`[a](b(c "d\n${STAMP}\ne")`, 'its page does not show its G1 route stamp as text'], [`${STAMP}\n\n${DOUBT}Refs #7`, null], [`${DOUBT}a\n\n${STAMP}`, 'its page does not show its G1 route stamp as text'], [`${STAMP}\n\n${DOUBT}${STAMP}`, "its body has 2 route stamp lines; the G1 builder's one stays"]]],
   'an undo in a record comment': [stateOf, [
     [['Rows: 1', `${DOUBT}Rows: 1 (undo)`], 'not started'], [['Rows: 1', `Rows: 2\n\n${DOUBT}Rows #7: 1 (undo)`], 'not started'],
-    [['Rows: 1', `${DOUBT}Rows: 1 (undo)`, 'Rows: 1'], 'done'], [['Rows: 1', '~~a\nRows: 1 (undo)\nb~~'], 'done']]],
+    [['Rows: 1', `${DOUBT}Rows: 1 (undo)`, 'Rows: 1'], 'done'], [['Rows: 1', '~~a\nRows: 1 (undo)\nb~~'], 'not started']]],
   'a claim in a record comment': [stateOf, [
     [[`${DOUBT}Rows: 1`], 'not started'], [[`${DOUBT}Rows: 1 (dropped)`], 'not started'], [[`${DOUBT}Rows: 1 (moved #8)`, 'Rows: 1 (undo)'], 'not started'], [['Rows: 1 (dropped)'], 'dropped']]],
   'the record that stands in for a description': [recordOf, [
-    [`${DOUBT}Rows: 1, 2 (undo), 3 (moved #8)`, '1 part, 2 undo, 3 part'], [`${DOUBT}Rows: none`, 'none'], [`Rows #8: 1\n\n${DOUBT}Rows #7: 2`, '2 part'], ['$$\nRows: 1\n$$', null]]],
+    [`${DOUBT}Rows: 1, 2 (undo), 3 (moved #8)`, '1 part, 2 undo, 3 part'], [`${DOUBT}Rows: none`, 'none'], [`Rows #8: 1\n\n${DOUBT}Rows #7: 2`, '2 part'], ['$$\nRows: 1\n$$', '1 part']]],
   'the rows line of a description, and what is told of it': [described, [
     [`Refs #7\n\n${DOUBT}Rows: 1`, '1 part; line 5'], [`Refs #7\n\nRows: 1\n\n${DOUBT}Rows: 1, 2`, '-; two lines; line 7'],
-    ['Refs #7\n\n~~a\nRows: 1\nb~~', '-; line 4; no line'], ['Refs #7\n\n~~a\nRows: 1\nb~~\n\nRows: 2', '2 done'],
+    ['Refs #7\n\n~~a\nRows: 1\nb~~', '1 part; line 4'], ['Refs #7\n\n~~a\nRows: 1\nb~~\n\nRows: 2', '-; two lines; line 4'],
     [`Refs #7\n\n${DOUBT}Rows: 1 (undo)\nRows: 2 (undo)`, '-; two lines; line 5; line 6'], [`Refs #7\n\nRows: none\n\n${DOUBT}Rows 1`, 'none; no line; line 7']]],
   'the undo of a merge after another': [settledByMerges, [
     [['Rows: 1, 2', `${DOUBT}Rows: 1 (undo)`], '2'], [['Rows: 1, 2', `${DOUBT}Rows: 1 (undo), 3`], '2'], [['Rows: 1', `${DOUBT}Rows: 1 (undo)`, 'Rows: 1'], '1'], [[`${DOUBT}Rows: 1`, 'Rows: 2'], '2']]],
   'a `Refs` beside a closing line': [links, [
     [`Closes #7\n\n${DOUBT}Refs #7`, ['Closes #7', 'Refs #7']], [`Closes #7\nCloses #8\n\n${DOUBT}Refs #8\nRefs #9`, ['Closes #7', 'Closes #8', 'Refs #8']],
-    [`Refs #7\n\n${DOUBT}Closes #7`, ['Refs #7']], ['Fixes #7\n\n~~a\nRefs #7\nb~~', ['Fixes #7']]]],
+    [`Refs #7\n\n${DOUBT}Closes #7`, ['Refs #7']], ['Fixes #7\n\n~~a\nRefs #7\nb~~', ['Fixes #7', 'Refs #7']]]],
   'a rows line that a train leaves': [unseen, [
     [`Refs #7\n\n${DOUBT}Rows: 1`, ['5 Rows: 1']], ['Refs #7\n\n~~a\nRows: 1\nb~~\n\nRows: 1', []], [`Closes #7\n\n${DOUBT}Refs #7\n\nRows: 1`, ['7 Rows: 1']], ['Refs #7\n\nRows: 1', []]]],
 });
-// What the page reader says of a line that does not count: "hidden" only where GitHub surely does not draw its words as plain ones, so a line that takes something
-// back does so in each other place, as the plain one does, and is told. GitHub's own answers, asked of its Markdown API. It draws some lines
-// of the second list as plain words and some not, which the reader does not tell apart.
+// What the page reader says of a line that does not count: "hidden" in the few kinds of place where nothing else on the page can make GitHub draw its words, and
+// "unsure" in every other one, where a line that takes something back does so as the plain one does, and is told. GitHub's own answers, asked of its
+// Markdown API. It draws some lines of the second list as plain words and some not, which the reader does not tell apart.
 const NOT_COUNTED = {
   hidden: {
     'a comment': ['<!--\nX\n-->', '<!-- a\n\nX\nb -->', 'a <!-- b\nX\n--> c', '- a <!-- b\nX\n-->'],
     'an instruction or a declaration': ['<?a\nX\n?>', '<!A\nX\n>', '<![CDATA[\nX\n]]>', 'a <?b\nX\n?>'],
     'a tag\'s value': ['<a title="\nX\n">b</a>', 'a <b title="\nX\n">b</b>', '<p title="\nX\n">b</p>', 'a <img alt="\nX\n">'],
-    'a definition\'s title': ['[a]: b\n"c\nX\nd"', "[a]: b\n'c\nX\nd'", '[a]: <b>\n"c\nX\nd"', '[a]\n\n[a]: b\n"c\nX\nd"'],
-    'a block of code': ['```\nX\n```', '~~~\nX\n~~~', '<div><pre>\n\nX\n\n</pre></div>', '```a\nb\nX'],
-    'code over lines': ['`a\nX\nb`', 'a ``b\nX\nc`` d', 'a <code>b\nX\nc</code>', '<tt>\n\nX\n\n</tt>'],
-    'a raw tag that strikes out': ['<del>\n\nX\n\n</del>', 'a <del>b\nX\nc</del>', 'a <s>b\n\nX\n\n</s>', 'a <strike>b\nX\nc</strike>'],
-    'waves that strike out': ['~~a\nX\nb~~', '~a\nX\nb~', 'a ~~b\nX\nc~~ d', '~~![a](b)\nX\nb~~'],
-    'a link\'s address and title': ['[a](b "c\nX\nd")', "[a](b 'c\nX\nd')", '![a](b "c\nX\nd")', '![a\nb](c "d\nX\ne")'],
-    'a link\'s name': ['[a][\nX\n]\n\n[X]: b', '[a][b\nX\nc]\n\n[b X c]: d', '![a][\nX\n]\n\n[X]: b', '[a **b**][\nX\n]\n\n[X]: <b>'],
-    'a formula': ['$$\nX\n$$', '$$ a\nX\nb $$', 'a\n\n**$$\nX\n$$**\n\nb', '$$\n$a$\nX\n$$'],
+    'a block of code': ['```\nX\n```', '~~~\nX\n~~~', '> a\n\n```\nX\n```', '```a\nb\nX'],
+    'code by its indent': ['    X', 'a\n\n    X', '- a\n\n      X', 'x\n>\n    X'],
+    'a comment or a tag\'s value beside what puts others in doubt': ['<s>a\n\n<!--\nX\n-->', '[^f]: a\n\n<!--\nX\n-->', '<a href="x">\n\n<b title="\nX\n">c</b>', '$5\n\n<!--\nX\n-->\n\n$5'],
   },
   unsure: {
     'place 1': ['> a\nX', '> - a\nX', '> [!NOTE]\n> a\nX', '> a\n> b\nX\nc'], // a line that goes on a quote above it
@@ -356,18 +351,48 @@ const NOT_COUNTED = {
     'place 10': ['![a\nX\nb](c)', 'a ![b\nX\nc](d "e") f', '![a\nX\nb][c]\n\n[c]: d', '[![a\nX\nb](c)](d)'], // a picture's words
     'place 11': ['![a\nX\nb][c]\n\n[c]:\nhttps://a.example', '![a\nX\nb][d]\n\n[c]:\nhttps://a.example', '![a\nX\nb]\n\n[c]:\nhttps://a.example', '![a][\nX\n]\n\n[c]:\nhttps://a.example'], // a picture whose name the reader cannot find
     'place 12': ['a <kbd>b\nX\nc</kbd>', '<kbd>\n\nX\n\n</kbd>', 'a <samp>b\nX\nc</samp>', '<samp>\n\nX\n\n</samp>'], // a key or a program's words
+    'place 13': ['[a]: b\n"c\nX\nd"', "[a]: b\n'c\nX\nd'", '[a]: <b>\n"c\nX\nd"', '[a]\n\n[a]: b\n"c\nX\nd"'], // a definition and its title
+    'place 14': ['`a\nX\nb`', 'a ``b\nX\nc`` d', 'a <code>b\nX\nc</code>', '<tt>\n\nX\n\n</tt>'], // code over lines
+    'place 15': ['<del>\n\nX\n\n</del>', 'a <del>b\nX\nc</del>', 'a <s>b\n\nX\n\n</s>', 'a <strike>b\nX\nc</strike>'], // a raw tag that strikes out or draws as code
+    'place 16': ['~~a\nX\nb~~', '~a\nX\nb~', 'a ~~b\nX\nc~~ d', '~~![a](b)\nX\nb~~'], // waves that strike out
+    'place 17': ['[a](b "c\nX\nd")', "[a](b 'c\nX\nd')", '![a](b "c\nX\nd")', '![a\nb](c "d\nX\ne")'], // a link's address and title
+    'place 18': ['[a][\nX\n]\n\n[X]: b', '[a][b\nX\nc]\n\n[b X c]: d', '![a][\nX\n]\n\n[X]: b', '[a **b**][\nX\n]\n\n[X]: <b>'], // a link's name
+    'place 19': ['$$\nX\n$$', '$$ a\nX\nb $$', 'a\n\n**$$\nX\n$$**\n\nb', '$$\n$a$\nX\n$$'], // a formula
+    'place 20': ['**$$\nX\n$$', '$$\nX\n$$*', '_$$\nX\n$$', '$$\nX\n$$__'], // a formula beside a mark with no partner
+    'place 21': ['$$\na[^1]\nX\n$$\n\n[^1]: n', '$$\na@b_c.de\nX\n$$', '$$\n&dollar;&dollar;\nX\n$$', '$$\n[^1]\nX\n$$\n\n[^1]: n'], // a formula that holds a note's mark, an address or its own sign
+    'place 22': ['w[^f]\n\n[^f]: <s>a\n\nX', 'w[^f]\n\n[^f]: <strike>a\n\nX', 'w[^f]\n\n[^f]: <code>a\n\nX', 'w[^f]\n\n[^f]: <tt>a\n\nX'], // a raw tag left open in a footnote
+    'place 23': ['[^f]: a <s>\n\nw[^f]\n\nX', '[^f]: <s>a\n\nX', 'w[^f]\n\n[^f]: n\n\n    <code>\n\nX', 'w[^f]\n\n[^f]: a <s>b\n\n<div>\n\nX\n\n</div>'], // the same, in other forms of the note
+    'place 24': ['<a href="x">\n\n~~a\n[b](c)\nX\nd~~', 'a <a href="x">b\n\n~~a\n[b](c)\nX\nd~~', '<a href="x">\n\n~~a\nhttps://e.example\nX\nd~~', '<a href="x">\n\n~~a[^1]\nX\nd~~\n\n[^1]: n'], // waves round a link, behind a raw link left open
+    'place 25': ['[a [x] b](c "t\nX\nd")\n\n[x]:\nhttps://a.example', '[a [b][x] d](c "t\nX\nd")\n\n[x]:\nhttps://a.example', '[a [z] b][\nX\n]\n\n[X]: b\n\n[z]:\nhttps://a.example', '[a [x][] b](c "t\nX\nd")\n\n[x]:\nhttps://a.example'], // a link round a name whose definition the reader cannot read
+    'place 26': ['[ ]: b\n"c\nX\nd"', '[a]: <b\\>\n"c\nX\nd"', '[ ]: <b>\n"c\nX\nd"', '[a]: <b c\\>\n\'d\nX\ne\''], // what looks like a definition
+    'place 27': ['w[^f]\n\n[^f]: <!-- a\n\nX\n\n<!-- b -->', 'w[^f]\n\n[^f]: n\n\n    <!-- a\n\nX\n\n<!-- b -->\n\nc', '[^f]: <!-- a\n\nX\n\n<!-- b -->', 'w[^f]\n\n[^f]: <!-- a\n\nX\n\n- <!-- b -->'], // a comment left open in a footnote
+    'place 28': ['<div><pre>\n\nX\n\n</pre></div>', 'a <pre>b\n\nX', 'a <pre>b\nX\nc</pre>', '<span><pre>\n\nX\n\n</pre></span>'], // a raw tag that draws a block of code
+    'place 29': [81, 85, 90, 100].map(size => `a ${'`'.repeat(size)}b\nX\nc${'`'.repeat(size)}`), // runs of more signs than GitHub reads code between
   },
 };
 for (const [word, places] of Object.entries(NOT_COUNTED)) for (const [place, forms] of Object.entries(places)) test(`a line that does not count is ${word}, and takes back ${word === 'unsure' ? 'as a plain one does' : 'nothing'}: ${place}`, () => {
   const unsure = word === 'unsure';
   for (const form of forms) {
-    const put = line => form.replaceAll('X', line), at = put('Refs #7').split('\n').findIndex(line => line === 'Refs #7');
+    const put = line => form.replaceAll('X', line), at = put('Refs #7').split('\n').findIndex(line => line.trim() === 'Refs #7');
     assert.equal(shownLines(put('Refs #7'))[at].seen, word, form);
     assert.deepEqual(settled(`Rows #7: 2\n\n${put('Rows #7: 1')}`), ['Rows #7: 2'], `${form}: a claim, and the plain one above it`);
     assert.equal(stateOf(['Rows: 1', put('Rows: 1 (undo)')]), unsure ? 'not started' : 'done', `${form}: an undo in a record comment`);
     assert.equal(described(`Refs #7\n\nRows: 2\n\n${put('Rows: 2')}`), unsure ? `-; two lines; line ${at + 5}` : '2 done', `${form}: a second rows line`);
     assert.deepEqual(links(`Closes #7\n\n${put('Refs #7')}`), unsure ? ['Closes #7', 'Refs #7'] : ['Closes #7'], `${form}: a Refs beside a closing line`);
     assert.deepEqual(unseen(`Closes #7\n\n${put('Refs #7')}`), unsure ? [] : [`${at + 3} Refs #7`], `${form}: what is told`);
+  }
+});
+test('a line in a raw block of code is in doubt, and a `Refs` there still keeps its task open', () => {
+  for (const form of ['<pre>\nX\n</pre>', '<pre>\n\nX\n\n</pre>', '<pre>a\nX\nb</pre>', '<PRE>\nX\n</PRE>']) {
+    const body = `Closes #7\n\n${form.replace('X', 'Refs #7')}`;
+    assert.equal(shownLines(body).find(one => one.line === 'Refs #7').seen, 'unsure', form);
+    assert.deepEqual(links(body), ['Closes #7', 'Refs #7'], form);
+  }
+});
+test('a tag left open in a footnote leaves each kind of line behind it in doubt', () => {
+  for (const tag of ['s', 'strike', 'code', 'tt']) for (const line of ['- X', '> X', '## X', '| X |\n|---|']) {
+    const body = `w[^f]\n\n[^f]: a <${tag}>\n\n${line}`.replace('X', 'Refs #7');
+    assert.equal(shownLines(body).find(one => one.line.includes('Refs #7')).seen, 'unsure', body);
   }
 });
 test('the line that is told is counted in the description as written, its own blocks with it', () => {
