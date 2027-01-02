@@ -74,9 +74,9 @@ function taskPage(spec, { screen = () => [] } = {}) {
   const doneWhen = split.specs.get('DONE WHEN');
   // The plan line goes right under the rows: before a `Nearest child:` line written in DONE WHEN, else last.
   if (doneWhen && !doneWhen.text.includes(NOT_PLANNED)) {
-    const text = doneWhen.text.replace(/(?:\n[ \t]*)+$/, '');
+    const text = layout.dropBlankLines(doneWhen.text);
     const at = text.search(/^Nearest child:/m);
-    split.specs.set('DONE WHEN', { text: at < 0 ? `${text}\n\n${NOT_PLANNED}\n` : `${text.slice(0, at).replace(/(?:\n[ \t]*)+$/, '')}\n\n${NOT_PLANNED}\n\n${text.slice(at)}\n` });
+    split.specs.set('DONE WHEN', { text: at < 0 ? `${text}\n\n${NOT_PLANNED}\n` : `${layout.dropBlankLines(text.slice(0, at))}\n\n${NOT_PLANNED}\n\n${text.slice(at)}\n` });
   }
   const body = layout.buildPage(split, [], null);
   refused.push(...shapeProblems(body));

@@ -4631,7 +4631,7 @@ function pageWriteDecision({ writer, holder, frozen = false, broken = false, ahe
 // self-contained. Bytes outside the markers are never changed.
 
 function normalizeBlockBody(body) {
-  return String(body).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').replace(/\n+$/, '');
+  return String(body).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').replace(/(?<!\n)\n+$/, '');
 }
 
 function blockDigest(body) { return sha256(normalizeBlockBody(body)).slice(0, 12); }
@@ -5099,7 +5099,7 @@ function withoutReplacedSection(text, placement = {}) {
 // Only blank lines are trimmed at a join: a line's own trailing spaces (a Markdown line break) and
 // the indent of the next line (an indented code line) are kept.
 const blankOnly = text => (/\S/.test(text) ? text : '');
-const trimEnd = text => blankOnly(text.replace(/(?:\r?\n[ \t]*)+$/, ''));
+const trimEnd = text => blankOnly(pageLayout().dropBlankLines(text));
 const trimStart = text => blankOnly(text.replace(/^(?:[ \t]*\r?\n)+/, ''));
 
 // The body with the state block written. An existing block in its place is replaced in place, byte

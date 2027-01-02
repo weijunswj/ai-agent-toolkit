@@ -305,7 +305,8 @@ function auditDecisionTraces({ body, comments, recordPrefix = null, threshold = 
 function commentSummary(text) {
   const visible = String(text || '').replace(/<!--[\s\S]*?(?:--!?>|$)/g, '');
   const first = visible.split('\n').map(line => line.replace(/[<>#*_`]/g, '').trim()).find(Boolean) || 'comment';
-  const plain = first.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/[[\]|]/g, ' ').replace(/\s+/g, ' ').trim();
+  const links = first.lastIndexOf(')') + 1;
+  const plain = (first.slice(0, links).replace(/\[([^[\]]*)\]\([^)]*\)/g, '$1') + first.slice(links)).replace(/[[\]|]/g, ' ').replace(/\s+/g, ' ').trim();
   return plain.length > 90 ? `${plain.slice(0, 87)}...` : plain;
 }
 
@@ -344,10 +345,10 @@ function repairedBody(body, unlinked, supersededUnmarked = [], base = '') {
   const text = String(body || '');
   const end = text.indexOf(INDEX_END);
   if (text.indexOf(INDEX_BEGIN) !== -1 && end !== -1) {
-    const before = text.slice(0, end).replace(/\s*$/, '');
+    const before = text.slice(0, end).trimEnd();
     return `${before}\n${lines.join('\n')}\n${text.slice(end)}`;
   }
-  return `${text.replace(/\s*$/, '')}\n\n<details><summary>Decision index</summary>\n\n${INDEX_BEGIN}\n${lines.join('\n')}\n${INDEX_END}\n\n</details>\n`;
+  return `${text.trimEnd()}\n\n<details><summary>Decision index</summary>\n\n${INDEX_BEGIN}\n${lines.join('\n')}\n${INDEX_END}\n\n</details>\n`;
 }
 
 const MAX_COMMENT_PAGES = 100;

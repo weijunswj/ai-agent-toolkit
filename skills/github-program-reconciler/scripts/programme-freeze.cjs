@@ -32,7 +32,7 @@ function markLine(task, above) {
 // The page's mark, or null when its last line is none: { task, sha, intact }, `intact` when the text
 // above it is the text it was written over (a hand edit since makes it false).
 function markOf(body) {
-  const text = tidy(body).replace(/\n+$/, '');
+  const text = tidy(body).replace(/(?<!\n)\n+$/, '');
   const at = text.lastIndexOf('\n');
   const found = MARK.exec(text.slice(at + 1));
   if (!found) return null;
@@ -76,7 +76,7 @@ function thawText(body) {
   const { text, cut } = parts(body);
   let out = '', from = 0;
   for (const span of cut) { out += text.slice(from, span.start); from = span.end; }
-  return `${out}${text.slice(from)}`.replace(/^(?:[ \t]*\n)+/, '').replace(/\n{3,}/g, '\n\n').replace(/\n+$/, '\n');
+  return `${out}${text.slice(from)}`.replace(/^(?:[ \t]*\n)+/, '').replace(/\n{3,}/g, '\n\n').replace(/(?<!\n)\n+$/, '\n');
 }
 
 // The rows a frozen page's table shows, for a reopened task whose state has none: [{ id, slice, text,
@@ -216,18 +216,18 @@ function renderFrozen({ task, chain, page, record, secret = () => false }) {
   };
   try {
     replace('NAV', () => `# PATH\n\n${chain.map(n => `#${n}`).join(' > ')}`);
-    replace('ROWS', block => block.body.replace(/\n+$/, ''));
+    replace('ROWS', block => block.body.replace(/(?<!\n)\n+$/, ''));
     for (const name of ['STATE', 'TRACE']) replace(name, () => '');
   } catch (error) { return refuse('block_unreadable', `a generated block cannot be read (${error.message})`); }
   if (new RegExp(`AI-AGENT-TOOLKIT:${BLOCK_SOURCE}:`).test(text)) return refuse('unknown_block');
   const cell = value => String(value ?? '-').replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
-  const quote = String(record.story || '').replace(/\n+$/, '').split('\n').map(line => (line ? `> ${line}` : '>')).join('\n');
+  const quote = String(record.story || '').replace(/(?<!\n)\n+$/, '').split('\n').map(line => (line ? `> ${line}` : '>')).join('\n');
   const parts = ['# RECORD', '', '## PRS', '', '| PR | State | Merge commit | Newest G2 verdict |', '|---|---|---|---|',
     ...(record.prs || []).map(pr => `| #${pr.number} | ${cell(pr.state)} | ${cell(pr.merge_sha ? pr.merge_sha.slice(0, 7) : '-')} | ${cell(pr.verdict || '-')} |`),
     '', '## PLAN IN SHORT', '', record.planInShort || 'No short plan was written.',
     '', '## DECISIONS', '', ...((record.decisions || []).length ? record.decisions.map(entry => `- ${entry.date} ${entry.record}: ${entry.summary} ([comment](${entry.url}))`) : record.leftOut || record.unheard ? [] : ['No decision records.']), ...(record.unheard ? [record.unheard] : []), ...(record.leftOut ? [`Left out: ${leftOut(record.leftOut)}. They stand as comments on this task.`] : []),
     '', '## UAT', '', record.uat || 'No UAT recorded.', '', '## CLOSING STORY', '', quote || '>', ''];
-  const above = `${text.replace(/\n{3,}/g, '\n\n').replace(/\n+$/, '')}\n\n${parts.join('\n')}`;
+  const above = `${text.replace(/\n{3,}/g, '\n\n').replace(/(?<!\n)\n+$/, '')}\n\n${parts.join('\n')}`;
   const body = `${above}${markLine(task, above)}\n`;
   if (body.length >= FROZEN_LIMIT) return refuse('too_long', `the frozen page would be ${body.length} characters, at or over ${FROZEN_LIMIT}`);
   return { body };

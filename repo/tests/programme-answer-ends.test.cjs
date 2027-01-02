@@ -209,8 +209,7 @@ for (const [what, [code, reason]] of Object.entries(KEPT)) test(`red-first (row 
   assert.equal(back(kept(code, reason, { before: later, named: both }), fx => say(fx, instead('INT-TK421-80', 'INT-TK421-79'), 421)), true, 'the second of two it names');
   assert.equal(back(kept(code, reason, { before: fx => { later(fx); say(fx, instead('INT-TK421-80', 'INT-TK421-79'), 421); }, named: both }), () => {}), false, 'the second one, replaced before the answer');
   const unread = kept(code, reason, { before: fx => say(fx, instead(`INT-TK${OTHER}-2`, 'INT-TK421-77'), OTHER) });
-  unread.answer(); unread.look();
-  assert.ok(unread.open(code), 'replaced before the answer on a task that only a pass reads');
+  assert.throws(unread.answer, error => error.code === 'FINDING_REASON_UNCHECKED' && /INT-TK421-77 is named as replaced in /.test(error.message), 'replaced before the answer on a task that only a pass reads');
   if (code !== WHOLE) return;
   assert.equal(back(kept(code, reason, { id: `INT-TK${TASK}-4`, on: TASK }), fx => say(fx, instead('INT-TK421-80', `INT-TK${TASK}-4`), 421)), true, 'the task\'s own record, on the programme');
 });

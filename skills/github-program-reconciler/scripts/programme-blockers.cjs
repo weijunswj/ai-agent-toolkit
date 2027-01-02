@@ -127,7 +127,7 @@ const TALLY = /^(?:(?:all )?[0-9]{1,3}(?:\/[0-9]{1,3}| of [0-9]{1,3})? (?:full|i
 const FILLED = /^(?:(?:all |the )?[0-9]{1,3}(?:\/[0-9]{1,3}| of [0-9]{1,3})?|(?:PRs|builds(?: on)?) #?[0-9]{1,6})(?:,? (?:and|plus|with|the|on|of|PRs?|builds?|gates?|slices?|lanes?|slots?|fix rounds?|full|in use|taken|busy|G[0-9]s?|#?[0-9]{1,6}))*$/i;
 // A comma that only goes on with a list of numbers ("after #1030, #2044 and #2050 land") ends no part.
 const COMMA = /(?<!#[0-9]{1,6}),|,(?!\s*(?:and )?#[0-9]{1,6}(?:,? and #[0-9]{1,6})?(?: (?:land|merge|finish|close))?\s*(?:,|$))/;
-const DASH = /\s-+|\s*[\u2013\u2014]\s*/;
+const DASH = /\s-+|(?<!\s)\s*[\u2013\u2014]\s*/;
 const CLAUSE_HEAD = /^(?:task #[1-9][0-9]{0,8}(?: row [^:]+)?|pr #[1-9][0-9]{0,8}|toolkit [0-9.]+|owner #[1-9][0-9]{0,8} after [0-9-]+)(?: holds [^:]+)?: /;
 
 // The parts of a reason: its words split at commas and dashes, and each bracket's, without a bracket that only says what

@@ -323,7 +323,7 @@ function doneWhenRows(body) {
 //     never makes it hold, wherever the comment began. Neither does one GitHub may draw in another way.
 // An entry may start `**PR <n> G2 <id>` (several ids as for a row) to say which review finding it parks.
 const LIMITS_TITLE = 'ACCEPTED KNOWN LIMITS';
-const LIMIT_ITEM = /^ {0,3}(?:[-*+]|[0-9]{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?(.*)$/;
+const LIMIT_ITEM = /^ {0,3}(?:[-*+]|[0-9]{1,9}[.)])[ \t]+(?![ \t])(?:\[[ xX]\][ \t]+(?![ \t]))?(.*)$/;
 const ENTRY_SHAPED = /\*\*PR [1-9][0-9]{0,8} G2|\bApproved:|\bDoc:/;
 const TAG_START = /^\*\*PR [1-9][0-9]{0,8} G2/;
 const APPROVED = /(?:^|[ \t(])Approved: ([A-Z][A-Z0-9]{0,19}(?:-[A-Z0-9]{1,20}){0,3}-[1-9][0-9]{0,6}) \(https:\/\/github\.com\/([A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100})\/issues\/([1-9][0-9]{0,8})#issuecomment-([1-9][0-9]{0,19})\)/g;
