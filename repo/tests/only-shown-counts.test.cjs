@@ -12,6 +12,7 @@ const rows = require('../../skills/github-program-reconciler/scripts/programme-r
 const eligible = require('../scripts/toolkit-auto-merge-eligible.cjs');
 const finder = require('../scripts/toolkit-merge-train-finder.cjs');
 const gateRoute = require('../scripts/toolkit-gate-route.cjs');
+const { pinFor } = gateRoute;
 const { packLines } = require('../scripts/toolkit-hook-pack-expectations.cjs');
 const train = require('../scripts/toolkit-merge-train.cjs');
 const checkFacts = require('./support/check-facts.cjs');
@@ -129,8 +130,9 @@ const LEFT = [
 ];
 // GitHub draws these two as text. In a list with no blank line between its items it makes no formula, which the page reader does not tell apart from one that has some: they count for nothing.
 
-const STAMP = 'Route: host-verified opus-5.6/high pin=owner-claude/BUILDER', REVIEW = 'Route: host-verified opus-5.6/xhigh pin=owner-claude/opus';
 const registry = gateRoute.loadRegistry();
+const stampOf = member => { const { model, effort } = pinFor(registry, 'owner-claude', member); return `Route: host-verified ${model}/${effort} pin=owner-claude/${member}`; };
+const STAMP = stampOf('BUILDER'), REVIEW = stampOf('opus');
 const section = body => `## Pack changes\n\n${body}`;
 const taken = { true: 'counts', false: '-' };
 // Each reader with a line it takes, as [the line, whether it counts in a body].
