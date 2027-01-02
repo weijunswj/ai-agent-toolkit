@@ -9613,12 +9613,13 @@ class Reconciler {
       try { verdicts = (doc.prs || []).length && typeof this.reader.prComments === 'function' ? this.reader.prComments(doc.prs.map(pr => pr.number)) : new Map(); }
       catch (error) { if (error.code === 'GH_AUTH' || STOPS_PASS.has(error.code)) throw error; continue; }
       const prs = unlessUnread(() => (doc.prs || []).map(pr => ({ ...pr, verdict: require('./g2-verdict.cjs').newestVerdictLine(verdicts.get(pr.number)) })));
-      const tagged = history.records(outcome.issue, comments, { repo: this.binding.repository, prefix: this.binding.record_prefix }).filter(({ entry }) => entry.tag);
+      const options = { repo: this.binding.repository, prefix: this.binding.record_prefix };
+      const tagged = history.traced(outcome.issue, comments, options).filter(({ entry }) => entry.record && (entry.tag || entry.owner));
       const decisions = unlessUnread(() => tagged.filter(({ comment }) => writes(comment)).map(({ entry }) => ({ date: entry.date, record: entry.record, summary: entry.summary, url: entry.url })));
       if (!prs || !decisions) continue;
       const storyText = String(written.story).split(/\r?\n/).filter(line => !line.includes(STORY)).join('\n').trim();
       const rendered = f.renderFrozen({ task: outcome.issue, chain: this.chainFor(parent, outcome.issue), page: issue.body, secret: secretShaped,
-        record: { prs, planInShort: f.PLAN_IN_SHORT.exec(storyText)?.[1] || null, decisions, leftOut: tagged.length - decisions.length,
+        record: { prs, planInShort: f.PLAN_IN_SHORT.exec(storyText)?.[1] || null, decisions, leftOut: tagged.length - decisions.length, unheard: history.unheardText(history.unheard(outcome.issue, comments, options)),
           uat: doc.uat?.state ? `UAT: ${doc.uat.state}${isSha(doc.uat.at_head) ? ` at ${shortSha(doc.uat.at_head)}` : ''}` : null, story: storyText } });
       if (rendered.refused) {
         if (day) held(outcome.issue, rendered.refused, [rendered.reason]);

@@ -1,0 +1,170 @@
+'use strict';
+
+// One comment gives one answer, whoever reads it (#1808 rows 421 and 427): what ends a wait for the owner is what the status,
+// the handover file, the frozen page and the trace show as a decision, and what only looks like one is named with its comment.
+// Each reader is the real command or refresh pass over a fake GitHub. A2A_SOURCE_ROOT runs an older source.
+
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const { HOUR, MINUTE, TASK, load, page, row, world } = require('./support/row-checks-fixture.cjs');
+
+const ID = 'INT-TK421-77', OLD = 'INT-TK421-70';
+const say = (fx, body, issue = TASK, extra = {}) => { fx.later(MINUTE); return fx.github.addComment(issue, { body, createdAt: fx.now(), ...extra }); };
+const link = id => `#issuecomment-${id}`;
+
+// ---- the readers: each says whether it takes comment `id` as a decision, and `named` whether it names it at all ----
+
+const section = (text, from) => text.slice(text.indexOf(from) + from.length).split(/^## /m)[0];
+function read(text, id) {
+  const lines = text.split('\n').filter(line => line.includes(`${link(id)})`));
+  const other = /^- (?:Not read as an owner decision|Left out|Not known)|^Not read as an owner decision/;
+  return { takes: lines.some(line => line.startsWith('- ') && !other.test(line)), named: lines.length > 0 };
+}
+function trace(fx, { issue = TASK, args = [] } = {}) {
+  const gh = argv => {
+    const response = fx.github.request('GET', argv.at(-1));
+    assert.equal(response.status, 200, argv.at(-1));
+    return JSON.stringify(response.json);
+  };
+  let text = '';
+  load('decision-history.cjs').main(['--repo', 'acme/app', '--child', String(issue), '--parent', '421', '--record-prefix', 'INT-TK421-', '--full', ...args], { write: part => { text += part; } }, { gh });
+  return text;
+}
+// The heading of the trace's list that holds the comment.
+function listOf(text, id) {
+  let heading = null;
+  for (const line of text.split('\n')) { if (!line.startsWith('- ')) heading = line; else if (line.includes(`${link(id)})`)) return heading; }
+  return null;
+}
+const handed = (fx, issue = TASK) => section(fx.prints(`handover --issue ${issue}`), '## RECENT DECISIONS');
+function frozen(fx) {
+  Object.assign(fx.github.issues.get(TASK), { state: 'closed', state_reason: 'completed', closed_at: fx.now(), body: page(row(1, 'Thing 1', 'x')) });
+  say(fx, '<!-- toolkit-closing kind=story -->\nPlan in short: it is done.\n\nIt shipped.');
+  fx.patch(doc => { doc.lifecycle = 'DONE'; doc.completed_at = fx.now(); });
+  for (let i = 0; i < 4 && !fx.github.issues.get(TASK).body.includes('# RECORD'); i += 1) fx.look(25 * HOUR);
+  const text = fx.github.issues.get(TASK).body;
+  assert.ok(text.includes('## DECISIONS'), 'the page is frozen');
+  return section(text, '## DECISIONS');
+}
+const waiting = () => { const fx = world(); fx.look(); fx.patch(doc => { doc.blockers = [`owner #${TASK} after 2026-12-20: the price`]; }); fx.look(); return fx; };
+
+// What every reader makes of one comment on the task.
+function readers(body, extra = {}) {
+  const fx = waiting(), id = say(fx, body, TASK, extra), got = {};
+  fx.look();
+  got.wait = { takes: Boolean(fx.open('UNBLOCKED')) };
+  const status = JSON.parse(fx.prints(`status --issue ${TASK} --json`)), task = (status.tasks || [status])[0];
+  got.status = { takes: String(task.owner_record?.url || '').endsWith(link(id)) };
+  got.handover = read(handed(fx), id);
+  const heading = listOf(trace(fx), id);
+  got.trace = { takes: /live decisions|owner records without a topic/.test(heading), named: heading !== null };
+  got.frozen = read(frozen(fx), id);
+  return got;
+}
+
+// ---- row 421 ----
+
+const TOPIC = 'Order of work';
+const RECORDS = {
+  'a topic right above it': `${TOPIC}\n---\n${ID} OWNER-DECISION: the price stays.`,
+  'blank lines before and after the rule': `${TOPIC}\n\n---\n\n${ID} (OWNER-DECISION)\n\nThe price stays.`,
+  'a blank line before the rule': `${TOPIC}\n\n---\n${ID} OWNER-DECISION: the price stays.`,
+  'a topic that is no tag': `#${TASK}: what it costs\n---\n${ID} OWNER-DECISION: the price stays.`,
+  'no topic': `${ID} OWNER-DECISION: the price stays.`,
+  'no topic, a rule further down': `${ID} OWNER-DECISION: the price stays.\n\n---\n\nWhat was asked.`,
+  'a bold ID': `${TOPIC}\n\n---\n\n**${ID}** OWNER-DECISION: the price stays.`,
+  'the ID in code signs': `\`${ID}\` OWNER-DECISION: the price stays.`,
+  'a replaced ID in front of the kind': `${TOPIC}\n\n---\n\n${ID} SUPERSEDES=${OLD} OWNER-DECISION: the price stays.`,
+  'the task\'s own series': `INT-TK${TASK}-2 OWNER-DECISION: the price stays.`,
+  'a question it quotes': `${ID} OWNER-DECISION: yes to "does it stay?"`,
+  'windows line ends': `${TOPIC}\r\n\r\n---\r\n\r\n${ID} OWNER-DECISION: the price stays.`,
+  'an edited comment': [`${TOPIC}\n\n---\n\n${ID} OWNER-DECISION: the price stays.`, { updatedAt: '2027-01-30T00:00:00Z' }],
+};
+// Each opens as a record does and is none, so a list names it.
+const MEANT = {
+  'a request': `${ID} OWNER-DECISION NEEDED: does the price stay`,
+  'a question': `${TOPIC}\n\n---\n\n${ID} OWNER-DECISION: does the price stay?`,
+  'no sign behind the kind': `${ID} OWNER-DECISION the price stays.`,
+  'a dash behind the kind': `${TOPIC}\n\n---\n\n${ID} OWNER-DECISION - the price stays.`,
+  'a topic that asks': `Does it stay?\n\n---\n\n${ID} OWNER-DECISION: the price stays.`,
+  'a topic that leads in': `Proposed record:\n\n---\n\n${ID} OWNER-DECISION: the price stays.`,
+  'no ID': 'OWNER-DECISION: the price stays.',
+};
+const NOT = {
+  'a quote of another record': `> ${ID} OWNER-DECISION: the price stays.\n\nThat one still holds.`,
+  'a record named in a sentence': `See ${ID} OWNER-DECISION: the price stays.`,
+  'a record in a code block': `\`\`\`\n${ID} OWNER-DECISION: the price stays.\n\`\`\``,
+};
+const parts = form => (Array.isArray(form) ? form : [form]);
+const answers = (forms, pick) => Object.fromEntries(Object.entries(forms).map(([name, form]) => { const got = readers(...parts(form)); return [name, Object.fromEntries(Object.entries(got).map(([reader, answer]) => [reader, pick(answer, reader)]))]; }));
+const every = (forms, value) => Object.fromEntries(Object.keys(forms).map(name => [name, { wait: value, status: value, handover: value, trace: value, frozen: value }]));
+
+test('red-first (421): every reader takes an owner record in each of its forms', () => {
+  assert.deepEqual(answers(RECORDS, answer => answer.takes), every(RECORDS, true));
+});
+
+test('red-first (421): what opens as a record and is none ends nothing, and each list names its comment', () => {
+  const pick = (answer, reader) => (answer.takes ? 'taken' : ['wait', 'status'].includes(reader) || answer.named ? 'named' : 'hidden');
+  assert.deepEqual(answers(MEANT, pick), every(MEANT, 'named'));
+});
+
+test('(421) a quote, a mention and a code block are no record to any reader', () => {
+  assert.deepEqual(answers(NOT, answer => answer.takes), every(NOT, false));
+});
+
+test('(421) an account that cannot write here decides nothing for any reader; the lists say that one is left out', () => {
+  const got = readers(RECORDS['blank lines before and after the rule'], { association: 'NONE', login: 'passer-by' });
+  assert.deepEqual([got.wait.takes, got.status.takes, got.handover, got.frozen.takes], [false, false, { takes: false, named: true }, false]);
+});
+
+test('(421) a tagged decision without an ID stays on the lists that show it, and ends no wait', () => {
+  const got = readers(`${TOPIC}\n---\nThe price stays.`);
+  assert.deepEqual([got.wait.takes, got.handover.takes, got.trace.takes], [false, true, true]);
+});
+
+test('red-first (421): a topic is one topic with or without blank lines, and records without one never hide each other', () => {
+  const fx = world();
+  const first = say(fx, `${TOPIC}\n---\nINT-TK421-71 OWNER-DECISION: first.`), second = say(fx, `order  of work\n\n---\n\nINT-TK421-72 OWNER-DECISION: second.`);
+  const bare = [73, 74, 74].map(n => say(fx, `INT-TK421-${n} OWNER-DECISION: on its own.`)), ten = Array.from({ length: 9 }, (_, i) => say(fx, `INT-TK421-${80 + i} OWNER-DECISION: later.`));
+  const text = handed(fx), traced = trace(fx);
+  assert.deepEqual([first, second].map(id => read(text, id).takes), [false, true], 'the newest under the topic, whatever came later without one');
+  assert.equal(ten.filter(id => read(text, id).takes).length, 8);
+  assert.deepEqual(bare.map(id => /owner records without a topic/.test(listOf(traced, id))), [true, true, true]);
+  assert.match(listOf(traced, first), /replaced: 1/);
+});
+
+test('red-first (421): a record the task\'s own series names as replaced, and the second of two, leave the live list of the trace', () => {
+  const fx = world();
+  const own = say(fx, `INT-TK${TASK}-1 OWNER-DECISION: one.`), two = say(fx, 'INT-TK421-71 OWNER-DECISION: two.'), stays = say(fx, 'INT-TK421-72 OWNER-DECISION: three.');
+  say(fx, `INT-TK421-75 (OWNER-DECISION)\n\nSUPERSEDES=INT-TK${TASK}-1, INT-TK421-71. Both go.`);
+  const text = trace(fx);
+  assert.deepEqual([own, two, stays].map(id => /without a topic/.test(listOf(text, id) || '')), [false, false, true]);
+  assert.match(text, /plus 2 replaced by SUPERSEDES=/);
+});
+
+test('red-first (421): a topic in any words is printed as one safe line', () => {
+  const fx = world(), id = say(fx, `# [x](https://example.com) | @someone: ${'long '.repeat(40)}\n---\n${ID} OWNER-DECISION: the price stays.`);
+  const line = handed(fx).split('\n').find(text => text.includes(`${link(id)})`));
+  assert.match(line, /^- \(X\)\(HTTPS:\/\/EXAMPLE\.COM\) {1,2}@SOMEONE: [A-Z ]*… · 2026-12-20 · \[/);
+  assert.ok(line.length < 260, line);
+  const hidden = world();
+  say(hidden, `C:\\Users\\someone\\notes: the price\n---\n${ID} OWNER-DECISION: the price stays.`);
+  assert.match(handed(hidden), /^- Topic withheld · /m);
+});
+
+const rows = (fx, record) => {
+  const file = require('node:path').join(require('node:fs').mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'one-reader-')), 'rows.json');
+  require('node:fs').writeFileSync(file, JSON.stringify({ items: [{ id: 1, slice: 'S1', text: 'The price' }] }));
+  try { fx.ok(`rows --issue ${TASK} --file ${file} --record ${record}`); return 'set'; } catch (error) { return `${error.code} ${error.message}`; } finally { require('node:fs').rmSync(require('node:path').dirname(file), { recursive: true, force: true }); }
+};
+test('red-first (421): rows finds the owner\'s confirmation under blank lines, and names one that does not count', () => {
+  const set = (body, extra) => { const fx = world(); fx.look(); const id = say(fx, body, TASK, extra), record = say(fx, 'Task 30 rows\n---\nINT-TK421-90: the rows.'); return [rows(fx, record), id]; };
+  for (const body of ['SCOPE-CONFIRMED\n---\nINT-TK421-77: go.', `SCOPE-CONFIRMED\n\n---\n\n${ID} SCOPE-CONFIRMED: go.`, `Scope-confirmed\n\n---\n\n${ID} (OWNER-DECISION)\n\nGo.`]) assert.equal(set(body)[0], 'set', body);
+  for (const [body, extra] of [[`${ID} SCOPE-CONFIRMED: go.`], ['SCOPE-CONFIRMED\n\n---\n\nThe owner said go.'], ['SCOPE-CONFIRMED\n---\nThe owner said go.'], [`SCOPE-CONFIRMED\n\n---\n\n${ID} SCOPE-CONFIRMED: go?`],
+    [`SCOPE-CONFIRMED\n---\n${ID}: go.`, { association: 'NONE', login: 'passer-by' }]]) {
+    const [said, id] = set(body, extra);
+    assert.match(said, /^SCOPE_UNCONFIRMED /, body);
+    assert.ok(said.includes(`${link(id)} does not count as one`), `${body}: ${said}`);
+  }
+  assert.doesNotMatch(set('Nothing of the kind.')[0], /does not count as one/);
+});

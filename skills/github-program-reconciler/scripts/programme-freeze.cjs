@@ -201,7 +201,7 @@ function freezeReasons(facts) {
 // cannot be frozen: { body } or { refused, reason }, `reason` its fixed code (HELD_REASONS). PATH and the rows table become plain text in place, the
 // other generated blocks go, every hand-written byte stays, and RECORD and the mark are added at the end.
 // `record` holds { prs: [{ number, state, merge_sha, verdict }], planInShort, decisions: [{ date, record,
-// summary, url }], leftOut: how many it leaves out because their author cannot write here, uat, story }, `chain` the PATH issue numbers, `secret` the caller's secret screen.
+// summary, url }], leftOut: how many it leaves out because their author cannot write here, unheard: the line that names what is none (decision-history.cjs unheardText), uat, story }, `chain` the PATH issue numbers, `secret` the caller's secret screen.
 function renderFrozen({ task, chain, page, record, secret = () => false }) {
   const { findStateBlock, BLOCK_SOURCE } = require('./programme-state.cjs');
   let text = tidy(page);
@@ -225,7 +225,7 @@ function renderFrozen({ task, chain, page, record, secret = () => false }) {
   const parts = ['# RECORD', '', '## PRS', '', '| PR | State | Merge commit | Newest G2 verdict |', '|---|---|---|---|',
     ...(record.prs || []).map(pr => `| #${pr.number} | ${cell(pr.state)} | ${cell(pr.merge_sha ? pr.merge_sha.slice(0, 7) : '-')} | ${cell(pr.verdict || '-')} |`),
     '', '## PLAN IN SHORT', '', record.planInShort || 'No short plan was written.',
-    '', '## DECISIONS', '', ...((record.decisions || []).length ? record.decisions.map(entry => `- ${entry.date} ${entry.record}: ${entry.summary} ([comment](${entry.url}))`) : record.leftOut ? [] : ['No decision records.']), ...(record.leftOut ? [`Left out: ${leftOut(record.leftOut)}. They stand as comments on this task.`] : []),
+    '', '## DECISIONS', '', ...((record.decisions || []).length ? record.decisions.map(entry => `- ${entry.date} ${entry.record}: ${entry.summary} ([comment](${entry.url}))`) : record.leftOut || record.unheard ? [] : ['No decision records.']), ...(record.unheard ? [record.unheard] : []), ...(record.leftOut ? [`Left out: ${leftOut(record.leftOut)}. They stand as comments on this task.`] : []),
     '', '## UAT', '', record.uat || 'No UAT recorded.', '', '## CLOSING STORY', '', quote || '>', ''];
   const above = `${text.replace(/\n{3,}/g, '\n\n').replace(/\n+$/, '')}\n\n${parts.join('\n')}`;
   const body = `${above}${markLine(task, above)}\n`;

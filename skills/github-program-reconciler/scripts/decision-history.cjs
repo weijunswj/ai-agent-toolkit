@@ -21,7 +21,7 @@
 
 const { spawnSync } = require('node:child_process');
 const { resolveExecutable } = require('./resolve-executable.cjs');
-const { OTHER_COMMENTS, splitTag, groupByTag, isArchiveComment, underTopic } = require('./decision-tags.cjs');
+const { OTHER_COMMENTS, byTime, splitTag, groupByTag, isArchiveComment, isTag, underTopic } = require('./decision-tags.cjs');
 const { INDEX_COMMENT_MARKER, recordId } = require('./decision-trace-audit.cjs');
 
 const CONFIRMATION_TAG = 'SCOPE-CONFIRMED';
@@ -81,15 +81,33 @@ function entriesFromComments(issue, comments, { repo = '', prefix = null } = {})
 }
 
 // The comments that hold a record of `prefix`'s series, as [{ comment, entry }] in the order given: the only ones a
-// reader acts on. `decisions`: those with a tag, a record or not, which is what is shown as a decision (never the word
-// that confirms the others). Every such reader starts here, keeps those whose whole text is what it looks for, and only then asks whether their author can write here (writer-standing.cjs, as for G2
+// reader acts on. Every such reader starts here, keeps those whose whole text is what it looks for, and only then asks whether their author can write here (writer-standing.cjs, as for G2
 // verdicts): the repository can be public, so any other account's record decides nothing, and one that could not be read
 // is neither. The trace listing alone shows every comment.
 const entriesOf = (issue, comments, options) => comments.map(comment => ({ comment, entry: entriesFromComments(issue, [comment], options).entries[0] })).filter(({ entry }) => entry);
 const records = (issue, comments, options) => entriesOf(issue, comments, options).filter(({ entry }) => entry.record);
-const decisions = (issue, comments, options) => entriesOf(issue, comments, options).filter(({ entry }) => entry.tag && entry.tag !== CONFIRMATION_TAG);
 
-// The owner records among `comments`, as [{ comment, entry }] with the ID the record's own line starts with as `entry.record`:
+// Every comment as a list shows it, as [{ comment, entry }]: an owner record as ownerRecords reads it (`entry.owner`), any other
+// as it stands. Every list of decisions starts here, so none misses what ends a wait (#1808 row 421).
+function traced(issue, comments, options) {
+  const owner = new Map(ownerRecords(issue, comments, options).map(found => [found.comment, found.entry]));
+  return entriesOf(issue, comments, options).map(({ comment, entry }) => ({ comment, entry: owner.get(comment) ?? entry }));
+}
+// What is shown as a decision: those with a tag, a record or not, and every owner record; never the word that confirms the others.
+const decisions = (issue, comments, options) => traced(issue, comments, options).filter(({ entry }) => (entry.tag || entry.owner) && entry.tag !== CONFIRMATION_TAG);
+// A decision's topic as a list prints it: a tag as it stands, any other topic as one safe line, or null for none.
+const topicOf = ({ tag }) => (tag && !isTag(tag) ? summaryOf(tag) : tag);
+// The comments whose first line, or first under their topic, opens as an owner record does (its ID, its kind) but is none, and that no
+// list shows as a decision: whoever wrote one may think that it was heard, so the reader names it.
+function unheard(issue, comments, options) {
+  const series = seriesOf(issue, options.prefix), shown = new Set(decisions(issue, comments, options).map(({ comment }) => comment));
+  const opens = new RegExp(`^[\\s#*_\`]*(?:(?:${series.map(escapeRegExp).join('|')})\\d.*?)?${OWNER_KIND}`);
+  return series.length ? entriesOf(issue, comments, options).filter(({ comment, entry }) => !shown.has(comment) && entry.tag !== CONFIRMATION_TAG
+    && [entry.text, underTopic(entry.text, { spaced: true })?.text].some(text => opens.test(firstLine(text)))) : [];
+}
+
+// The owner records among `comments`, as [{ comment, entry }] with `entry.owner`, the ID the record's own line starts with as
+// `entry.record`, and the topic above it as its tag, whichever words that has:
 //   <ID> OWNER-DECISION: <text>    or    <ID> (OWNER-DECISION, SCOPE). <text>    (SCOPE-CONFIRMED alike)
 // with SUPERSEDES=<ID> beside the ID or the kind at most. That line is the comment's first, or the first under its topic, with or
 // without blank lines around the `---`. The ID is of the programme's series or, where that carries the parent's number, of the
@@ -110,37 +128,52 @@ function asks(line, said) {
   return line.slice(0, line.length - said.length).includes('?') || rest.includes('?') || !/[\p{L}\p{N}]/u.test(rest.replace(/\0(?:.*\0)?/, ''));
 }
 const seriesOf = (issue, prefix) => [...new Set([prefix, String(prefix || '').replace(/\d+(?=\D*$)/, () => String(issue))])].filter(Boolean);
+const firstLine = text => String(text || '').split('\n').find(line => line.trim()) || '';
 function ownerRecords(issue, comments, { prefix = null, ...options } = {}) {
   const series = seriesOf(issue, prefix);
   if (!series.length) return [];
   const own = new RegExp(`^[\\s#*_\`]*((?:${series.map(escapeRegExp).join('|')})\\d+)[*_\`]*\\s[\\s*_\`]*(?:\\(${OWNER_KIND}(?:, [^()]*)?\\)|${OWNER_KIND})[*_\`]*(?:$|[:.][*_\`]*(?:\\s(.*))?$)`);
   // A text's first line without the records it replaces, or '' for one in an indented code block.
-  const first = text => (String(text || '').split('\n').find(line => line.trim()) || '').replace(/^(?: {4}| *\t).*/, '').replace(REPLACES, '').replace(/[\uff1f\u061f]/g, '?').trim();
+  const first = text => firstLine(text).replace(/^(?: {4}| *\t).*/, '').replace(REPLACES, '').replace(/[\uff1f\u061f]/g, '?').trim();
   return entriesOf(issue, comments, { prefix, ...options }).flatMap(({ comment, entry }) => {
     const under = entry.tag ? null : underTopic(entry.text, { spaced: true });
-    const line = [first(entry.text), under && !NO_TOPIC.test(under.topic) ? first(under.text) : ''].map(text => own.exec(text)).find(found => found && !asks(found[0], found[2] ?? ''));
-    return line ? [{ comment, entry: { ...entry, record: line[1] } }] : [];
+    const [line, below] = [first(entry.text), under && !NO_TOPIC.test(under.topic) ? first(under.text) : ''].map(text => own.exec(text)).map(found => found && !asks(found[0], found[2] ?? '') && found);
+    if (!line && !below) return [];
+    const placed = line ? {} : { tag: under.topic.toUpperCase(), text: under.text, summary: summaryOf(under.text) };
+    return [{ comment, entry: { ...entry, ...placed, owner: true, record: (line || below)[1], supersedes: [...new Set([...entry.supersedes, ...replacedIds(comment.body, prefix)])] } }];
   });
 }
 
 // The comments that may replace a record for the owner, in the same form, with the replaced ones as `entry.supersedes`: any that
 // says SUPERSEDES=<ID>, or a list of IDs, on or under a line with an owner kind. A replaced record ends no wait and brings an
 // answer back, so here doubt is enough. The IDs are of any task's series: a task's own record may be replaced on the parent.
-function ownerReplacements(issue, comments, { prefix = null, ...options } = {}) {
-  if (!prefix) return [];
+function replacedIds(text, prefix) {
+  const body = String(text), at = !prefix || !body.includes('SUPERSEDES=') || isArchiveComment(body) ? -1 : body.search(OWNER_KIND);
+  if (at < 0) return [];
   const id = `${escapeRegExp(prefix).replace(/\d+(?=\D*$)/, '\\d+')}\\d+`;
   const lists = new RegExp(`SUPERSEDES=(${id}(?:(?: ?[,/&+] ?| and )${id})*)`, 'g'), each = new RegExp(id, 'g');
+  return [...body.slice(body.lastIndexOf('\n', at) + 1).matchAll(lists)].flatMap(([, list]) => list.match(each));
+}
+function ownerReplacements(issue, comments, { prefix = null, ...options } = {}) {
   return entriesOf(issue, comments.filter(comment => String(comment.body).includes('SUPERSEDES=')), { prefix, ...options }).flatMap(({ comment, entry }) => {
-    const body = String(comment.body), at = isArchiveComment(body) ? -1 : body.search(OWNER_KIND);
-    const supersedes = at < 0 ? [] : [...body.slice(body.lastIndexOf('\n', at) + 1).matchAll(lists)].flatMap(([, list]) => list.match(each));
+    const supersedes = replacedIds(comment.body, prefix);
     return supersedes.length ? [{ comment, entry: { ...entry, supersedes } }] : [];
   });
+}
+
+// The newest three of `unheard`'s comments as one line that says what a record takes, or null for none.
+function unheardText(found) {
+  const links = found.map(({ entry }) => entry).sort(byTime).reverse().slice(0, 3).map(entry => `[this comment](${entry.url})`);
+  return links.length ? `Not read as an owner decision: ${links.join(', ')}${found.length > 3 ? ` and ${found.length - 3} more` : ''}. A record's own line reads \`<record ID> OWNER-DECISION: <text>\` and asks nothing.` : null;
 }
 
 // One issue's trace analysed on its own. `explicit` is every record some read entry names in
 // SUPERSEDES= (records are global, so a child record can replace a parent record and back).
 function analyseTrace(entries, explicit = new Set()) {
-  const { tags, other } = groupByTag(entries);
+  const { tags, other: untagged } = groupByTag(entries);
+  const replacedOne = entry => entry.record && explicit.has(entry.record);
+  // An owner record without a topic stands until a record names it as replaced: none follows it under its topic.
+  const topicless = untagged.filter(entry => entry.owner && !replacedOne(entry)), other = untagged.filter(entry => !topicless.includes(entry));
   const confirmations = tags.get(CONFIRMATION_TAG) || [];
   tags.delete(CONFIRMATION_TAG);
   const confirmedAt = confirmations.length ? confirmations.at(-1).created_at : null;
@@ -160,16 +193,16 @@ function analyseTrace(entries, explicit = new Set()) {
   }
   // Untagged comments that name a tag after that tag's latest decision may change it: G0 reads them.
   const uncertain = [];
-  for (const entry of other) {
+  for (const entry of untagged) {
     for (const decision of live) {
       if (entry.created_at > decision.created_at && new RegExp(`(^|[^A-Za-z0-9-])${escapeRegExp(decision.tag)}($|[^A-Za-z0-9-])`, 'i').test(entry.text)) {
         uncertain.push({ entry, tag: decision.tag });
       }
     }
   }
-  const otherReplaced = other.filter(entry => entry.record && explicit.has(entry.record));
+  const otherReplaced = other.filter(replacedOne);
   return {
-    tags: tags.size, tagged: entries.length - other.length - confirmations.length, live, replaced,
+    tags: tags.size, tagged: entries.length - untagged.length - confirmations.length, live, replaced, topicless,
     other: other.filter(entry => !otherReplaced.includes(entry)), other_replaced: otherReplaced, uncertain,
     untagged_records: other.filter(entry => entry.record && !otherReplaced.includes(entry)),
     confirmation: confirmations.length ? { at: confirmedAt, url: confirmations.at(-1).url } : null,
@@ -187,7 +220,7 @@ function childHistory({ child, parent, childEntries, parentEntries }) {
   const result = { child, parent, child_trace: { ...analyseTrace(childEntries.entries, explicit), counts: childEntries.counts } };
   if (parentEntries && parent !== child) {
     const trace = analyseTrace(parentEntries.entries, explicit);
-    trace.mentions_child = trace.other.filter(entry => entry.mentions.includes(child));
+    trace.mentions_child = [...trace.topicless, ...trace.other].filter(entry => entry.mentions.includes(child));
     result.parent_trace = { ...trace, counts: parentEntries.counts };
   }
   return result;
@@ -207,7 +240,7 @@ function capped(items, max, render) {
 
 function coverage(number, trace) {
   const { counts } = trace;
-  return `#${number}: ${counts.comments} comments read (${trace.tagged} tagged in ${trace.tags} tag(s), ${trace.other.length + trace.other_replaced.length} other, ${counts.index_comments} index, ${counts.bots} bot)`;
+  return `#${number}: ${counts.comments} comments read (${trace.tagged} tagged in ${trace.tags} tag(s), ${trace.topicless.length ? `${trace.topicless.length} owner record(s) without a topic, ` : ''}${trace.other.length + trace.other_replaced.length} other, ${counts.index_comments} index, ${counts.bots} bot)`;
 }
 
 function traceLines(number, trace, { max, full }) {
@@ -219,15 +252,19 @@ function traceLines(number, trace, { max, full }) {
   out.push(`#${number} live decisions (latest per tag):`);
   if (!trace.live.length) out.push('- none');
   const live = [...trace.live].sort((a, b) => b.created_at.localeCompare(a.created_at));
-  out.push(...capped(live, limit, entry => `${line(entry, entry.replaces ? ` · replaces ${entry.replaces} earlier` : '').replace('- ', `- ${entry.tag} · `)}${trace.confirmation && !entry.confirmed ? ' · new' : ''}`));
+  out.push(...capped(live, limit, entry => `${line(entry, entry.replaces ? ` · replaces ${entry.replaces} earlier` : '').replace('- ', `- ${topicOf(entry)} · `)}${trace.confirmation && !entry.confirmed ? ' · new' : ''}`));
+  if (trace.topicless.length) {
+    out.push(`#${number} owner records without a topic, newest first (each stands until a record names it in SUPERSEDES=):`);
+    out.push(...capped([...trace.topicless].reverse(), limit, entry => `${line(entry)}${trace.confirmation && entry.created_at > trace.confirmation.at ? ' · new' : ''}`));
+  }
   const inferred = trace.replaced.filter(entry => entry.basis === 'inferred');
   if (trace.replaced.length) {
     out.push(`#${number} replaced: ${trace.replaced.length} (${trace.replaced.filter(e => e.basis === 'explicit').length} explicit, ${inferred.length} inferred, ${trace.replaced.filter(e => e.basis === 'confirmed').length} confirmed)`);
-    if (full) out.push(...trace.replaced.map(entry => line(entry, ` · ${entry.tag} · superseded by ${entry.by} (${entry.basis})`)));
+    if (full) out.push(...trace.replaced.map(entry => line(entry, ` · ${topicOf(entry)} · superseded by ${entry.by} (${entry.basis})`)));
   }
   if (trace.uncertain.length) {
     out.push(`#${number} uncertain: untagged comments that name a tag after its latest decision (read before planning):`);
-    out.push(...capped(trace.uncertain, limit, item => line(item.entry, ` · names ${item.tag}`)));
+    out.push(...capped(trace.uncertain, limit, item => line(item.entry, ` · names ${topicOf(item)}`)));
   }
   if (trace.mentions_child) {
     out.push(`#${number} other comments that mention the child: ${trace.mentions_child.length}`);
@@ -384,7 +421,10 @@ function run(argv, out) {
     if (args.recordPrefix === null && bound.recordPrefix) args.recordPrefix = bound.recordPrefix;
     if (args.parent === null) throw new Error('.github/toolkit-programme.json names no parent issue; pass --parent <n>');
   }
-  const read = issue => entriesFromComments(issue, readComments(args.repo, issue), { repo: args.repo, prefix: args.recordPrefix });
+  const read = issue => {
+    const comments = readComments(args.repo, issue), options = { repo: args.repo, prefix: args.recordPrefix };
+    return { entries: traced(issue, comments, options).map(({ entry }) => entry), counts: entriesFromComments(issue, comments, options).counts };
+  };
   if (args.programme) {
     const numbers = [...readSubIssues(args.repo, args.parent)];
     const reads = numbers.map(number => ({ number, ...read(number) }));
@@ -405,5 +445,5 @@ if (require.main === module) {
 }
 
 module.exports = Object.freeze({
-  CONFIRMATION_TAG, decisions, records, ownerRecords, ownerReplacements, seriesOf, entriesFromComments, analyseTrace, childHistory, renderSummary, renderProgramme, summaryOf, parseArgs, main, bindingParent
+  CONFIRMATION_TAG, decisions, traced, topicOf, unheard, unheardText, records, ownerRecords, ownerReplacements, seriesOf, entriesFromComments, analyseTrace, childHistory, renderSummary, renderProgramme, summaryOf, parseArgs, main, bindingParent
 });

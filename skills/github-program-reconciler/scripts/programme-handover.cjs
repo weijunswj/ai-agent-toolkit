@@ -23,7 +23,8 @@ const GATES = ['G0', 'G1', 'G2', 'controller'];
 const NOTE_LIMIT = 200;
 const TITLE_LIMIT = 120;
 const EVIDENCE_LIMIT = 20;
-const DECISIONS = 5;
+// As many as leave every decision listed that stood in the newest five before records without a tag were read too.
+const DECISIONS = 8;
 const FINDINGS = 10;
 const PATH_DEPTH = 8;
 // A path on someone's computer: a drive letter, a home folder or a user profile.
@@ -201,27 +202,30 @@ function writeFile(transport, store, file, text, previous, { checked = false } =
   return commit;
 }
 
-// The recent tagged decisions on an issue, newest first, as the lines of RECENT DECISIONS: those by accounts that
-// can write here (decision-history.cjs decisions), the newest under each tag. One whose author could not be read is neither
+// The recent decisions on an issue, newest first, as the lines of RECENT DECISIONS: those by accounts that
+// can write here (decision-history.cjs decisions), the newest under each topic, and as many owner records without one, so
+// neither kind crowds the other out. One whose author could not be read is neither
 // shown as a decision nor left out in silence: its link is, beside the older one it may replace. A summary that would hold
 // a path on a computer or a secret shape is withheld behind its link, so one comment cannot block the whole file.
 // `list` holds comments bound to the reader of who can write here.
 function recentDecisions(state, history, binding, issue, list) {
-  const said = history.decisions(issue, list, { repo: binding.repository, prefix: binding.record_prefix })
+  const options = { repo: binding.repository, prefix: binding.record_prefix }, unheard = history.unheardText(history.unheard(issue, list, options));
+  const said = history.decisions(issue, list, options)
     .sort((a, b) => b.entry.created_at.localeCompare(a.entry.created_at) || Number(b.entry.id) - Number(a.entry.id));
   const settled = new Set(), decided = [], unread = [], other = [];
   for (const { comment, entry } of said) {
-    if (settled.has(entry.tag) || decided.length === DECISIONS) continue;
+    if (settled.has(entry.tag) || decided.filter(shown => Boolean(shown.tag) === Boolean(entry.tag)).length === DECISIONS) continue;
     const who = standing(comment);
-    if (who === 'writer') { settled.add(entry.tag); decided.push(entry); } else (who === 'unread' ? unread : other).push(entry);
+    if (who === 'writer') { if (entry.tag) settled.add(entry.tag); decided.push(entry); } else (who === 'unread' ? unread : other).push(entry);
   }
   // The first few records as links, the rest as a count.
   const linked = (entries, name) => `${entries.slice(0, DECISIONS).map(entry => `[${name}](${entry.url})`).join(', ')}${entries.length > DECISIONS ? ` and ${entries.length - DECISIONS} more` : ''}`;
   return [
-    ...decided.map(entry => `- ${entry.tag} · ${entry.date} · [${unsafe(state, entry.summary) ? 'Summary withheld: open the record' : entry.summary}](${entry.url})`),
+    ...decided.map(entry => `- ${entry.tag ? `${unsafe(state, history.topicOf(entry)) ? 'Topic withheld' : history.topicOf(entry)} · ` : ''}${entry.date} · [${unsafe(state, entry.summary) ? 'Summary withheld: open the record' : entry.summary}](${entry.url})`),
     ...(unread.length ? [`- Not known when this was written, and it may change the list above: whether the author of ${linked(unread, 'this record')} can write here.`] : []),
     ...(other.length ? [`- Left out: ${leftOut(other.length)}: ${linked(other, 'left-out record')}. Read them if that person still decided here when they wrote.`] : []),
-    ...(decided.length || unread.length || other.length ? [] : ['- None recorded yet.']),
+    ...(unheard ? [`- ${unheard}`] : []),
+    ...(decided.length || unread.length || other.length || unheard ? [] : ['- None recorded yet.']),
   ];
 }
 
