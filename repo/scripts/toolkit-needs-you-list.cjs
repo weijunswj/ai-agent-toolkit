@@ -162,7 +162,8 @@ function otherLists(message) {
   if (typeof message !== 'string') return [];
   const lines = linesOf(replyLines(message));
   const isHead = ({ line, code }) => {
-    const text = line.replace(BULLET, '').trim();
+    // One blank for each run of them, which the two patterns below would read over and over.
+    const text = line.replace(BULLET, '').trim().replace(/[ \t]{2,}/g, ' ');
     return !code && (ATX_HEADING.test(text) || ALL_BOLD.test(text) || COLON_END.test(unmarked(text))) && !NEEDS_YOU.test(text) && isForOwner(text);
   };
   const starts = lines.flatMap((entry, at) => (isHead(entry) ? [at] : []));

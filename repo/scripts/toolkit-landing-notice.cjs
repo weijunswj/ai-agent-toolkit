@@ -70,7 +70,7 @@ const HARMLESS = [
   // What staff or users do with a thing, behind its name ("a line that staff copy or reset").
   [/\b(?:that|which) (?:staff|users?|clients|people|someone|somebody) (?:\p{L}+(?: (?:back|in|out|up|on|off|away))?, ){0,4}\p{L}+(?: (?:back|in|out|up|on|off|away))? or \p{L}+(?= (?:keeps?|gets?|stays?|now|is|are|shows?)\b)/giu, ''],
 ];
-const ON_A_SCREEN = /\bon (?:a|any) (?:small )?(?:phone|computer|laptop|tablet)\b/gi;
+const ON_A_SCREEN = /\bon (?:a|any) (?:small )?(?:phone|computer|tablet)\b/gi;
 const LOOKS = /\b(?:test|try|check|look|sign|ready)\b/i;
 // The change itself: what is no longer so, and what came instead.
 const CHANGE = [[/\bno longer\b(?! than\b)/gi, 'now'], [/\s*\binstead\b(?: of\b)?/gi, '']];

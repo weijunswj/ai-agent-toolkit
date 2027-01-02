@@ -267,8 +267,8 @@ const NOT_THEIRS = {
   'a scheduled task\'s message': text => `<scheduled-task name="x">\n${text}\n</scheduled-task>`,
   'another agent\'s message': text => `<agent-message from="x">\n${text}\n</agent-message>`,
   'another session\'s message': text => `Another Claude session sent a message:\n<cross-session-message from="x">\n${text}\n</cross-session-message>`,
-  'a Projects coordinator\'s message': text => `<project_claude_message session="s" thread_id="cmsg_A">\n<relay from="coordinator" session="s" current-time="2026-10-28T02:00:00Z">\n${text}\n</relay>\n</project_claude_message>`,
-  'the relay in it alone': text => `<relay from="coordinator" session="s" current-time="2026-10-28T02:00:00Z">\n${text}\n</relay>`,
+  'a Projects coordinator\'s message': text => `<project_claude_message session="s" thread_id="cmsg_A">\n<relay from="coordinator" session="s">\n${text}\n</relay>\n</project_claude_message>`,
+  'the relay in it alone': text => `<relay from="coordinator" session="s">\n${text}\n</relay>`,
   'a compaction\'s summary': text => `This session is being continued from a previous conversation that ran out of context. The summary below covers it.\n${text}`,
   'the app\'s idle notice': text => `[Cross-session idle notice] "G1" is idle now.\n${text}`,
 };
