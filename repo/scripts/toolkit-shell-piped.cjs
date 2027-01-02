@@ -42,14 +42,28 @@ const givesInput = word => word.includes('/') && (unreadPlace(word) || /^\/dev\/
 const readsInput = word => /^(?:-.*|\+[A-Za-z]+)$/.test(word) || inputFile(word);
 // What names it to bash, after which every word is an argument of the script: -s, or the file of an input.
 const saysInput = word => /^-[A-Za-z]*s[A-Za-z]*$/.test(word) || inputFile(word);
-const POSIX_NAME = /^(?:r?bash|sh|zsh|d?ash|ksh|fish)$/;
-// The options of bash, and of PowerShell, whose value is the next word.
-const POSIX_VALUE = /^(?:[-+][A-Za-z]*[oO]|--rcfile|--init-file)$/;
-const POWERSHELL_VALUE = /^-(?:ep|wd|wo(?:rkingdirectory)?|settingsfile|configuration(?:name|file)|custompipename|ex(?:ec|ecutionpolicy)?|w(?:indowstyle)?|(?:in|out)putformat|version)$/i;
+const POSIX_NAME = /^(?:r?bash|sh|zsh|d?ash|ksh|fish)$/; const POWERSHELL = /^(?:pwsh|powershell)$/;
 const CMD_OPTION = /^(?:\/{1,2}[a-z](?::[^\s/]*)?)+$/i;
-// cmd runs a command and reads no input only with /c, /k or /r, glued behind other options or not; any other word it
-// leaves alone (`cmd foo` reads its input).
-const CMD_RUNS_SCRIPT = /^(?:\/{1,2}[a-z](?::[^\s/]*)?)*\/{1,2}[ckr]/i;
+// What stands where among the words of a shell, for every reader of them: its kind, the option whose value is its script, that script (the word behind
+// the option, or behind a POSIX shell's further options), what is glued to the option, and the first word that is no option, no option's value and no
+// redirection: its script's file, or a - for its input. -1 stands for none. cmd runs a command and reads no input only with /c, /k or /r, glued
+// behind other options or not; any other word it leaves alone (`cmd foo` reads its input). PowerShell knows an option by the start of its name, each
+// from as many letters as stand here on, behind one sign or two. Named failure: six places that decided this differed, and each such word let a text go.
+const TAKES = { outputformat: 1, inputformat: 3, executionpolicy: 2, windowstyle: 1, workingdirectory: 2, configurationname: 6, configurationfile: 6, custompipename: 3, settingsfile: 8, version: 1, psconsolefile: 2, encodedarguments: 8 };
+const POWERSHELL_VALUE = new Set(['of', 'if', 'ep', 'ea', 'wd', ...Object.entries(TAKES).flatMap(([name, least]) => [...name].map((_, at) => name.slice(0, at + 1)).slice(least - 1))]);
+const SCRIPT_OF = { posix: /^-[A-Za-z]*c[A-Za-z]*()$/, powershell: /^(?:--?|\/{1,2})(?:c|co|com|comm|comma|comman|command|cwa|commandwithargs)(?::(.*))?$/is, cmd: /^(?:\/{1,2}[a-z](?::[^\s/]*)?)*\/{1,2}[ckr](.*)$/is };
+const shellKind = name => (POSIX_NAME.test(name) ? 'posix' : POWERSHELL.test(name) ? 'powershell' : name === 'cmd' ? 'cmd' : 'expression');
+// Whether cmd is handed that option and then runs its script and no more. What cmd is handed of such a word differs by the shell in front, as runs in each
+// of them showed; where it is no option, cmd opens and runs its input. Named failure: cmd was taken to run its script wherever one stood there.
+const cmdRuns = (word, powershell) => { const own = word.slice(0, word.length - SCRIPT_OF.cmd.exec(word)[1].length); return !/k$/i.test(own) && (powershell ? !/\/\/.$/.test(own) : /^\/\/[^/]*$/.test(word) || /^\/\/.*[^/]\/.$/.test(own)); };
+const takesValue = (kind, word = '') => (kind === 'posix' ? /^(?:[-+][A-Za-z]*[oO]|--rcfile|--init-file)$/.test(word) : kind === 'powershell' && POWERSHELL_VALUE.has(/^(?:--?|\/{1,2})([a-z]+)$/i.exec(word)?.[1].toLowerCase()));
+function shellParts(words) {
+  const kind = shellKind(programOf(words[0])); const option = words.findIndex((word, at) => at > 0 && Boolean(SCRIPT_OF[kind]?.test(word)));
+  const isOption = word => /^(?:-.|\+|\\?;$)/.test(word) || (kind === 'powershell' && /^\/{1,2}[a-z]+(?::.*)?$/is.test(word));
+  const file = kind === 'cmd' ? -1 : words.findIndex((word, at) => at > 0 && isPlain(word, at, words) && !isOption(word) && !HEREDOC.test(word) && !takesValue(kind, words[at - 1]));
+  let script = option < 0 ? -1 : option + (takesValue(kind, words[option]) ? 2 : 1); if (kind === 'posix' && option > 0) while (/^[-+]/.test(words[script] || '')) script += takesValue(kind, words[script]) ? 2 : 1;
+  return { kind, option, script, glued: (option > 0 && SCRIPT_OF[kind].exec(words[option])[1]) || '', file, first: option > 0 && !(file > 0 && file < option) }; // `first`: the script option stands before any file
+}
 // What opens a redirection, and one whose file is the next word.
 const REDIRECTION = /^(?:\d*|\*|\{\w+\})(?:&?>|<)/; const TAKES_FILE = /^(?:\d*|\*|\{\w+\})&?[<>]+&?$/;
 // A redirection is the same wherever it stands among a command's words (`>f sh -c "..."`, `! <<A sh -c "..."`, `nohup >f sh -c "..."`), so all
@@ -112,14 +126,10 @@ function readsStdin([given = '', ...rest]) {
   if (!SHELLS.test(shell) && !shell.startsWith('-')) return false;
   const name = lastPart(shell).replace(/\.exe$/, '');
   if (ONLY_POWERSHELL.test(name)) return [words.slice(1), expressionWords(words)].some(said => said.every(readsInput));
-  if (name === 'cmd' && !words.slice(1).some(word => CMD_RUNS_SCRIPT.test(word))) return true;
-  const posix = POSIX_NAME.test(name);
-  for (let at = shell.startsWith('-') ? 0 : 1; at < words.length; at += 1) {
-    if (posix && saysInput(words[at])) return true;
-    if ((posix ? POSIX_VALUE : POWERSHELL_VALUE).test(words[at])) at += 1;
-    else if (!readsInput(words[at]) && !(name === 'cmd' && CMD_OPTION.test(words[at]))) return false;
-  }
-  return true;
+  const all = shell.startsWith('-') ? ['pwsh', ...words] : words; const { kind, option, script, glued, file } = shellParts(all);
+  if (kind === 'cmd') return option < 0 || (!glued && all.slice(script).every(word => readsInput(word) || CMD_OPTION.test(word)));
+  const end = all.findIndex((word, at) => at === file || HEREDOC.test(word)); // a document is told by what asks: it may be the input, or stand beside it
+  return end < 0 || (kind === 'posix' ? all.slice(1, end + 1).some(saysInput) : all.slice(end).every(readsInput));
 }
 const MOST_TEXT = 4; const LEAST_TEXT = 1024 * 1024; // each text a shell may be given is read as a script, so a limit keeps that in time
 const TEXT_LIMIT = 'Toolkit ran out of time for this command, so it was refused: it holds more text that a shell in it may be given than can be read in one go. Save the text to a file in a call of its own, or split the command.';
@@ -160,11 +170,7 @@ const startsText = (input = '(') => !/[(){}<>]/.test(input) && input.split(/[;&|
 const PRINTS = /^(?:echo|printf|grep|rg|cat|sed|g?awk)$/; // those that print what is behind them, whatever starts them (`flock f echo '...'`)
 // Where a shell's words stay whole: "$@" alone as a command, and quoted ones put in a new order. Anywhere else they may be joined (JOINED).
 const WHOLE = /(?<=^|[;&|\n'])[ \t]*"\$@"(?=[ \t]*(?:$|[;&|\n']))|\bset --(?: "\$\d")+/g; const JOINED = /\$\{?[@*\d]/;
-const VALUE = /^["'`]?(?:\$[\w{("'@*#]|`)|__subst__/; const SCRIPT_OPTION = /^-[A-Za-z]*c[A-Za-z]*$|^--?c(?:ommand)?$|^\/{1,2}[ckr]/i; const SETTING = /^[A-Za-z_]\w*\+?=/;
-// Where the first word of a shell stands that is no option, no option's value and no redirection: its script's file, or a - for its input.
-const fileAt = words => { const value = POSIX_NAME.test(programOf(words[0])) ? POSIX_VALUE : POWERSHELL_VALUE; return programOf(words[0]) === 'cmd' ? -1 : words.findIndex((word, at) => at > 0 && isPlain(word, at, words) && !/^(?:[-+].|\\?;$)/.test(word) && !HEREDOC.test(word) && !value.test(words[at - 1])); };
-// Where the option of a shell stands whose value is its script, before any file, or -1. PowerShell's is a word of its own, and its others may hold a c (-ExecutionPolicy).
-const POWERSHELL = /^(?:pwsh|powershell)$/; const scriptAt = ([shell, ...words]) => { const option = POWERSHELL.test(programOf(shell)) ? /^--?c(?:om?|omma?|omman|ommand)?:?$/i : SCRIPT_OPTION; const at = words.findIndex(word => option.test(word)) + 1; const file = fileAt([shell, ...words]); return at && !(file > 0 && file < at) ? at : -1; };
+const VALUE = /^["'`]?(?:\$[\w{("'@*#]|`)|__subst__/; const SETTING = /^[A-Za-z_]\w*\+?=/;
 const SSH_VALUES = [...'BbcDEeFIiJLlmOopQRSWw'].map(letter => `-${letter}`); const RUNS_INPUT = /^(?:parallel|at|batch|crontab|script|chroot|unshare|nsenter|newgrp)$/; // ssh's options whose value is the next word; what runs its input or starts a shell
 const isPlain = (word, at, words) => (!REDIRECTION.test(word) || (/\s/.test(word) && !/^\d*<</.test(word))) && !TAKES_FILE.test(words[at - 1]); const plainWords = words => words.filter(isPlain); // a quoted text that starts with a sign stays; next, whether a pipe, a group or a loop gives input to what may run it (a pattern behind =~ holds none)
 const feeds = text => /[<>]\(|\bdone\s{0,9}\d*</.test(text) || [...text.replace(/=~\s*\S+/g, '').matchAll(/(?<!\|)\|(?!\|)&?\s*([^\s;|&]*)/g)].some(([, word]) => /^(?:for|select|case)$/.test(word) || !(word === 'tee' || onlyText(programOf(word)))) || text.replace(/=~\s*\S+|'[^']*'|"[^"]*"/g, '').split(/[;\n]/).some(part => /^[^|]*(?:\|\|[^|]*)*\|(?!\|)[^]*(?:\(|(?<!\$)\{)/.test(part));
@@ -211,7 +217,7 @@ class HandedTexts {
     if (said.some(word => /^(?:BASH_ENV|ENV)=/.test(word)) || RUNS_INPUT.test(name) || (/^-/.test(plainWords(said)[0]) && said.some(word => /^\d*<|^__heredoc_/.test(word)))) return true;
     // sudo, wsl, su and ssh start a shell of their own where no program stands behind them.
     if (given && starts(/^(?:sudo|doas|wsl)$/) >= 0 && (!own.length || (name === 'wsl' && (words.at(-1) === '>' || own.slice(1).every(word => word.startsWith('-')))))) return true;
-    if (name === 'su' ? !words.some(word => SCRIPT_OPTION.test(word)) : given && name === 'ssh' && own.filter((word, at, all) => at && !word.startsWith('-') && !valueFollows(SSH_VALUES, all[at - 1])).length < 2) return true;
+    if (name === 'su' ? !words.some(word => /^(?:-[a-z]*c[a-z]*|--command)$/i.test(word)) : given && name === 'ssh' && own.filter((word, at, all) => at && !word.startsWith('-') && !valueFollows(SSH_VALUES, all[at - 1])).length < 2) return true;
     const xargs = starts(/^xargs$/); if (xargs >= 0 && (name ? !onlyText(name) : plainWords(said.slice(xargs + 1)).some(word => /^[^-\d]/.test(word)))) return true;
     // What runs its words as a command may be given one by a document or a here-string too.
     if ((MAKES_SCRIPT.test(first) && !inBash) || (/^(?:watch|iex|invoke-expression)$/.test(name) && words.some(word => /^\d*<</.test(word)))) return true;
@@ -225,7 +231,7 @@ class HandedTexts {
     if (first === '>&' && this.#unseen(second)) return true;
     if (printed && !(call.inside && this.#isBroughtTo(words)) ? called && /[$`]|__subst__|^\(/.test(first) : this.#unseen(first)) return true;
     // A shell may stand in one word with its options too, or as an alias (`--exec 'sh -s'`, `alias.x=!sh`), and in the words that git, gh or start hand on.
-    const only = onlyText(name); const handed = only ? (/^(?:git|gh|start)$/.test(name) && only.hands(words.slice(1))) || [] : words; const spread = word => word.replace(/^(?:-[\w-]*=|[\w.]+=!|!)?\s*/, '').split(/\s+/, 1)[0];
+    const only = onlyText(name); const handed = only ? (/^(?:git|gh|start)$/.test(name) && only.hands(words.slice(1))) || [] : words; const spread = word => { const bare = word.replace(/^(?:-[\w-]*=|[\w.]+=!|!)?\s*/, ''); return SHELLS.test(bare) ? bare : bare.split(/\s+/, 1)[0]; };
     const at = handed.findIndex((word, i) => SHELLS.test(spread(word)) || (!only && !i && /^\\?(?:\.|source)$/.test(word)));
     if (at >= 0 && handed[at] !== spread(handed[at])) return this.#scriptUnseen([...handed[at].slice(handed[at].indexOf(spread(handed[at]))).split(/\s+/)], [], { ...call, behind: true });
     return at < 0 ? /^\.{0,2}[\\/]/.test(first) && this.#written(first, 1) : this.#scriptUnseen(handed.slice(at), only ? [] : live.slice(at), { ...call, behind: Boolean(only) || at > 0 });
@@ -245,11 +251,11 @@ class HandedTexts {
          (live[lead + i] && !(/__subst__|\$\(/.test(word) && (this.outside ??= this.#outside()))) || this.#unseen(word.replace(RUNS_FIRST, '')) || /^-$|^[\s-]*\d*[<>][^]*\s/.test(word) || inputFile(word.replace(/^[\s-]+|\s[^]*$/g, '')));
     }
     if (POWERSHELL.test(shell) && words.some(word => BLOCK.test(word)) && this.#isBroughtTo(words)) return true;
-    const option = scriptAt(words); const script = option < 0 ? undefined : words[option + 1];
-    if (script !== undefined) return Boolean(live[option + 1]) || // cmd /k reads on behind its script, and where Git Bash makes a path of an option behind one slash, cmd sees none and reads its input
-      (shell === 'cmd' && (powershell ? /^\/+k/i : /^\/(?:\/k|[^/])/i).test(words[option]) && (this.#isBroughtTo(words) || (behind && words.some(word => HEREDOC.test(word))))) ||
+    const { kind, option, script: at, file: place, first } = shellParts(words); const script = first ? words[at] : undefined;
+    if (script !== undefined) return Boolean(live[at]) ||
+      (kind === 'cmd' && !cmdRuns(words[option], powershell) && (this.#isBroughtTo(words) || (behind && words.some(word => HEREDOC.test(word))))) ||
       /^\d*[<>]|^-$/.test(script);
-    const named = words[fileAt(words)]; const file = named === '-' ? undefined : named;
+    const named = words[place]; const file = named === '-' ? undefined : named;
     const brought = behind || this.#isBroughtTo(words); if (words.some(word => HEREDOC.test(word)) && (brought || !file)) return brought;
     // A dot with nothing behind it stands before a block, which is read where it stands, or in PowerShell before a name in parentheses.
     if (!file && !SHELLS.test(words[0])) return group && psLike;
@@ -265,8 +271,8 @@ class HandedTexts {
   #keep({ said, program }) {
     const keep = (name, value) => { if (!this.#values.has(name)) this.#values.set(name, []); if (value) this.#values.get(name).push(value); };
     for (const [at, word] of said.entries()) { const [, name, value] = /^\$?([A-Za-z_][\w-]*)(?:\[[^\]]*\])?\+?=(.*)$/s.exec(word) || (said[at + 1] === '=' && [word, word.replace(/^\$/, ''), said[at + 2]]) || []; if (name) keep(name, value); }
-    const option = SHELLS.test(program[0]) ? scriptAt(program) : -1;
-    if (option >= 0) for (const [at, word] of program.slice(option + 2).entries()) for (const name of [String(at), '@', '*']) keep(name, word);
+    const { first, script } = SHELLS.test(program[0]) ? shellParts(program) : {};
+    if (first) for (const [at, word] of program.slice(script + 1).entries()) for (const name of [String(at), '@', '*']) keep(name, word);
   }
   // A word with the last value of each name in it put in its place. To put one there takes far less time than to read it.
   #filled(word) { return word.replace(NAMES, (whole, name) => { const value = this.#values.get(name)?.at(-1) ?? whole; this.#budget.spend(value.length / 64); return value; }); }
@@ -299,7 +305,7 @@ class HandedTexts {
     for (const word of said.slice(0, said.length - words.length)) if (SETTING.test(word)) this.#word(word);
     const own = program.slice(1); const only = onlyText(name); if (only) { for (const word of only.hands?.(own) || []) this.#word(word); return; }
     // A shell's script is read where it stands, but behind a sign in PowerShell, and the words behind it run only where it takes them or is a file.
-    if (SHELLS.test(first) && words[0] === first) { const option = scriptAt(program); const script = program[option + 1]; if (option >= 0 && !/`|__subst__|(?:^|[\s;&|(])(?:\.|source)\s/.test(script)) return; }
+    if (SHELLS.test(first) && words[0] === first) { const parts = shellParts(program); const script = program[parts.script]; if (parts.first && !/`|__subst__|(?:^|[\s;&|(])(?:\.|source)\s/.test(script)) return; }
     const printer = name === 'watch' || own.slice(0, -1).some(word => /^[;&|]+$/.test(word)) ? -1 : own.findIndex(word => PRINTS.test(programOf(word)));
     for (const word of printer < 0 ? own : own.slice(0, printer)) this.#word(word);
   }
@@ -344,4 +350,4 @@ class Around { // the commands around a handed text, those of each text it stand
   with(own) { this.#all ??= this.#outer.length ? this.#outer.with(this.#commands) : this.#commands; this.#budget.spend(this.#all.length + own.length); return [...this.#all, ...own]; }
 }
 
-module.exports = Object.freeze({ HOST_NAMED, HOST_PROGRAM, MAKES_SCRIPT, REDIRECTION, SHELLS, TAKES_FILE, decoded, expressionWords, feeds, givesInput, inOrder, isPlain, lastPart, readsStdin, redirectsLast, textsRun, unreadPlace, withoutRedirects, writesInto, writtenFiles });
+module.exports = Object.freeze({ HOST_NAMED, HOST_PROGRAM, MAKES_SCRIPT, POSIX_NAME, POWERSHELL, REDIRECTION, SHELLS, TAKES_FILE, decoded, expressionWords, feeds, givesInput, inOrder, isPlain, lastPart, readsStdin, redirectsLast, shellParts, textsRun, unreadPlace, withoutRedirects, writesInto, writtenFiles });

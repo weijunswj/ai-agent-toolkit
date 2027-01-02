@@ -2,17 +2,19 @@
 
 // The lines of the closed test (toolkit-shell-closed.test.cjs), made by program: a text that a shell is handed, from each place it may come from, and
 // beside it one or two harmless texts from each of those places again, in front of it and behind it. They are only ever read, never run.
-const { RUNNERS } = require('../scripts/toolkit-shell-wrappers.cjs');
+const { RUNNERS } = require('../scripts/toolkit-shell-wrappers.cjs'); const { SHELLS } = require('../scripts/toolkit-shell-piped.cjs');
 
 // Each shell of the shared list, by how it takes a script as a word, with no word, and as a word or a block that runs what it reads. `T` is the text.
 const POSIX = { word: "-c 'T'", plain: ['', '-s'], reads: ["-c 'sh'", "-c 'cat | sh'", "-c 'eval \"$(cat)\"'"] };
 const POWERSHELL = { word: "-Command 'T'", plain: ['', '-'], reads: ["-Command '$input | iex'", "-c '$input | bash'", "-Command 'bash'"], block: ['-Command { $input | iex }'] };
-const KINDS = {
-  bash: POSIX, sh: POSIX, zsh: POSIX, rbash: POSIX, dash: POSIX, ash: POSIX, ksh: POSIX, fish: POSIX, pwsh: POWERSHELL, powershell: POWERSHELL,
-  cmd: { word: "/c 'T'", plain: ['', '/q'], reads: ['/c sh', '/c "sh"'] },
+const OTHERS = {
+  pwsh: POWERSHELL, powershell: POWERSHELL, cmd: { word: "/c 'T'", plain: ['', '/q'], reads: ['/c sh', '/c "sh"'] },
   eval: { word: "'T'", plain: [], reads: ["'sh'", '"$(cat)"'] }, iex: { word: "'T'", plain: [''], reads: ["'sh'", "'$input | iex'"] }, 'invoke-expression': { word: "'T'", plain: [''], reads: ["'sh'"] },
   '.': { word: null, plain: ['/dev/stdin'], reads: [] }, source: { word: null, plain: ['/dev/stdin'], reads: [] },
 };
+// The names come from the shared list itself, so a shell that is added there is asked here too, as a POSIX one until it is given words of its own.
+const LISTED = /\(\?:(\w[^()]*\|[^()]*)\)/.exec(SHELLS.source)[1].split('|').flatMap(name => (name.includes('?') ? [name.replace(/.\?/, ''), name.replace('?', '')] : [name]));
+const KINDS = Object.fromEntries([...new Set([...LISTED, ...Object.keys(OTHERS)])].map(name => [name, OTHERS[name] || POSIX]));
 // The words that start another program, each with what it needs to do so.
 const NEEDS = { timeout: 'timeout 5', nice: 'nice -n 5', env: 'env A=1' };
 const STARTS = ['', ...Object.keys(RUNNERS).map(name => NEEDS[name] || name), 'env -S', 'docker exec -i c', 'tool'];
@@ -63,14 +65,16 @@ function line(start, program, source, added = []) {
 function fact(program, source, added) {
   const shell = KINDS[program]; const order = inOrder(source, added); const words = order.filter(({ is }) => is);
   const at = words.findIndex(({ is }) => is !== 'input'); const first = words[at] || {}; const rest = words.slice(at + 1);
+  // What bash on Windows makes of cmd's words here leaves cmd no script, so it runs its input in the three readers that may be bash.
+  const never = program === 'cmd' && !['text', 'file'].includes(source.is) ? 'pppr' : 'rrrr';
   // A script word that reads nothing is the whole script, and what stands behind it is only given to it:
-  //   echo 'echo MARK' | bash -c 'echo a' -s     echo 'echo MARK' | cmd //c 'echo a' //c sh     echo 'echo MARK' | pwsh -Command 'echo a' -Command 'bash'
+  //   echo 'echo MARK' | bash -c 'echo a' -s     echo 'echo MARK' | pwsh -Command 'echo a' -Command 'bash'
   // but a - in front of it in PowerShell, or a pipe behind it where the words are put together, has the input run all the same.
   const reads = shell === POWERSHELL && words.slice(0, at).some(({ arg }) => arg === '-') || shell !== POSIX && rest.some(({ arg }) => arg.includes('|'));
-  if (first.is === 'says' && !reads) return 'rrrr';
+  if (first.is === 'says' && !reads) return never;
   // Where the words are put together, the next one is a file to the shell that the first one starts:
-  //   echo 'echo MARK' | eval 'bash' 'bash'     echo 'echo MARK' | cmd //c bash //q
-  if (shell !== POSIX && shell !== POWERSHELL && first.is === 'reads' && !/[|$]/.test(first.arg) && rest.length) return 'rrrr';
+  //   echo 'echo MARK' | eval 'bash' 'bash'
+  if (shell !== POSIX && shell !== POWERSHELL && first.is === 'reads' && !/[|$]/.test(first.arg) && rest.length) return never;
   // cmd runs no file by its name alone, and PowerShell none behind a script word:
   //   echo 'echo MARK' > f9.cmd; echo 'echo a' | cmd f9.cmd     echo 'echo MARK' > f9.ps1; pwsh -Command '$input | iex' f9.ps1
   if (source.is === 'file' && (program === 'cmd' || shell === POWERSHELL && first !== source)) return 'rrrr';
