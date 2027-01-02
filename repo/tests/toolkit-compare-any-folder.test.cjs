@@ -13,15 +13,15 @@ const { SCOPE, TreeReader, graph } = require('../scripts/toolkit-hook-graph.cjs'
 const { GUARDS, OWN_CLOSE, closes } = require('./toolkit-shell-checks-support.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..'); const COMMAND = 'repo/scripts/toolkit-compare-main.cjs'; const TABLE = 'repo/tests/decisions/shell.cjs';
-const CLOSURE = 'repo/scripts/toolkit-issue-closure.cjs'; const MOVES = 'repo/tests/toolkit-shell-moves.test.cjs'; const KINDS = ['an allowed closing', 'allowed closing words'];
+const CLOSURE = 'repo/scripts/toolkit-issue-closure.cjs'; const MOVES = 'repo/tests/toolkit-shell-moves.test.cjs'; const FEW = 'repo/tests/few-kinds.json'; const KINDS = ['an allowed closing', 'allowed closing words'];
 const read = file => fs.readFileSync(path.join(ROOT, file), 'utf8').replaceAll('\r\n', '\n');
 const swap = (text, from, to) => { assert.equal(text.split(from).length, 2, `once: ${from}`); return text.replace(from, () => to); };
 // What the command, the table and its helper load, as it stands here.
 const dynamic = new Map(JSON.parse(read(SCOPE)).dynamic_requires.map(one => [one.file, one]));
 const FILES = Object.fromEntries([...graph(new TreeReader(ROOT), [COMMAND, TABLE, 'repo/tests/toolkit-shell-checks-support.cjs'], { dynamic }).keys()].map(file => [file, read(file)]));
 Object.assign(FILES, {
-  [SCOPE]: read(SCOPE), 'repo/contracts/toolkit-local-bridge/version.json': read('repo/contracts/toolkit-local-bridge/version.json'), [MOVES]: "const MOVES = ['cd ../b; X'];\nconst STAYS = ['X'];\n",
-  [TABLE]: swap(swap(FILES[TABLE], 'readers: KINDS.flatMap(', `readers: KINDS.filter(([kind]) => ${JSON.stringify(KINDS)}.includes(kind)).flatMap(`), /^ {2}cases: .*$/m.exec(FILES[TABLE])[0], `  cases: { '${MOVES}': ['MOVES', 'STAYS'] },`),
+  [SCOPE]: read(SCOPE), [FEW]: JSON.stringify(KINDS), 'repo/contracts/toolkit-local-bridge/version.json': read('repo/contracts/toolkit-local-bridge/version.json'), [MOVES]: "const MOVES = ['cd ../b; X'];\nconst STAYS = ['X'];\n",
+  [TABLE]: swap(swap(FILES[TABLE], 'readers: KINDS.flatMap(', "readers: KINDS.filter(([kind]) => require('../few-kinds.json').includes(kind)).flatMap("), /^ {2}cases: .*$/m.exec(FILES[TABLE])[0], `  cases: { '${MOVES}': ['MOVES', 'STAYS'] },`),
 });
 // The stop of a closing behind a move, taken out; and a change that takes nothing out.
 const NO_STOP = { [CLOSURE]: swap(FILES[CLOSURE], 'if (!repository && (command.movesTarget || namesMove(call.text)))', 'if (false)') };
