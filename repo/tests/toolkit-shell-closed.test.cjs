@@ -14,7 +14,7 @@ const pushed = command => READERS.map(([host, tool_name]) => (guard.attributionD
 const ACTS = { 'a session start': [LAUNCH, line => held(SHARED, line)], 'a closing': [CLOSE, line => closes(line)], 'a push': [PUSH, pushed], 'a merge': [MERGE, line => held(SHARED, line)] };
 const put = (line, text) => line.replace(/(?<![\w$-])T(?!\w)/g, () => text);
 
-// All cells take about an hour, so a fixed share of them is asked here: of every line that shows a pair of kinds not seen yet, one, taken from another
+// All cells take about two hours, one after another, so a fixed share of them is asked here: of every line that shows a pair of kinds not seen yet, one, taken from another
 // shell each time. So each kind stands beside each other kind, in front and behind, one and two at once, and each shell behind each word that starts one.
 function share() {
   const taken = []; const seen = new Map(); const turn = new Map();
