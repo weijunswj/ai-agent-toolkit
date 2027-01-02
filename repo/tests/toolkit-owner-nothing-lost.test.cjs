@@ -200,6 +200,19 @@ test('red-first (row 321): a plain question behind the steps about something els
   assert.equal(ask('Shall I restart the shop server now?', box('Which colour?', 'Red', 'Blue')), true, 'the box holds another');
 });
 
+test('red-first (row 322): an item that only points at the box is left off with a question or a box alone', t => {
+  const pointer = '**Pick the colour:** tap a button below.', say = (reply, asked) => stopOf(controller(t), reply, asked).includes('points at a button or a card, and this turn shows none');
+  for (const item of [pointer, '**The colour:** choose an option below.', '**Your pick:** use the card below.']) {
+    assert.equal(say(needs(item)), true, item);
+    assert.equal(say(needs(item), box('Which colour?', 'Red', 'Blue')), false, `${item} with the box`);
+    assert.equal(say(needs(item, COLOUR)), false, `${item} with the question`);
+  }
+  assert.equal(say(needs(SIGN)), false);
+  const fx = controller(t);
+  fx.end(needs(pointer), {}, box('Which colour?', 'Red', 'Blue'));
+  assert.deepEqual([listed(fx), /Which colour/.test(fx.list())], [['No open steps.'], true], 'the question is kept and the pointer is no step');
+});
+
 // A word is read once from its first letter, whatever its letters are: an accented one is no mark in front of it.
 test('red-first (row 355): one word of 60,000 letters is read in time', () => {
   for (const letters of ['a', 'ab', 'ass', 'ing', '\u00e9']) for (const shape of [text => text, landed, text => under(HEAD, text)]) {
@@ -349,6 +362,13 @@ const BREAKS = {
     ['a second one open: behind a landing notice', t => heard(t, behind('PR 8 landed: the page is faster. To undo it, revert that merge. Shall I order a lamp?')), ASKS, ''],
     ['the box could not be read as a question', t => heard(t, behind('Shall I order a lamp?'), box('')), ASKS, ''],
     ['right: under the step, it is part of it', t => heard(t, `${needs(SIGN)}\n   Shall I order a lamp?`), ''],
+  ],
+  'an item that points at the box is left off (boxless)': [
+    ['plain: the reply only names a question mark elsewhere', t => heard(t, `What changed? The lamp.\n\n${needs(POINTER)}`), BOXLESS, ''],
+    ['a second step behind it', t => heard(t, needs(POINTER, SIGN)), BOXLESS, ''],
+    ['a second one open', t => heard(t, needs(POINTER, '**The size:** choose an option below.')), BOXLESS, ''],
+    ['its read failed: the box has no words', t => heard(t, needs(POINTER), box('')), BOXLESS, ''],
+    ['right: the question stands in the reply', t => heard(t, `${needs(POINTER)}\n\nWhich colour do you want?`), ''],
   ],
   'the lines of a notice are passed over (noticeAt)': [
     ['plain: an order in the line under it', () => word(`${landed('It is faster.')}\nRing Alice about it.`), 'named'],

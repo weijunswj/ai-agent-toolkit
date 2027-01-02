@@ -147,17 +147,18 @@ const lineOf = entry => `${nameOf(entry.number)}: ${entry.step}`;
 
 // ---- items that are no step of this list ----
 
-// An item that only points at the app's question box ("tap a button below"): the box holds the question.
+// An item that only points at the app's question box ("tap a button below"): the box holds the question, or the reply does.
 const POINTS_AT_BOX = /^(?:please )?(?:tap|click|press|pick|choose|select|use|answer|reply)\b[^.;:,`]{0,60}\b(?:buttons?|box|choices?|options?|question|card)\b[^.;:,`]{0,20}\b(?:below|underneath|at the (?:end|bottom)(?: of this (?:turn|message|reply))?)[.!]?$/i;
 // Whether another check keeps an item or sends it back: a question, or one of the reply's asks to start a gate
 // (`starts`, ownerFormat.startAsks).
 function keptElsewhere({ parts, title, bare }, starts) {
   const list = `**Needs you:**\n1. ${parts.filter(part => !part.code).map(part => part.text).join('\n')}`;
-  return POINTS_AT_BOX.test(bare.slice(title.length).replace(/^[\s:.]+/, '')) || questionsIn(list).some(ask => ask.whole || ask.choose) || starts.has(parts);
+  return pointsAtBox({ title, bare }) || questionsIn(list).some(ask => ask.whole || ask.choose) || starts.has(parts);
 }
+const pointsAtBox = ({ title, bare }) => POINTS_AT_BOX.test(bare.slice(title.length).replace(/^[\s:.]+/, ''));
 
 // What of a reply asks the owner something that no list holds: `asks`, a plain question behind the steps about something else
-// than each of them points at the app's box where neither the box nor the reply asks
+// than each of them, and `boxless`, an item that points at the app's box where neither the box nor the reply asks
 // anything. `box` is the question in that box, or null. A question is about a step when it shares a word with it, or only
 // points back ("Is that ok?"). The failures this prevents: "Shall I restart the shop server now?" behind a sign-in, and
 // "Pick the colour: tap a button below" with no button, were on no list and named by nobody (#1808 rows 321 and 322).
@@ -171,6 +172,7 @@ function unheard(reply, box) {
   const held = asked.map(ask => ` ${inWords(ask.question).join(' ')} `).join('|');
   return {
     asks: closing.filter(question => { const topics = topicsOf(question); return topics.length > 0 && !topics.some(word => known.has(word)) && !held.includes(` ${inWords(question.replace(/^\W*question(?: q?\d+)?\s*:/i, '')).join(' ')} `); }),
+    boxless: box || asked.length || closing.length ? [] : items.map(shapedStep).filter(pointsAtBox).map(item => item.bare),
   };
 }
 
@@ -409,13 +411,14 @@ function stopText({ open = [], waiting = [], summed = [] }, lines = []) {
 }
 
 // The faults of a reply against the list (atTurnEnd), as toolkit-owner-questions.cjs listFault gives its own, or null.
-function listFault({ dropped = [], added = [], relabelled = [], replaced = [], taken = [], aged = [], aside = [], headings = [], asks = [], blanks = [], thinner = [] }) {
+function listFault({ dropped = [], added = [], relabelled = [], replaced = [], taken = [], aged = [], aside = [], headings = [], asks = [], boxless = [], blanks = [], thinner = [] }) {
   const names = entries => entries.map(entry => `${nameOf(entry.number)} ("${cut(entry.title, NAME_MAX)}")`).join(', ');
   const quoted = lines => `${lines.slice(0, NAMED_MAX).map(line => `"${cut(line, NAME_MAX)}"`).join(', ')}${lines.length > NAMED_MAX ? ` and ${lines.length - NAMED_MAX} more` : ''}`;
   const said = [
     ...(headings.length ? [`${quoted(headings)} is not read as the heading of a Needs you list, so nothing under it is kept: write it as **Needs you:**.`] : []),
     ...(aside.length ? [`these words after the last step may be for the owner, and no step holds them: ${quoted(aside)}. Put what belongs to a step under it, indented by three spaces, give a step of its own the next number, and leave out what is not the owner's.`] : []),
     ...(asks.length ? [`no list holds what you ask behind the last step: ${quoted(asks)}. Ask it as a numbered bold question with lettered choices on the list, or leave it out if the owner need not answer.`] : []),
+    ...(boxless.length ? [`${quoted(boxless)} points at a button or a card, and this turn shows none and asks no question: put the question itself on the list, with lettered choices.`] : []),
     ...(taken.length ? [`${taken.map(entry => `"${lineOf(entry)}"`).join(', ')} ${taken.length === 1 ? 'reads as a step' : 'read as steps'} programme state holds, so the owner sees that record alone, and the copy closes with it. If one asks for anything else, run ${command('ready N<n>')} and it is a step of its own.`] : []),
     ...(aged.length ? [`${names(aged)} ${aged.length === 1 ? 'was' : 'were'} kept by an older Toolkit, which kept words that stood after the list too. Name each by its label and title with only what the owner does: those words replace the old, and two that come out the same become one.`] : []),
     ...(replaced.length ? [`${replaced.map(({ number, words }) => `${nameOf(number)} took its new words in place of "${words}"`).join(', ')}. If the owner still needs any of that, put it back in the step.`] : []),
