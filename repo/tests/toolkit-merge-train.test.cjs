@@ -436,6 +436,14 @@ test('the shared train reader reads only the member table, never the "### Ejecte
   assert.deepEqual(mergeTrainRows(text), [{ pr: 1, head: '1'.repeat(40) }, { pr: 2, head: '2'.repeat(40) }]);
   assert.deepEqual(mergeTrainMembers(text), [1, 2]);
   assert.deepEqual(mergeTrainMembers(text.replace(/^### Ejected$/m, '### Ejected  ')), [1, 2], 'trailing spaces on the heading change nothing');
+  // Only the page's own words make a train, or a member of one.
+  const shown = (body, members, what) => assert.deepEqual(mergeTrainMembers(body), members, what); const lone = `| #9 | \`${'9'.repeat(40)}\` | a |`;
+  for (const [what, hide] of [['a comment', `<!--\n${text}\n-->`], ['a code block', `~~~~\n${text}\n~~~~`], ['a comment with no end', `<!-- a\n\n${text}`], ['a quote', text.replace(/^/gm, '> ')], ['the value of a tag', `<div title='\n${text.trim().replaceAll("'", '').replace(/\n\n+/g, '\n')}\n'>\n\n</div>`]]) {
+    shown(hide, null, what); shown(`${hide}\n\n${text}`, what.endsWith('no end') ? null : [1, 2], `${what}, and the train itself behind it`);
+  }
+  for (const [what, hide] of [['a comment', `<!--\n${lone}\n-->`], ['a code block', `\`\`\`\n${lone}\n\`\`\``], ['a line with no table', lone]]) shown(text.replace(/^### Ejected$/m, () => `${hide}\n\n### Ejected`), [1, 2], `a row in ${what}`);
+  shown(text.replace(/^### Ejected$/m, '<!--\n### Ejected\n-->\n\n### Ejected'), [1, 2], 'the heading in a comment too'); shown(text.replace(/^(\| #1 .*)$/m, '$1 <!-- a note -->'), [1, 2], 'a note behind a row');
+  shown(text.replaceAll('\n', '\r\n'), [1, 2], 'line ends of Windows');
 });
 
 test('body keeps each member\'s Pack changes lines readable by the hook pack check', t => {

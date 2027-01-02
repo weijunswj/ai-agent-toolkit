@@ -149,8 +149,8 @@ test('the shell table is read whole here, and both of its checks answer in each 
   for (const [file, tables] of Object.entries(shell.cases)) for (const one of tables) assert.ok(readCases(fs.readFileSync(path.join(ROOT, file), 'utf8'), file, [one])[0].texts.length > 5, `${file} ${one}`);
   const kinds = new Set();
   for (const reader of shell.readers) {
-    const { name, kind, settings, also = [] } = reader; const all = [...settings, ...also]; const ask = reader.open(); assert.equal(all.length, 4, name); assert.equal(ask('git status', all), 'pppp', name);
-    if (!kinds.has(kind)) assert.equal(ask('X', all), 'rrrr', `${name}: the first check of a kind stops it`); kinds.add(kind);
+    const { name, kind, runs, settings, also = [] } = reader; const all = [...settings, ...also]; const ask = reader.open(); assert.equal(all.length, 4, name); assert.equal(ask('git status', all), 'pppp', name);
+    if (!kinds.has(kind)) { assert.equal(ask('X', all), runs ? 'pppp' : 'rrrr', `${name}: the first check of a kind stops it, but for an act that may run`); if (runs) assert.equal(ask('cd ../b; X', all), 'rrrr', `${name}: it may run here alone`); } kinds.add(kind);
   }
   assert.equal(shell.readers.length, 2 * kinds.size, 'both checks are asked for every kind');
   for (const one of shell.asks) assert.ok(fs.existsSync(path.join(ROOT, one)), one);

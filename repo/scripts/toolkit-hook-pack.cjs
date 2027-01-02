@@ -43,6 +43,7 @@ const { KNOWN_BAD_DAYS, agedKnownBad, closedIssueRows, githubIssue } = require('
 const { LATE, STOPPED, failureOf, readAnswer, readingOf, whyUnsure } = require('./toolkit-hook-pack-ends.cjs');
 const { contextProblems, expectErrors, failedHookProblem, refusedForTime, unheardHooks, ownerMessageProblems, expectationChanges, explainedRows, fillPins, buildStamp, pinValue } = require('./toolkit-hook-pack-expectations.cjs');
 const { PackChanges } = require('./toolkit-hook-pack-changes.cjs');
+const { savedBody } = require('./toolkit-train-descriptions.cjs');
 const { FAULTS, breakFile, breaksFile, faultErrors, lateEnvironment } = require('./toolkit-hook-pack-faults.cjs');
 const { GIT_SHAPES } = require('./toolkit-hook-pack-git-shapes.cjs');
 const { failureKind, revertReport, scoreboard } = require('./toolkit-hook-pack-report.cjs');
@@ -1536,8 +1537,8 @@ function parseArgs(argv) {
   return options;
 }
 
-// The third argument is for tests: a clock, an issue reader and a hook process starter (runOnHost).
-async function main(argv = process.argv.slice(2), out = process.stdout, { now, readIssue, start, clock } = {}) {
+// The third argument is for tests: a clock, an issue reader, a reader of descriptions and a hook process starter (runOnHost).
+async function main(argv = process.argv.slice(2), out = process.stdout, { now, readIssue, readPull = savedBody, start, clock } = {}) {
   let options;
   try { options = parseArgs(argv); } catch (error) { out.write(`${error.message}\n`); return 2; }
   if (now !== undefined) options.now = now;
@@ -1549,8 +1550,8 @@ async function main(argv = process.argv.slice(2), out = process.stdout, { now, r
       out.write(corpus.errors.length ? `${corpus.errors.join('\n')}\n` : `Hook pack corpus: ${corpus.rows.length} row(s), no problems.\n`);
       return corpus.errors.length ? 1 : 0;
     }
-    const changes = new PackChanges(ROOT, { corpusAt, loadCorpus, registryAt, HOSTS, hostHooks, pluginAt: (commit, dest) => checkoutAt({ root: ROOT, commit, dest, paths: PLUGIN_PATHS }) });
-    if (options.command === 'check-expectations') return changes.check(options, out);
+    const changes = new PackChanges(ROOT, { readPull, corpusAt, loadCorpus, registryAt, HOSTS, hostHooks, pluginAt: (commit, dest) => checkoutAt({ root: ROOT, commit, dest, paths: PLUGIN_PATHS }) });
+    if (options.command === 'check-expectations') return await changes.check(options, out);
     if (options.command === 'check-new-rows') return await changes.prove(options, out, run);
     if (options.command === 'check-issues') return checkIssues(options, out, readIssue);
     return await run(options, out);
