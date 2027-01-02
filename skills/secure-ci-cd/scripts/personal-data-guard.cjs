@@ -200,8 +200,22 @@ const EMAIL = /(?<![\p{L}\p{N}._%+-])([\p{L}\p{N}._%+-]+)@((?:[\p{L}\p{N}](?:[\p
 const E164 = /(?<![\p{N}_.+])\+[1-9](?:[ ().-]{0,2}\d){7,14}(?!\p{N})/gu;
 const SG = /(?<![A-Za-z\p{N}_.+-])(?:(?:\+|00)?65|\(\+?65\))[ .-]{0,2}[3689]\d{3}[ .-]{0,2}\d{4}(?![A-Za-z\p{N}_])/gu;
 const WHATSAPP = /\b(?:wa\.me\/\+?\d{6,}|(?:(?:api|web)\.whatsapp\.com\/send\/?|whatsapp:\/\/send\/?)\?(?:[^\s"'<>&]*&){0,20}phone=\+?\d{6,})/giu;
-const URL_USERINFO = /^[a-z][a-z0-9+.-]*:\/\/[^/@]*$/i;
+// The login of an address: what stands between its `//` and its host. ADDRESS_START ends right before the `//` (a mail
+// link has no host, so none there). ADDRESS_USER is the part of a login that may stand before the matched name: a user and
+// the start of a password, a variable or a {slot}. A path, a query or a list sign in it says the host ended before.
+const ADDRESS_START = /[a-z][a-z0-9+.-]{0,30}(?<!mailto):$/i;
+const ADDRESS_USER = /^(?:[\p{L}\p{N}._~%+$:-]|\{[^{}\s]*\})*$/u;
+const ADDRESS_HOST_AHEAD = /^[^\s/?#,;|&"'`<>()[\]{}\\]*@/;
 const LOOKBACK = 2048;
+
+// Whether text from `start` to `end` (name@host) is the login and host of an address. With another @ before the address's
+// path, its host is behind that one, and the whole match is the login: an email used to sign in.
+function addressLogin(text, start, end) {
+  const before = text.slice(Math.max(0, start - LOOKBACK), start);
+  const slashes = before.lastIndexOf('//');
+  return slashes > 0 && ADDRESS_START.test(before.slice(Math.max(0, slashes - 40), slashes)) && ADDRESS_USER.test(before.slice(slashes + 2))
+    && !ADDRESS_HOST_AHEAD.test(text.slice(end, end + LOOKBACK));
+}
 
 function reservedDomain(domain) {
   const lower = domain.toLowerCase();
@@ -223,9 +237,7 @@ function emailNotAddress(text, match) {
   // scp-style remotes: git@host:owner/repo, deploy@host:/srv/app.
   const after = text.slice(end, end + 256);
   if (after.startsWith(':') && (local === 'git' || /^:[\w~.-]*\//.test(after))) return 'ssh-remote';
-  // user@host straight after the // of a URL.
-  const token = text.slice(Math.max(0, start - LOOKBACK), start).split(/[\s"'<>(]/).pop();
-  if (URL_USERINFO.test(token)) return 'url-userinfo';
+  if (addressLogin(text, start, end)) return 'address-login';
   // SQL LIKE patterns such as '%@host'.
   if (/^[%_]+$/.test(local)) return 'pattern';
   const labels = domain.split('.');
