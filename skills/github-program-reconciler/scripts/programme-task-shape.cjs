@@ -119,7 +119,6 @@ function tickedLines(text) {
 }
 const count = list => list.reduce((map, word) => map.set(word, (map.get(word) || 0) + 1), new Map());
 const diff = (a, b) => [...a].flatMap(([word, n]) => Array(Math.max(0, n - (b.get(word) || 0))).fill(word));
-const within = (some, more) => !diff(count(some), count(more)).length;
 
 // The headings people wrote in a page's text, the fixed parts' own names left out: { start, end, name, words,
 // text, under }, `text` the lines up to the next heading and `under` every line of its section but the headings in it.
@@ -127,12 +126,12 @@ const HEADING = /^ {0,3}(#{1,6})(?![^ \t])(.*)$/;
 function ownHeadings(source) {
   const { lines } = layout.markdownLines(source);
   const heads = lines.flatMap((line, at) => { const found = line.top && HEADING.exec(line.text); return found ? [{ ...line, at, level: found[1].length, name: found[2].trim().replace(/(?:^|[ \t])#+$/, '').trim() }] : []; });
-  const taken = new Set(heads.map(head => head.at));
-  const plain = (from, to) => lines.slice(from, to).filter((line, index) => !taken.has(from + index)).map(line => line.text).join('\n');
-  return heads.filter(head => !PART_HEADING.test(head.text)).map(head => {
-    const later = heads.filter(next => next.at > head.at);
-    return { start: head.start, end: head.end, name: head.name, words: words(head.text), text: plain(head.at + 1, later[0]?.at), under: plain(head.at + 1, later.find(next => next.level <= head.level)?.at) };
-  });
+  // The lines up to the next heading, cut once; a section runs on to the next heading of its level or a higher one, looked up
+  // from the end back, so a page of headings is not walked again for each.
+  const own = heads.map((head, n) => lines.slice(head.at + 1, heads[n + 1]?.at).map(line => line.text));
+  const next = Array(7).fill(heads.length), ends = heads.map(() => 0);
+  for (let n = heads.length - 1; n >= 0; n -= 1) { ends[n] = Math.min(...next.slice(1, heads[n].level + 1)); next[heads[n].level] = n; }
+  return heads.flatMap((head, n) => (PART_HEADING.test(head.text) ? [] : [{ start: head.start, end: head.end, name: head.name, words: words(head.text), text: own[n].join('\n'), under: own.slice(n, ends[n]).flat().join('\n') }]));
 }
 
 // The words each fixed part of `after` has beyond the same part of `before`, in one list, those under someone's own
@@ -152,17 +151,18 @@ function goneHeadings(before, after, dropped) {
   const key = head => head.words.join(' ');
   const kept = count(ownHeadings(after).map(key));
   const missing = ownHeadings(before).filter(head => { const left = kept.get(key(head)) || 0; kept.set(key(head), left - 1); return left <= 0; });
-  const moved = movedIntoParts([...missing].reverse().reduce((text, head) => text.slice(0, head.start) + text.slice(head.end), before), after);
-  let [left, free] = [dropped, moved];
-  const gone = [];
+  const without = missing.map((head, n) => before.slice(missing[n - 1]?.end ?? 0, head.start)).join('') + before.slice(missing.at(-1)?.end ?? 0);
+  const moved = count(movedIntoParts(without, after)), left = count(dropped), free = new Map(moved), gone = [];
+  // Each heading takes its own words out of the counts, which are never counted again.
+  const holds = (counts, list) => !diff(count(list), counts).length, take = (counts, list) => { for (const word of list) counts.set(word, counts.get(word) - 1); };
   for (const head of missing) {
     const text = words(head.text);
-    if (!head.words.length || !within(head.words, left) || !within(words(head.under), moved) || !within(text, free)) continue;
-    left = diff(count(left), count(head.words));
-    free = diff(count(free), count(text));
+    if (!head.words.length || !holds(left, head.words) || !holds(moved, words(head.under)) || !holds(free, text)) continue;
+    take(left, head.words);
+    take(free, text);
     gone.push(head.name);
   }
-  return { gone, dropped: left };
+  return { gone, dropped: diff(left, new Map()) };
 }
 
 function wordProof(before, after) {
