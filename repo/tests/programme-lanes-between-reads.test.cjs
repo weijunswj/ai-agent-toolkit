@@ -8,7 +8,6 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { head } = require('./support/lane-world.cjs');
 const S = require('./support/lane-steps.cjs');
-
 const { A, B, ALL, build, counted, go, later, offers, opens, aboard, said, stop, world } = require('./support/lane-moments.cjs');
 
 // One build at work and 140 to 142 opened since it began, all done.
@@ -82,7 +81,7 @@ for (const [name, [was, right, make, write]] of Object.entries(UNKNOWN)) {
 test('row 493: the file an older Toolkit kept, with a number in place of the facts, says nothing of a free lane till the next whole read', t => {
   const w = world(); build(w, 'a'); w.cached();
   const file = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs').cacheFile('acme/app', { attentionDir: w.attentionDir }), kept = JSON.parse(require('node:fs').readFileSync(file, 'utf8')), { work, ...older } = kept.lanes;
-  assert.equal(work.length, 3);
+  assert.equal(work.length, w.tasks.length);
   require('node:fs').writeFileSync(file, JSON.stringify({ ...kept, lanes: { ...older, in_use: 1, cycles: [{ issue: A, pr: null, assignment: 'g1-a' }] } }));
   assert.equal(offers(t, w, 9), 0);
   later(w); stop(w, 'a');
