@@ -10,7 +10,8 @@
 // An item's key is the kind of read, or a live read's cause, never a count, an age or a list of pull requests,
 // so a number that moves does not raise it again. `quiet` is how long after a stop that listed it the same key stays
 // quiet on its own (toolkit-owed-turn-end.cjs); every stop made for another reason lists it all the same. All
-// live GitHub reads that ran out of time are one item, and so are those GitHub answered with an error.
+// live GitHub reads that ran out of time are one item, and so are those GitHub answered with an error. `read` (`live` or
+// `local`) marks an item as a read that did not finish, so a wait recorded for it covers that read only (#1808 row 449).
 // Pure: no file, git or network access.
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -18,8 +19,9 @@ const DAY_MS = 24 * HOUR_MS;
 // A live read that failed, and nothing else, stops a turn at most this often.
 const LIVE_QUIET_MS = 4 * 60 * 60 * 1000;
 
+const minute = at => `${new Date(at).toISOString().slice(0, 16)}Z`;
 const BY_HAND = attention => `Check by hand: \`gh pr list\`, then ${attention}`;
-// The step for each kind of local read; `cache:<part>` kinds share one. `attention` is the runnable command.
+// The step for each kind of local read; `<kind>:<part>` ones share one. `attention` is the runnable command.
 const STEPS = Object.freeze({
   cache: ({ attention }) => `Run ${attention} to rebuild it; if this stays, file the fault`,
   takeover: ({ steps }) => `Run ${steps}, which writes it again and lists the steps`,
@@ -41,6 +43,15 @@ const STEPS = Object.freeze({
   crash: ({ attention }) => `Run ${attention} for the findings and check this chat's sessions yourself; if it stays, file the fault`,
 });
 
+// What a kind of local read is read through: while that does not work, one that is not listed was not tried, and so has not
+// worked. `landing` is the live read of the open pull requests (toolkit-owed-live-reads.cjs), the rest are kinds of their own.
+const [CACHE, FILES] = ['read:cache:net', 'read:desktop-files'];
+const THROUGH = Object.freeze({
+  'task-page': ['landing'], settings: ['landing'], 'cache:lanes': ['landing', CACHE], builder: ['landing', FILES], 'cache:builders': ['landing', FILES, CACHE],
+  'desktop-files:rest': [FILES], 'side-transcripts': [FILES], 'cache-old': [CACHE], 'cache:waits': [CACHE], 'cache:agent_uats': [CACHE], 'cache:owner_steps': [CACHE],
+});
+const throughOf = kind => THROUGH[kind] ?? (kind.startsWith('unsaved:') ? ['read:unsaved'] : []);
+
 // Why a part of the attention cache is not held, in words: its writer's code never reaches the controller.
 function heldWhy(code) {
   if (code === 'MALFORMED') return 'the list on this computer is damaged';
@@ -61,14 +72,14 @@ const UNSAVED = Object.freeze({
   GH_AUTH: 'gh is not signed in',
   GH_FAILED: 'GitHub refused it or gave no answer',
 });
-const unsavedWhy = code => (Object.hasOwn(UNSAVED, String(code)) ? UNSAVED[code] : 'the save failed');
+const unsavedWhy = ({ code, why }) => `${Object.hasOwn(UNSAVED, String(code)) ? UNSAVED[code] : 'the save failed'}${why ? `: ${why}` : ''}`;
 
 class UnreadReads {
   #local = new Map();
   #live = new Map();
   #info = [];
 
-  // A local read that did not finish. `kind` names its step: a key of STEPS, or `cache:<part>`.
+  // A local read that did not finish. `kind` names its step: a key of STEPS, or `<key>:<part>`.
   add(kind, text) {
     if (!Object.hasOwn(STEPS, kind.split(':')[0])) throw new TypeError(`"${kind}" is no kind of read`);
     this.#local.set(kind, [...(this.#local.get(kind) || []), text]);
@@ -79,10 +90,11 @@ class UnreadReads {
   info(text) { if (text) this.#info.push(text); }
   get notes() { return [...this.#info]; }
 
-  // A live GitHub read (`what`) that failed: { cause: 'slow' | 'limit' | 'http' | 'auth' | 'other', why }.
-  live(what, { cause, why }) {
-    const entry = this.#live.get(cause) || { what: [], why: [] };
-    if (!entry.what.includes(what)) entry.what.push(what);
+  // A live GitHub read (`what`) that failed: { name, cause: 'slow' | 'limit' | 'http' | 'auth' | 'other', why }. Its `name` stays
+  // the same whatever it asked for.
+  live(what, { name, cause, why }) {
+    const entry = this.#live.get(cause) || { what: new Map(), why: [] };
+    entry.what.set(name, what);
     if (!entry.why.includes(why)) entry.why.push(why);
     this.#live.set(cause, entry);
   }
@@ -96,20 +108,22 @@ class UnreadReads {
   // Whether any live read failed, so what an earlier one listed is not known to be gone.
   get liveFailed() { return this.#live.size > 0; }
 
-  // The items, `given` holding the commands the steps name; `asOf` says how old the last good answer is.
-  items({ asOf = '', ...given }) {
-    const items = [];
+  // The items, `given` holding the commands the steps name; `asOf` says how old the last good answer is, `since(name)`
+  // since when that read has not finished at the turn ends before this one, and `dry()` since when no live one has, or null (toolkit-owed-turn-end.cjs).
+  items({ asOf = '', since = () => null, dry = () => null, ...given }) {
+    const items = [], none = dry();
     for (const [cause, { what, why }] of this.#live) {
-      const said = `Not checked live: ${what.join('; ')}`;
-      const last = `The list here uses the last good answer${asOf ? `, ${asOf} old` : ''}.`;
+      const said = `Not checked live: ${[...what].map(([name, text]) => `${text}${since(name) ? ` (not read since ${minute(since(name))})` : ''}`).join('; ')}`;
+      const last = `The list here uses the last good answer${asOf ? `, ${asOf} old` : ''}.${none ? ` Nothing was read live here since ${minute(none)}.` : ''}`;
       const text = cause === 'slow' ? `${said}. This computer ran out of time (${why.join('; ')}); that is not a GitHub fault. ${last} ${BY_HAND(given.attention)}`
         : cause === 'limit' ? `${said} (${why.join('; ')}). ${last} It clears by itself, as a rule within the hour (\`gh api rate_limit\` shows when); signing in again does not help`
         : cause === 'auth' ? `${said} (${why.join('; ')}). ${last} Run \`gh auth status\` and try another saved login (\`toolkit env status\` names them); only when none works is signing in the owner's step, for the Needs you list`
           : `${said} (${why.join('; ')}). ${last} ${BY_HAND(given.attention)}`;
-      items.push({ key: `live:${cause}`, section: 'reads', quiet: LIVE_QUIET_MS, text });
+      items.push({ key: `live:${cause}`, section: 'reads', read: 'live', of: [...what.keys()], quiet: LIVE_QUIET_MS, text });
     }
     for (const [kind, texts] of this.#local) {
-      items.push({ key: `read:${kind}`, section: 'reads', quiet: kind === 'takeover' ? HOUR_MS : DAY_MS, text: `${texts.join('; ')}. ${STEPS[kind.split(':')[0]](given)}` });
+      const key = `read:${kind}`, from = since(key);
+      items.push({ key, section: 'reads', read: 'local', through: throughOf(kind), quiet: kind === 'takeover' ? HOUR_MS : DAY_MS, text: `${texts.join('; ')}. ${from ? `Not read since ${minute(from)}. ` : ''}${STEPS[kind.split(':')[0]](given)}` });
     }
     return items;
   }

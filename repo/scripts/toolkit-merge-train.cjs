@@ -318,7 +318,7 @@ function checkManifest(value) {
     if (seenPr.has(member.pr)) throw new TrainError(`${where} is listed twice`);
     seenPr.add(member.pr);
     if (!SHA.test(member.head || '')) throw new TrainError(`${where}: "head" must be the full 40-character SHA its review passed`);
-    if (seenHead.has(member.head)) throw new TrainError(`${where} shares its head with another member`);
+    if (seenHead.has(member.head)) throw new TrainError(`${where} shares its head with another member, so merging one lands both: get any failed review of either answered, then close one of them or make it a draft, then run find again`);
     seenHead.add(member.head);
     if (typeof member.g2 !== 'string' || !member.g2.trim()) throw new TrainError(`${where}: "g2" must name its review PASS at that head`);
     if (!TIERS.includes(member.tier)) throw new TrainError(`${where}: "tier" must be ${TIERS.join(', ')}`);
@@ -910,8 +910,8 @@ function join(cwd, manifest, options) {
     return {
       ok: true, branch, head, main, joined: joined.map(member => member.pr), carried: carried.map(entry => entry.pr), dropped: dropped.map(({ pr, head: sha, reason }) => ({ pr, head: sha, reason })), bump, reverts: made,
       next: [manifest.stacked
-        ? `push ${branch} (no force: it only moved forward), then wait for CI; update the train pull request body from body. It stacks on train #${manifest.onto.pr}: once that lands, catchup gives it its bump, then verify`
-        : `push ${branch} (no force: it only moved forward), run verify, then wait for CI; update the train pull request body from body`, ...nextFor(dropped), ...closedStep],
+        ? `push ${branch} (no force: it only moved forward), update the train pull request body from body, then wait for CI. It stacks on train #${manifest.onto.pr}: once that lands, catchup gives it its bump, then verify`
+        : `push ${branch} (no force: it only moved forward), run verify, update the train pull request body from body, then wait for CI`, ...nextFor(dropped), ...closedStep],
     };
   });
 }

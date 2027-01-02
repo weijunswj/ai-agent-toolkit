@@ -124,7 +124,7 @@ const ROTATION_PASSES = 12;
 const BOARD_REDRAW_MS = 60 * 60 * 1000;
 const VERDICTS = ['ACCEPT', 'REOPEN', 'WAITING_OWNER'];
 const RETURN_MODES = ['native', 'toolkit_assisted'];
-const REQUESTED_VERDICTS = ['ACCEPT', 'WAITING_OWNER', 'READY_FOR_G2', 'PLAN_READY'];
+const REQUESTED_VERDICTS = ['ACCEPT', 'WAITING_OWNER', 'READY_FOR_G2', 'PLAN_READY', 'PASS', 'FAIL'];
 const ASSIGNMENT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$/;
 const RETURN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
 const SESSION_HASH = /^[0-9a-f]{16}$/;
@@ -2227,7 +2227,7 @@ function validateJournal(doc) {
     check(errors, isObject(entry) && RETURN_ID.test(String(entry.return_id)), `returns[${index}].return_id must be a return id`);
     check(errors, !ids.has(entry?.return_id), `returns[${index}].return_id is repeated`);
     ids.add(entry?.return_id);
-    check(errors, optional(entry?.verdict_requested, value => REQUESTED_VERDICTS.includes(value)), `returns[${index}].verdict_requested must be ACCEPT, WAITING_OWNER, READY_FOR_G2, PLAN_READY or null`);
+    check(errors, optional(entry?.verdict_requested, value => REQUESTED_VERDICTS.includes(value)), `returns[${index}].verdict_requested must be ${REQUESTED_VERDICTS.join(', ')} or null`);
     check(errors, optional(entry?.at_head, isSha), `returns[${index}].at_head must be a full 40-character SHA or null`);
     check(errors, isOptionalText(entry?.next_action), `returns[${index}].next_action must be text of at most ${JOURNAL_TEXT_LIMIT} characters or null`);
     check(errors, Array.isArray(entry?.blockers) && entry.blockers.every(value => isText(value) && value.length <= JOURNAL_TEXT_LIMIT), `returns[${index}].blockers must be a list of text`);
@@ -2755,7 +2755,7 @@ function interruptJob(doc, { reason }) {
 function gateReturns() {
   const { GateReturns } = require('./programme-gate-returns.cjs');
   return new GateReturns({ LIVE_GATE_STATES, ASSIGNMENT_ID, RETURN_ID, SESSION_HASH, VERDICTS, isDecisionHolder, jobsOf, shortSha,
-    changeJob, keepHeads, assignmentRole, logGate, needsReason, clone, optional, isInt, isObject, isSha, isText });
+    changeJob, keepHeads, assignmentRole, logGate, needsReason, clone, journalWhy: code => require('./programme-checkpoint.cjs').journalWhy(code), optional, isInt, isObject, isSha, isText });
 }
 const recordReturn = (...args) => gateReturns().recordReturn(...args);
 const consumeReturn = (...args) => gateReturns().consumeReturn(...args);
@@ -3297,9 +3297,9 @@ function pickOrder(parent, children, facts) {
     const noted = () => !facts.unblocked.has(outcome.issue) && holdingWaits(child, parent.parent_issue).some(entry => !entry.wait);
     // What a start past this task asks about (tasksAhead): open rows some lane could take now. A wait on the task's own
     // pull request is its lane's own work and never blocks the rest (INT-TK421-1603); a gate still running on a parked
-    // task, or an owner's test as the only row left, leaves a lane nothing to take (PR 2294 G2 M2, L1).
+    // task, an owner's test as the only row left or a wait on every row (rowWaits) leaves a lane nothing to take (PR 2294 G2 M2, L1).
     const parked = graphClass(outcome, child) === 'NOW' && Boolean(require('./programme-lane-cycles.cjs').laneParked(child));
-    const rowsLeft = !child || (!rowsDone(child) && !(child.private?.rows && !rowsReader().rowsLeft(child.private.rows, { except: ['You'] }).length));
+    const rowsLeft = !child || (!rowsDone(child) && !(child.private?.rows && !rowsReader().rowsLeft(child.private.rows, { except: ['You'] }).length) && facts.rowWaits(child)?.build !== 0);
     const chore = controllerChore(outcome, child, facts);
     const moving = new Set(lanes.map(cycle => cycle.pr));
     const listed = !child || stands || parked || (owner && band !== WAITING_MERGE) ? [] : finished.get(outcome.issue), land = listed.filter(entry => (entry.aboard ? entry.land && !busy.has(entry.aboard) : !moving.has(entry.pr))), can = land.filter(entry => entry.land).map(entry => entry.aboard ?? entry.pr), join = land.filter(entry => entry.land && !entry.alone).map(({ pr }) => ({ pr }));
@@ -3438,7 +3438,7 @@ function explainQueue(parent, children, facts, { lanesFree = Infinity } = {}) {
 // the newest checkpoint journal write (an ISO time, or null when none) of each live assignment
 // of every unfinished task (journalsNeeded; BoardFactsReader reads them); `unblocked`, the tasks with an open or disposed UNBLOCKED finding (every readable
 // blocker met); `rowsDue`, the tasks with an open (new or acknowledged) ROWS_UNTICKED finding (a merged PR's
-// rows wait for the controller to tick or name them); `finished`, the tasks finished in their documents. `docs`
+// rows wait for the controller to tick or name them); `finished`, the tasks finished in their documents; `rowWaits(child)`, what the waits recorded for a task's rows leave to build (programme-row-checks.cjs rowsWaiting). `docs`
 // maps issue -> child document.
 function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null, verdictsUnread = null, mainRed = null, owedMerged = null } = {}) {
   const at = typeof now === 'number' ? now : Date.parse(String(now ?? ''));
@@ -3467,7 +3467,7 @@ function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null, 
     // Open states only, unlike `unblocked`: a disposed ROWS_UNTICKED is the controller leaving those rows, so
     // the task's rows left are lane work again.
     rowsDue: new Set((parent?.attention || []).filter(entry => entry.code === 'ROWS_UNTICKED' && OPEN_FINDING_STATES.includes(entry.state)).map(entry => entry.issue)),
-    finished: finishedTasks(parent, docs),
+    finished: finishedTasks(parent, docs), rowWaits: child => (child ? require('./programme-row-checks.cjs').rowsWaiting({ parent, child, now: at, pageRows: rowsReader(), held: () => (unblocked.has(child.issue) ? [] : splitWaits(child, parentIssue).parts.flatMap(({ wait }) => wait.holds.rows || [])) }) : null),
     // The tasks each task waits for in a loop (`after`), which hold none of them.
     loops: new Map(dependencyCycles(queuedOutcomes({ outcomes }, docs || new Map())).flatMap(loop => loop.map(issue => [issue, loop]))),
     closesHanded: closesHanded(parent),
@@ -3784,8 +3784,8 @@ function blockerNote(outcome, child, facts) {
 
 // The status rule (INT-TK421-1507, -1516), in precedence order, as { status, reason }; the Status and
 // Waiting on cells, CURRENT and every status read take it from here (an IN PROGRESS row's page words are `page`, bandAndRows):
-//   finished: COMPLETED or RETIRED; never started: BLOCKED (its blockers, or the unfinished tasks it
-//   waits on after), else NEXT UP; live work (liveWork, but a quiet gate): WORKING · IN PROGRESS with its wait beside it, whatever
+//   finished: COMPLETED or RETIRED; never started: BLOCKED (its blockers, the unfinished tasks it waits on
+//   after, or a wait recorded for every open row, allWait), else NEXT UP; live work (liveWork, but a quiet gate): WORKING · IN PROGRESS with its wait beside it, whatever
 //   blocks it (INT-TK421-1837), except a returned gate of a task another open task blocks (blockingTasks), which
 //   nobody is at work on: BLOCKED, naming the return too;
 //   the owner owes a decision: BLOCKED `Owner: <the task's next action>`, or `Blocked: <blockers>`
@@ -3877,7 +3877,7 @@ function wholeBand(outcome, child, facts, own = null, task = child) {
     const holding = child ? holdingWaits(child, facts.parent) : [];
     if (holding.length && !facts.unblocked.has(outcome.issue)) return { status: NOW_BLOCKED, reason: `Not started, ${waitsOnText(holding)}` };
     const waits = (outcome.after || []).filter(number => number !== outcome.issue && !facts.finished.has(number) && !facts.loops.get(outcome.issue)?.includes(number));
-    return waits.length ? { status: NOW_BLOCKED, reason: `Not started, waits on ${waits.map(number => `#${number}`).join(', ')}` } : { status: NOW_NEXT_UP, reason: '-' };
+    return waits.length ? { status: NOW_BLOCKED, reason: `Not started, waits on ${waits.map(number => `#${number}`).join(', ')}` } : facts.rowWaits(child)?.build === 0 ? { status: NOW_BLOCKED, reason: `Not started, ${facts.rowWaits(child).text}` } : { status: NOW_NEXT_UP, reason: '-' };
   }
   const live = liveWork(outcome, child, facts);
   const mergeNote = () => ownPrSteps().mergeNote(own ?? child, facts);
@@ -3941,7 +3941,7 @@ function wholeBand(outcome, child, facts, own = null, task = child) {
   if (holdsOn(child, facts).length) return { status: NOW_BLOCKED, reason: `${yours}Blocked: ${holding.map(entry => publicText(entry.text)).join('; ')}${mergeNote()}${live ? `; ${confirm ? live.reason : live.reason.replace(', controller to confirm', '')}` : ''}`, chore: confirm };
   const tests = idleTestWaits(outcome, task, facts);
   if (tests.length) return { status: NOW_BLOCKED, reason: `Blocked: ${tests.map(entry => publicText(entry.text)).join('; ')}; ${ownPrSteps().idlePrs(task, facts, jobsOf(task))}`, said: tests.map(entry => entry.text) };
-  if (!met && waits.some(entry => ownWait(entry) || entry.lane) && laneHeld(outcome, child, facts)) {
+  if (!met && waits.some(entry => ownWait(entry) || entry.lane) && laneHeld(outcome, child, facts) && !allWait(child, facts)) {
     // A free-text note beside them shows too (PR 1823 G2 L5): it is the controller's to clear. A free-text
     // lane wait (a slot wait written without a clause) shows once, as a lane wait, never as a note.
     const parts = [[ownWait, 'Own PR'], [entry => entry.lane, 'Lane wait'], [entry => !entry.wait && !entry.lane, 'Note']].map(([is, label]) => [label, waits.filter(is)]).filter(([, list]) => list.length);
@@ -3963,7 +3963,7 @@ function wholeBand(outcome, child, facts, own = null, task = child) {
   }
   const notes = waits.filter(entry => !entry.wait && !entry.lane);
   const idle = waitReason(outcome, child, facts, { notes, fact });
-  return { status: idleBand(outcome, task, facts), reason: idle.text, more: [(said && fact === said) || idle.chore === 'rows' ? idle.text : null, task.lifecycle === 'HOLD' ? 'On hold' : null, notes.length ? notesText(notes) : null].filter(Boolean).join('; '), chore: idle.chore ?? (fact && fact !== said ? confirm : null), ...(idle.owner ? { owner: true } : {}), ...(idle.rows ? { rows: true } : {}), ...beside };
+  return { status: idle.blocked ? NOW_BLOCKED : idleBand(outcome, task, facts), reason: idle.text, more: [(said && fact === said) || idle.chore === 'rows' ? idle.text : null, task.lifecycle === 'HOLD' ? 'On hold' : null, notes.length ? notesText(notes) : null].filter(Boolean).join('; '), chore: idle.chore ?? (fact && fact !== said ? confirm : null), ...(idle.owner ? { owner: true } : {}), ...(idle.rows ? { rows: true } : {}), ...beside };
 }
 
 // The band of a started task, not blocked and with no sign-off due, that no session is at work on: IN PROGRESS while it holds a
@@ -4009,7 +4009,7 @@ function taskFact(outcome, child, facts, { waits, met, ower }) {
   const readable = waits.filter(entry => entry.wait && !entry.lane);
   const lane = text => ({ text, chore: null });
   const owner = text => ({ text, chore: null, owner: true });
-  if (met && readable.length) return lane(`Ready: ${readable.map(entry => waitPhrase(entry.wait)).join(', ')} met`);
+  if (met && readable.length) return { ...lane(`Ready: ${readable.map(entry => waitPhrase(entry.wait)).join(', ')} met`), met };
   if (ower === 'agent') {
     if (agentUatAt(child, child.uat.at_head) === 'FAILED') return lane(`Agent: ${owedUat(child).replace(/^UAT/, 'UAT failed')}`);
     const progress = agentUatProgress(outcome, child);
@@ -4028,16 +4028,16 @@ const notesText = notes => `Note: ${notes.map(entry => publicText(entry.text)).j
 // chore: G2 L2 on PR 1733), its gate's state (session closed, assigned and never started, active with no
 // checkpoint, quiet since its last checkpoint, interrupted), a free-text blocker, rows a merged PR settled
 // still to tick (an open ROWS_UNTICKED, facts.rowsDue: the controller's chore), set back to planned, rows
-// set with only the owner's test rows left after a merge (the rows chore), rows left after a merge that no
-// merged PR settled (lane work: rows nobody built yet), else nobody on it.
+// set with only the owner's test rows left after a merge (the rows chore), rows left after a merge that no merged PR settled and no wait
+// holds (lane work: rows nobody built yet), else nobody on it. Where every open row waits (allWait) that comes first, `blocked`.
+const allWait = (child, facts) => facts.rowWaits(child)?.build === 0 && ownPrSteps().ownOpenPr(child, facts) === null;
+const rowsHold = (outcome, child, facts) => facts.rowWaits(child)?.build === 0 && taskBand(outcome, child, facts).status === NOW_BLOCKED; // "Can it move?", answered once by the board: where this is true no finding asks for its start or next slice. It reads the running chats' journals (BoardFactsReader); a caller with none asks allWait of a task with no open gate.
 function waitReason(outcome, child, facts, { notes, fact }) {
-  const lane = text => ({ text, chore: null });
-  const chore = (text, kind) => ({ text, chore: kind });
-  // Nothing but its own open rows says what it waits on (diffAged).
-  const rows = said => ({ ...said, rows: true });
-  if (fact) return fact;
-  const gate = child.gate || {};
-  const role = gate.role ? publicText(gate.role) : null;
+  const lane = text => ({ text, chore: null }), chore = (text, kind) => ({ text, chore: kind });
+  const rows = said => ({ ...said, rows: true }); // Nothing but its own open rows says what it waits on (diffAged).
+  const stuck = beside => (allWait(child, facts) ? rows({ text: `Blocked: ${[facts.rowWaits(child).text, beside?.text].filter(Boolean).join('; ')}`, chore: beside?.chore ?? null, blocked: true }) : beside);
+  if (fact) return fact.met ? stuck(fact) : fact;
+  const gate = child.gate || {}, role = gate.role ? publicText(gate.role) : null;
   if (role && gate.state === 'SUBMITTED') return chore(`${role} returned, controller's step`, 'returned');
   if (child.lifecycle === 'HOLD') return rows(lane('On hold'));
   if (role && ['ASSIGNED', 'ACTIVE'].includes(gate.state) && !IdleStatus.reviewEnded(child)) {
@@ -4047,19 +4047,19 @@ function waitReason(outcome, child, facts, { notes, fact }) {
     if (signs.length) return chore(`${role} quiet since ${sgtMinute(Math.max(...signs))} SGT`, 'quiet');
     return chore(gate.state === 'ASSIGNED' ? `${role} assigned, not started` : `${role} active, no checkpoint`, 'quiet');
   }
-  if (role && gate.state === 'INTERRUPTED') return lane(`${role} interrupted`);
-  if (notes.length) return chore(notesText(notes), 'note');
+  if (role && gate.state === 'INTERRUPTED') return stuck(lane(`${role} interrupted`));
+  if (notes.length) return stuck(chore(notesText(notes), 'note'));
   const count = child.private?.done_when;
   const left = [child.pr, ...(child.prs || [])].some(entry => entry?.state === 'MERGED') && count && count.ticked < count.total ? count.total - count.ticked : 0;
-  if (left && facts.rowsDue?.has(outcome.issue)) return chore(`Merged; ${left} of ${count.total} rows not ticked`, 'rows');
+  if (left && facts.rowsDue?.has(outcome.issue)) return stuck(chore(`Merged; ${left} of ${count.total} rows not ticked`, 'rows'));
   // A planned task with its task PR open, or one only merged work started, has not been set back (setBack).
   if (require('./programme-lane-cycles.cjs').setBack(child)) return rows(lane('Set back to planned'));
   const open = ownPrSteps().ownOpenPr(child, facts); // Its own open PR with no step read yet (prStep): checks or review.
   if (open !== null) return lane(ownPrSteps().openStep(child, facts, open).text);
-  // A `You` row is the owner's own test, never build work (G2 M2 on PR 1888): rows set with only those left
-  // stay the controller's rows chore. A page row cannot be told apart as the owner's.
+  if (allWait(child, facts)) return stuck();
+  // A `You` row is the owner's own test, never build work (G2 M2 on PR 1888): rows set with only those left stay the rows chore. A page row cannot be told apart.
   if (left && child.private?.rows && !rowsReader().rowsLeft(child.private.rows, { except: ['You'] }).length) return rows(chore(`Merged; ${left} of ${count.total} rows left: the owner's test`, 'rows'));
-  if (left) return rows(lane(`Merged; ${left} of ${count.total} rows left to build`));
+  if (left) return rows(lane(`Merged; ${facts.rowWaits(child)?.build ?? left} of ${count.total} rows left to build`));
   return rows(lane('Nobody on it'));
 }
 
@@ -4133,14 +4133,14 @@ function blockerRecheckDue(outcome, child) {
 // for them, and, while never started, every unfinished catalogued task its `after` names. A task listing
 // any other blocker, or more than `limit` prerequisites, waits on more than one read can settle, so the
 // sweep keeps it. A task whose document is not in `docs` is left out. Returns [{ issue, on: [{ kind:
-// 'task' | 'pr', number }] }], lowest issue first.
+// 'task' | 'pr', number }] }], lowest issue first. One whose open rows all wait is left out, unless it owes a UAT or a gate of it is open (returned, or its chat closed).
 function prerequisiteWaits(parent, docs, { now, limit = 20 } = {}) {
   const facts = boardFacts(parent, docs, { now });
   const catalogued = new Set(parent.outcomes.map(outcome => outcome.issue));
   const out = [];
   for (const outcome of parent.outcomes) {
     const child = docs.get(outcome.issue);
-    if (!child || isFinished(outcome, child) || facts.unblocked.has(outcome.issue)) continue;
+    if (!child || isFinished(outcome, child) || facts.unblocked.has(outcome.issue) || (allWait(child, facts) && !uatOwer(child) && !journalsNeeded(outcome, child).length)) continue;
     if (workingRole(child) !== null) continue;
     // The lane's own waits are no prerequisite (INT-TK421-1675): nothing is read for them.
     // So does one on a row of a task: ticking the row is no change this read sees (the sweep reads the page).
@@ -9255,7 +9255,7 @@ class Reconciler {
         continue;
       }
       const found = stall(outcome);
-      if (!found) continue;
+      if (!found || rowsHold(outcome, found.doc, facts)) continue;
       const { doc, open, merged, hours, latest } = found;
       const listed = listsBlocker(doc);
       const blocker = (observed.blockedBy.get(outcome.issue) || []).find(moving);
@@ -9907,7 +9907,7 @@ class Reconciler {
     const open = outcome => observed.issues.get(outcome.issue)?.state !== 'closed' && !['COMPLETED', 'RETIRED'].includes(statusText(outcome, docs.get(outcome.issue)));
     const waitOf = number => byPr.get(docs.get(number)?.pr?.number) || null;
     for (const outcome of parent.outcomes) {
-      if (!open(outcome) || live(outcome) || waitOf(outcome.issue)) continue;
+      if (!open(outcome) || live(outcome) || waitOf(outcome.issue) || rowsHold(outcome, docs.get(outcome.issue), board)) continue;
       const deps = [...new Set([...(outcome.after || []), ...(observed.blockedBy?.get(outcome.issue) || [])])];
       const task = deps.find(number => waitOf(number));
       if (!task) continue;
@@ -10073,7 +10073,7 @@ class Reconciler {
   boardFactsFor(parent, docs, observed) {
     if (!this.boardReaders) this.boardReaders = new WeakMap();
     if (!this.boardReaders.has(observed)) this.boardReaders.set(observed, new BoardFactsReader({ store: this.store, now: this.now(), ...boardVerdictsOf(observed), owedMerged: this.owedMergedOf(parent, docs, observed) }).seed(observed.journals));
-    return { ...this.boardReaders.get(observed).facts(parent, docs), titles: observed.titles };
+    return { ...this.boardReaders.get(observed).facts(this.rowChecks?.over(parent) ?? parent, docs), titles: observed.titles };
   }
 
   // Every journal file for a child; only its live assignments' journals are read in full.
@@ -11162,6 +11162,9 @@ class Reconciler {
       stampChild(existing || null, copy, this.now(), { readers: newReadersReady(this.binding), facts: factsReady(this.binding) });
       return [number, copy];
     }));
+    // Open rows nobody has checked, on every open task, whichever ones this pass reads in full; before the pages, which show what they leave to build.
+    const rowChecks = parentOverride ? null : require('./programme-row-checks.cjs').RowCheckPass.judge({ parent, docs: desiredDocs, observed, now: this.now(), binding: this.binding, account: this.reader.ownAccount?.(), pageRows: rowsReader() });
+    this.rowChecks = rowChecks;
     const blockHoldStart = holds.length;
     this.diffBlocks(parent, projected, observed, only, effects, findings, holds, null, resolutions);
     const blockHolds = new Set(holds.slice(blockHoldStart));
@@ -11171,13 +11174,10 @@ class Reconciler {
     this.diffAgentUat(parent, desiredDocs, observed, only, findings);
     if (!only) this.diffBlockers(parent, desiredDocs, observed, findings);
     if (!only && newReadersReady(this.binding)) findings.push(...require('./programme-blocker-graph.cjs').blockerGraphFindings({ parent, docs: desiredDocs, observed, findings, board: this.boardFactsFor(parent, desiredDocs, observed), facts: this.passBlockerFacts, helpers: module.exports }));
-    // Open rows nobody has checked, on every open task, whichever ones this pass reads in full.
-    const rowChecks = parentOverride ? null : require('./programme-row-checks.cjs').RowCheckPass.judge({ parent, docs: desiredDocs, observed, now: this.now(), binding: this.binding, account: this.reader.ownAccount?.(), pageRows: rowsReader() });
-    this.rowChecks = only ? null : rowChecks;
     this.diffAged(parent, desiredDocs, observed, only, findings, rowChecks);
     this.diffBoard(parent, desiredDocs, observed, only, findings);
     this.diffStaleNet(parent, desiredDocs, observed, only, findings, effects, holds);
-    findings.push(...(this.rowChecks?.findings || []));
+    if (!only) findings.push(...(rowChecks?.findings || []));
     this.diffOpenPrs(parent, desiredDocs, observed, findings);
     this.diffMergeWait(parent, desiredDocs, observed, findings);
     if (!only && !parentOverride) this.diffVisibility(parent, effects, findings);
@@ -12760,7 +12760,7 @@ module.exports = Object.freeze({
   get IssueClosureGuard() { return require('./issue-closure.cjs').IssueClosureGuard; },
   // The closing check's row readers (programme-rows.cjs), for callers that load only this module.
   get closureRows() { return require('./programme-rows.cjs').closureRows; },
-  SCHEMA, ASSIGNMENT_ID, BINDING_FILE, HELD_PACKAGE, RETIRED_BINDING_KEYS, withoutRetiredKeys, withoutRetiredKeysText, CLASSES, LIFECYCLES, PATCHABLE_CHILD_FIELDS, PATCHABLE_PARENT_FIELDS, BLOCK_SOURCE, BLOCK_NAME, TRACE_BLOCK_NAME,
+  SCHEMA, ASSIGNMENT_ID, BINDING_FILE, HELD_PACKAGE, RETIRED_BINDING_KEYS, withoutRetiredKeys, withoutRetiredKeysText, CLASSES, LIFECYCLES, REQUESTED_VERDICTS, PATCHABLE_CHILD_FIELDS, PATCHABLE_PARENT_FIELDS, BLOCK_SOURCE, BLOCK_NAME, TRACE_BLOCK_NAME,
   ProgrammeError, stopIfRunsRefused, graphqlData, GitHubTransport, StateStore, STORE_BACKENDS, ProgrammeGraphReader, GitHubMutator, Reconciler,
   canonical, canonicalText, contentDigest, sameState, validateParent, validateChild, validateBinding, bindingEnabled, assertValid, loadBinding,
   REFRESH_MARK, workingChats, ghFailure, storedFile, graphPr, claimsIssue, claimsFor,
@@ -12777,5 +12777,5 @@ module.exports = Object.freeze({
   refreshWriter, isDecisionHolder, sha256, sessionsOf,
   SAFE_LIMIT, PAGE_BUDGETS, pageBudgetFinding, CHILD_REOPEN_PER_PASS, childReopenNotice, renderContextBlockBody, renderNavBlockBody, renderPrNavBlockBody, upsertPrLinks, oldPrStatus, upsertNavBlock, assertBlocksReadBack, NAV_BLOCK_NAME, latestPr, MAX_RELAYS_PER_PASS, TASK_IDLE_HOURS, TASK_MERGED_OPEN_HOURS, REVIEW_BIND_HOURS, KEPT_OPEN_IDLE_HOURS, stampChild, PR_STALE_HOURS, BLOCKED_SKIP_DAYS, WORK_QUEUE_CODES, workQueue, findingNextAction, NET_CODES, WAIT_AGED_HOURS, NET_CALLOUT_HOURS, CATCH_ALL_HOURS, NEAREST_WINDOW_DAYS, netCallout, GATE_SESSION_HOSTS, GATE_SESSIONS_LIMIT, recordGateSession, closeDueOf, workingGates, unseenReturns, closeDueSessions, KIND_CODES, refText, OPEN_PR_CODES, openPrRows, DEPENDENCY_BOTS, dependencyUpdate, readOpenPrFacts, readBoardVerdicts, notePrHeads, boardingOf, landingDue, heldLandings, buildTasks, NewBuildReader, reviewDueOf, reviewsDueOf, fixDueOf, prBuilders,
   contextCommentIds, excludedGraphPr, StateBatch, validateSweepRecord, validateSweepHistory, SWEEP_HISTORY_SCHEMA, ROTATION_PASSES, PASS_PHASES, STOPS_PASS, writersThrough,
-  DISCOVERY_BASE, discoveryBudget, CHANGED_PAGES, LIST_PAGE_GUARD, LIVE_GATE_STATES, TERMINAL_LIFECYCLES, cutText, publicText, graphClass, agentUatAt, shortSha, splitWaits, holdingWaits, canStart, ownerAsk,
+  DISCOVERY_BASE, discoveryBudget, CHANGED_PAGES, LIST_PAGE_GUARD, LIVE_GATE_STATES, TERMINAL_LIFECYCLES, cutText, publicText, graphClass, agentUatAt, shortSha, splitWaits, holdingWaits, canStart, rowsHold, ownerAsk,
 });

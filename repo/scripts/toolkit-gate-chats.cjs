@@ -25,7 +25,7 @@
 // The receiver side (what the gate chat itself does for its job), as neutral effects a harness dialect
 // reads from its own tool calls:
 //   { kind: 'verdict', head }                          a published Toolkit-G2 verdict for a head (G2)
-//   { kind: 'push', folder, remote, destinations, all } a git push of named branches (G1)
+//   { kind: 'push', folder, remote, destinations, all, once } a git push of named branches (G1), `once` those sent as they are called here, once, where the call sends nothing else
 //   { kind: 'pr-create', folder, repo, head }          a new pull request for a branch (G1)
 //   { kind: 'plan', plan, bind, session }              a plan bind (`bind`, for `session`, null where it cannot be
 //                                                      read) or an evidence save under a plan (G0)
@@ -47,8 +47,8 @@
 // run that text (toolkit-plain-reads.cjs runsNoText).
 //
 // The tie is written before the call runs, with what will show that it took (`asked`): one that did not take ties
-// nothing (#took). The failure that prevents: a parked chat that mistyped its id or branch once was refused the right
-// one for good.
+// nothing (#took), once it has ended. The failure that prevents: a parked chat that mistyped its id or branch once was refused
+// the right one for good.
 //
 // Accepted gaps, written down as the hook design playbook asks: a file saved with a push in it and run by a
 // later call is not seen, as any script's push is not; a push of a branch that is there ties the chat to it even
@@ -58,14 +58,14 @@
 // ties at its first effect; a chat idle for 30 days loses its record, so it or another chat may then
 // take a job afresh; a G0's plan bind and evidence folder both use its plan name (the brief's Job plan,
 // else the first word of its Assignment line), or the second is refused; in a clone that records no default
-// branch, main and master never tie, even where the default has another name; Codex runs no check yet.
-// Six rare orders of events leave no trace of a bind or push that took, so the chat may take a second job:
-// - a push to a new name (`HEAD:new`) from a clone of one branch, which keeps no note of it;
-// - a builder's only push landed and its branch was pruned everywhere before its next call;
-// - a planning chat was marked done before its bind took;
-// - a bind's note is gone before the chat saved anything, which frees the plan for another chat too;
-// - `HEAD` pushed to a new name, and another branch sent before that push has ended;
-// - two new names pushed in one message: both land, and the chat holds the second.
+// branch, main and master never tie, even where the default has another name; where a clone notes no push of it (one branch, or no fetch line) a new name that was
+// refused for any other reason than that git has no such branch, or beside its new pull request, still ties, as anywhere one sent by name and by address in one call, and the refusal names the way out; Codex runs no check yet.
+// Three rare orders of events leave no trace of a bind or push that took, so the chat may take a second job:
+// - a builder's only push landed and its branch was pruned everywhere before its next call: git removes each note of it;
+// - a bind's note is gone before the chat saved anything, which frees the plan for another chat too: no Toolkit code
+//   removes that note, only a hand does;
+// - a push to a new name in the background gives no notice of its end and lands over an hour after it was sent, or the app
+//   put it there by itself and over 4 MB of the chat's log came since (toolkit-transcript-tail.cjs callRuns).
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -150,17 +150,24 @@ function gitDirs(folder) {
 
 function configText(dirs) { try { return readSmall(path.join(dirs.common, 'config')); } catch { return ''; } }
 
-// The first value of `key` in the config section `[section "name"]`.
-function configValue(text, section, name, key) {
+// The values of `key` in the config section `[section "name"]`, and the first of them.
+const configValue = (...asked) => configValues(...asked)[0] ?? null;
+function configValues(text, section, name, key) {
+  const values = [];
   let inside = false;
   for (const line of text.split(/\r?\n/)) {
     const head = /^\s*\[\s*([^\s\]"]+)(?:\s+"((?:[^"\\]|\\.)*)")?\s*\]/.exec(line);
     if (head) { inside = head[1].toLowerCase() === section && head[2] === name; continue; }
     const value = inside && new RegExp(`^\\s*${key}\\s*=\\s*(.+?)\\s*$`, 'i').exec(line);
-    if (value) return value[1].replace(/^"(.*)"$/, '$1');
+    if (value) values.push(value[1].replace(/^"(.*)"$/, '$1'));
   }
-  return null;
+  return values;
 }
+// Whether git notes a push of `branch` to `remote` here, where mayHave looks: a clone of one branch notes no other.
+const keepsNote = (dirs, branch, remote) => configValues(configText(dirs), 'remote', remote, 'fetch').some(line => {
+  const [from, to = ''] = line.replace(/^\+/, '').split(':'), [head, tail] = from.split('*'), ref = `refs/heads/${branch}`;
+  return to.split('*').join(tail === undefined ? '' : ref.slice(head.length, ref.length - tail.length)) === `refs/remotes/${remote}/${branch}` && (tail === undefined ? ref === from : ref.startsWith(head) && ref.endsWith(tail));
+});
 
 function currentBranch(dirs) {
   try { return (/^ref:\s*refs\/heads\/(.+?)\s*$/m.exec(readSmall(path.join(dirs.gitDir, 'HEAD'))) || [])[1] || null; } catch { return null; }
@@ -315,9 +322,12 @@ class GateChats {
 
   // Whether the call that tied a chat took. `asked` is on the record until that was seen: `session`, the chat a plan was
   // bound for, whose binding (programme-checkpoint.cjs) then names it, or `remote`, where a branch that was not there was
-  // pushed, which leaves a ref in that checkout (`common`, its git folder). What cannot be read, and a tie with nothing to
-  // see, took.
-  #took({ asked, tie }) {
+  // pushed, which leaves a ref in that checkout (`common`, its git folder), and `unseen` with them, where this clone notes none:
+  // then git's own no to that name must say as well that it did not go out (`notSent(asked)`). What cannot be read, a tie with nothing to
+  // see, and that of a chat marked done took.
+  #took({ asked, tie, state }, notSent) {
+    if (state === 'done') return true;
+    if (asked?.unseen && !notSent({ ...asked, branch: tie.branch })) return true;
     if (asked?.remote) return mayHave(asked, tie.branch, asked.remote);
     if (!asked?.session) return true;
     try { return JSON.parse(fs.readFileSync(path.join(path.dirname(this.folder), 'programme-sessions', `${asked.session}.json`), 'utf8')).assignment.toLowerCase() === tie.plan; } catch (error) { return error.code !== 'ENOENT'; }
@@ -327,7 +337,8 @@ class GateChats {
 
   // { deny } or { notes } (each { text, step }): what a gate chat may do for its job. `chat` is { id, host, gate, job,
   // jobQuoted, assignment, name }: job is parseJob's result (or null), jobQuoted whether the brief's first Job line was passed over,
-  // assignment the brief's Assignment text.
+  // assignment the brief's Assignment text, `call` what names this call later ({ call, background }) and runs(asked) whether
+  // the call that `asked` names may still be running, null where that cannot be told, and notSent(asked) whether git said there that it has no such branch.
   // Writes the tie when the call is allowed.
   judge({ chat, effects }) {
     const notes = [];
@@ -345,13 +356,16 @@ class GateChats {
     const record = read.record || null;
     if (record && record.state === 'lost') return { deny: `${PREFIX}this ${record.gate} chat was marked lost${record.lost_reason ? ` (${record.lost_reason})` : ''}, so its job went to a successor chat. Stop here and report to the controller.`, notes };
     if (record && record.state === 'closed') return { deny: `${PREFIX}this ${record.gate} chat's gate record was closed by the controller${record.closed_reason ? ` (${record.closed_reason})` : ''}, so its branch is free for a successor builder. Stop here and report to the controller: if this chat is to carry on, recording its live assignment for it again (gate-session --host-session) opens it.`, notes };
-    const took = Boolean(record?.tie) && this.#took(record);
-    const own = took ? record.tie : null;
+    const own = record?.tie && this.#took(record, chat.notSent) ? record.tie : null;
     if (record && record.state === 'done' && !record.tie) return { deny: `${PREFIX}this ${record.gate} chat's job is marked done, so it takes no new work. Stop here and report to the controller.`, notes };
     const job = (record && record.job) || (chat.job ? chat.job.text : null);
     const tie = wanted.ties[0];
     if (wanted.ties.length > 1) return { deny: `${PREFIX}${describeMany(chat.gate, wanted.ties)} One ${chat.gate} chat does one job, so this call is refused. Run it for this chat's own job only.`, notes };
     if (own && !sameTie(own, tie)) return { deny: PREFIX + otherJob(chat.gate, own, tie), notes };
+    // One that has not ended may still take.
+    const runs = Boolean(record?.tie && !own && record.asked.call && !sameTie(record.tie, tie)) && chat.runs(record.asked);
+    if (runs === null) notes.push(note(`this chat's log could not be read, so its call for ${describe(chat.gate, record.tie)} was taken for one that ended and did not take.`));
+    if (runs) return { deny: `${PREFIX}this chat's call for ${describe(chat.gate, record.tie)} has not ended yet, so one for ${describe(chat.gate, tie)} is refused. Wait for its end: if it failed, send this one again${record.asked.background ? ' (an hour after it was sent, where no notice of its end came)' : ''}. If it took, stop here and report to the controller.`, notes };
     const expected = expectedTie(chat, record, effects.some(effect => effect?.kind === 'plan' && effect.bind === true));
     const passed = chat.jobQuoted ? passedOver(chat.gate, expected && (!own || sameTie(expected, own)) && (chat.job || parseJob(job))) : '';
     if (own) {
@@ -376,7 +390,7 @@ class GateChats {
       const next = {
         schema: SCHEMA, hash, id: chat.id, name: (record && record.name) || chat.name || null, host: (record && record.host) || chat.host || null,
         gate: chat.gate, job: job || null, repo: tie.repo || (record && record.repo) || null, state: chat.gate === 'G2' ? 'done' : (record ? record.state : 'open'),
-        opened_at: (record && record.opened_at) || at, tied_at: at, tie, asked: wanted.asked, done_at: chat.gate === 'G2' ? at : (record && record.done_at) || null,
+        opened_at: (record && record.opened_at) || at, tied_at: at, tie, asked: wanted.asked && { ...wanted.asked, ...chat.call, at }, done_at: chat.gate === 'G2' ? at : (record && record.done_at) || null,
         successor_of: (record && record.successor_of) || successor, lost_reason: null,
       };
       try { this.write(next); } catch (error) { notes.push(note(`this chat's tie to ${describe(chat.gate, tie)} could not be saved (${error.code || error.message}), so later calls are not checked against it.`)); }
@@ -468,10 +482,10 @@ function reopenClosed({ directory, hash }) {
 }
 
 // The ties a call wants for this chat's gate, from its effects: { ties, asked } or { error }: `asked` is what will show
-// that the call took, null where nothing can.
+// that the call took, null where nothing can; what a push says of it, a new pull request of the same name never wipes.
 function tiesFor(chat, effects, notes) {
   const ties = [];
-  let asked = null;
+  let asked;
   const add = tie => { if (!ties.some(seen => sameTie(seen, tie))) ties.push(tie); };
   for (const effect of effects) {
     if (!effect || typeof effect !== 'object') continue;
@@ -491,11 +505,11 @@ function tiesFor(chat, effects, notes) {
       const base = branch => (target.base ? branch === target.base : ['main', 'master'].includes(branch));
       for (const branch of target.branches) if (!base(branch)) {
         add({ repo: target.repo, branch });
-        if (target.remote && branch !== currentBranch(target.dirs) && !mayHave(target.dirs, branch, target.remote)) asked = { remote: target.remote, common: target.dirs.common };
+        if (asked !== null && effect.kind === 'push' && branch !== currentBranch(target.dirs) && !mayHave(target.dirs, branch, target.remote)) asked = !target.remote ? null : keepsNote(target.dirs, branch, target.remote) ? { remote: target.remote, common: target.dirs.common } : effect.once?.includes(branch) ? { unseen: true, remote: target.remote, common: target.dirs.common } : null;
       }
     }
   }
-  return { ties, asked };
+  return { ties, asked: asked ?? null };
 }
 
 function sameTie(left, right) {
@@ -518,7 +532,7 @@ function expectedTie(chat, record, binds) {
 // What a chat is told whose brief's first Job line is quoted for certain: which line its call was checked against instead. `job` is
 // the one that stands outside, where the call is checked at all; only a G2's head and a G0's plan are.
 function passedOver(gate, job) {
-  return `the first \`Job:\` line of this chat's brief stands in a code block or a comment, where none counts, so this ${gate} call was checked against ${job?.[gate === 'G2' ? 'head' : 'plan'] ? `\`Job: ${job.text}\` instead` : 'no `Job:` line'}.`;
+  return `${require('./toolkit-gate-brief.cjs').passedOver(['Job'])}, so this ${gate} call was checked against ${job?.[gate === 'G2' ? 'head' : 'plan'] ? `\`Job: ${job.text}\` instead` : 'no `Job:` line'}.`;
 }
 
 function describe(gate, tie) {

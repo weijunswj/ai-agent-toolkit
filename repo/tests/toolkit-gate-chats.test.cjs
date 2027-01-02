@@ -6,6 +6,7 @@
 // computer's record, so governance on or off, with or without a store, decides the same. Each table row
 // is one cell of the plan's closure matrix or one of its invariants.
 const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -13,6 +14,7 @@ const test = require('node:test');
 const chats = require('../scripts/toolkit-gate-chats.cjs');
 const route = require('../scripts/toolkit-gate-route.cjs');
 const hostile = require('./support/hostile-inputs.cjs');
+const { quietGit } = require('./support/quiet-git.cjs');
 
 const A = 'a'.repeat(40);
 const B = 'b'.repeat(40);
@@ -77,7 +79,7 @@ function session(t, { gate, extra, folder, home, id = `local_${gate.toLowerCase(
   const file = transcript(path.dirname(home), gate, extra);
   const store = new chats.GateChats({ directory: home, now: () => NOW });
   return {
-    id, store, refused: false,
+    id, store, file, refused: false,
     call(payload, environment = {}) {
       const notes = [];
       const deny = route.preToolUse({ session_id: `cli-${id}`, transcript_path: file, cwd: folder, effort: { level: EFFORT[gate] }, ...payload }, { environment: { CLAUDE_CODE_HOST_SESSION_ID: id, ...environment }, registry, notes, gateChats: store });
@@ -339,6 +341,249 @@ test('break list (#1807 row 211): a chat whose bind or push took, or cannot be t
   assert.deepEqual(wrong, []);
 });
 
+// #1807 row 227: a call ties its chat while it may still be running, and where nothing will show whether it took. The log holds each
+// call, its answer and the notice at the end of one in the background, as Claude Code writes them.
+function logged(t, { gate = 'G1', extra = 'Job: PR new', fetch, at: real } = {}) {
+  const dir = scratch(t), work = real ?? checkout(dir, { governance: 'enabled' }), home = path.join(dir, 'home'), config = path.join(work, '.git', 'config');
+  fs.mkdirSync(home);
+  if (fetch !== undefined) fs.writeFileSync(config, fs.readFileSync(config, 'utf8').replace(/\tfetch = .*\n/, fetch));
+  let clock = NOW;
+  const open = () => session(t, { gate, extra, folder: work, home }), chat = open(), at = () => new Date(clock += 1000).toISOString();
+  chat.store.now = () => clock;
+  const write = (...rows) => fs.appendFileSync(chat.file, rows.map(row => `${typeof row === 'string' ? row : JSON.stringify(row)}\n`).join(''));
+  const world = {
+    chat, home, work, write, at, other: open,
+    wait: minutes => { clock += minutes * 60000; },
+    // One tool call: in the log as its message's, then judged. `id` and `message` name them; `log: false` is a log that lags.
+    send(command, { id, message = id, background = false, log = true, tool = 'Bash' } = {}) {
+      const input = { command, ...(background ? { run_in_background: true } : {}) };
+      if (log) write({ type: 'assistant', timestamp: at(), message: { id: message, content: [{ type: 'tool_use', id, name: tool, input }] } });
+      const { deny, notes } = chat.call({ ...bash(command), tool_name: tool, tool_use_id: id, tool_input: input });
+      return deny ? (/has not ended yet/.test(deny) ? 'not ended' : `refused: ${deny.slice(0, 90)}`) : said(notes) || 'passes';
+    },
+    answer: (id, more = {}) => write({ type: 'user', timestamp: at(), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'x' }] }, ...more }),
+    fails: (id, text = 'Exit code 1\nerror: src refspec feat-typo does not match any') => world.answer(id, { message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: text, is_error: true }] } }),
+    behind: id => world.answer(id, { toolUseResult: { backgroundTaskId: 'b1' } }),
+    notice: (id, status = 'failed') => write({ type: 'queue-operation', operation: 'enqueue', timestamp: at(), content: `<task-notification>\n<task-id>b1</task-id>\n<tool-use-id>${id}</tool-use-id>\n<status>${status}</status>\n</task-notification>` }),
+    says: (message, more = {}) => write({ type: 'assistant', timestamp: at(), message: { id: message, content: [{ type: 'text', text: 'On it.' }] }, ...more }),
+    sent: branch => { const file = path.join(work, '.git', 'refs', 'remotes', 'origin', ...branch.split('/')); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, `${A}\n`); },
+  };
+  return world;
+}
+const ONE_BRANCH = '\tfetch = +refs/heads/main:refs/remotes/origin/main\n';
+test('red-first and break list (#1807 row 227): a call that may still take holds its chat, and its end frees it', t => {
+  const TYPO = PUSH('HEAD:feat-typo'), RIGHT = PUSH('feat-b'), P1 = 'g0-1800-other', P2 = 'g0-1790-plan', first = { id: 'c1' }, next = { id: 'c2' }, HELD = /^refused: .*builds branch feat-/;
+  // Each: what comes first, then how the next call for another job ends.
+  const TABLE = {
+    'keepsNote: a clone that keeps no note of the branch': [
+      ['plain: one that fetches main alone', { fetch: ONE_BRANCH }, w => { w.send(PUSH('HEAD:feat-c'), first); w.answer('c1'); return w.send(RIGHT, next); }, HELD],
+      ['it fetches nothing', { fetch: '' }, w => { w.send(PUSH('HEAD:feat-c'), first); w.answer('c1'); return w.send(RIGHT, next); }, HELD],
+      ['it keeps its notes in another place', { fetch: '\tfetch = +refs/heads/*:refs/remotes/up/*\n' }, w => { w.send(PUSH('HEAD:feat-c'), first); w.answer('c1'); return w.send(RIGHT, next); }, HELD],
+      ['a second line fetches it', { fetch: `${ONE_BRANCH}\tfetch = +refs/heads/feat-*:refs/remotes/origin/feat-*\n` }, w => { w.send(TYPO, first); w.answer('c1'); return w.send(RIGHT, next); }, 'passes'],
+      ['a push that took, from a clone that fetches all', {}, w => { w.send(PUSH('HEAD:feat-c'), first); w.sent('feat-c'); w.answer('c1'); return w.send(RIGHT, next); }, HELD],
+      ['its settings cannot be read', {}, w => { fs.rmSync(path.join(w.work, '.git', 'config')); w.send(PUSH('HEAD:feat-c'), first); w.answer('c1'); return w.send(RIGHT, next); }, HELD],
+    ],
+    '#took: a planning chat marked done': [
+      ['plain: before its bind took', { gate: 'G0', extra: 'Job: plan next' }, w => { w.chat.refused = true; w.send(BIND(P1), first); w.chat.store.mark(w.chat.id, 'done'); w.answer('c1'); return w.send(BIND(P2), next); }, /^refused: .*plans g0-1800-other/],
+      ['another chat asks for its plan', { gate: 'G0', extra: 'Job: plan next' }, w => { w.chat.refused = true; w.send(BIND(P1), first); w.chat.store.mark(w.chat.id, 'done'); return String(w.other().call(bash(BIND(P1))).deny); }, /already/],
+      ['not marked, its bind refused', { gate: 'G0', extra: 'Job: plan next' }, w => { w.chat.refused = true; w.send(BIND(P1), first); w.answer('c1'); return w.send(BIND(P2), next); }, 'passes'],
+      ['marked lost instead', { gate: 'G0', extra: 'Job: plan next' }, w => { w.chat.refused = true; w.send(BIND(P1), first); w.chat.store.mark(w.chat.id, 'lost', 'gone'); return w.send(BIND(P2), next); }, /marked lost/],
+    ],
+    'callRuns: a call in front of the chat': [
+      ['two new names in one message', {}, w => { w.send(TYPO, first); return w.send(PUSH('HEAD:feat-b'), { id: 'c2', message: 'c1' }); }, 'not ended'],
+      ['three, and the first has failed', {}, w => { w.send(TYPO, first); w.answer('c1'); w.send(PUSH('HEAD:feat-b'), { id: 'c2', message: 'c1' }); return w.send(PUSH('HEAD:feat-d'), { id: 'c3', message: 'c1' }); }, 'not ended'],
+      ['the same name again', {}, w => { w.send(TYPO, first); return w.send(TYPO, { id: 'c2', message: 'c1' }); }, 'passes'],
+      ['the log lags behind the call', {}, w => { w.send(TYPO, { ...first, log: false }); return w.send(RIGHT, { ...next, log: false }); }, 'not ended'],
+      ['a helper of its own wrote since', {}, w => { w.send(TYPO, first); w.says('h1', { isSidechain: true }); return w.send(RIGHT, { id: 'c2', message: 'c1' }); }, 'not ended'],
+      ['from the other shell', {}, w => { w.send(TYPO, { ...first, tool: 'PowerShell' }); return w.send(RIGHT, { id: 'c2', message: 'c1', tool: 'PowerShell' }); }, 'not ended'],
+      ['a mistyped id beside the right one', { gate: 'G0', extra: 'Job: plan next' }, w => { w.chat.refused = true; w.send(BIND(P1), first); return w.send(BIND(P2), { id: 'c2', message: 'c1' }); }, 'not ended'],
+      // Row 211 stays: what has ended and did not take holds nothing.
+      ['a mistyped name alone, its failure read', {}, w => { w.send(TYPO, first); w.answer('c1'); return w.send(RIGHT, next); }, 'passes'],
+      ['its answer stands in front of a second copy of the call', {}, w => { w.send(TYPO, first); w.answer('c1'); w.write({ type: 'assistant', timestamp: w.at(), message: { id: 'c1', content: [{ type: 'tool_use', id: 'c1', name: 'Bash', input: {} }] } }); return w.send(RIGHT, { ...next, log: false }); }, 'passes'],
+      ['a call the hook gives no name', {}, w => { w.send(TYPO, {}); return w.send(RIGHT, {}); }, 'passes'],
+    ],
+    'callRuns: an answer that never comes': [
+      ['plain: the chat wrote a newer message', {}, w => { w.send(TYPO, first); w.says('m2'); return w.send(RIGHT, next); }, 'passes'],
+      ['refused first while the log lags, then free', {}, w => { w.send(TYPO, first); const early = w.send(RIGHT, { ...next, log: false }); w.says('c2'); return `${early}, ${w.send(RIGHT, { id: 'c3' })}`; }, 'not ended, passes'],
+      ['a summary cut the log', {}, w => { w.send(TYPO, first); fs.writeFileSync(w.chat.file, fs.readFileSync(w.chat.file, 'utf8').split('\n').slice(0, 2).join('\n') + '\n'); w.write({ type: 'user', isCompactSummary: true, timestamp: w.at(), message: { role: 'user', content: 'So far.' } }); w.says('m2'); return w.send(RIGHT, next); }, 'passes'],
+      ['a line cut in half behind it', {}, w => { w.send(TYPO, first); w.write('{"type":"user","mess'); w.says('m2'); return w.send(RIGHT, next); }, 'passes'],
+      ['over 4 MB of log since', {}, w => { w.send(TYPO, first); for (let i = 0; i < 5; i += 1) w.write({ type: 'user', timestamp: w.at(), message: { role: 'user', content: 'x'.repeat(1024 * 1024) } }); w.says('m2'); return w.send(RIGHT, next); }, 'passes'],
+    ],
+    'callRuns: a call in the background': [
+      ['plain: it has not ended', {}, w => { w.send(TYPO, { ...first, background: true }); w.behind('c1'); w.says('m2'); return w.send(RIGHT, next); }, 'not ended'],
+      ['the app put it there by itself', {}, w => { w.send(TYPO, first); w.behind('c1'); w.says('m2'); return w.send(RIGHT, next); }, 'not ended'],
+      ['it failed, and its notice came', {}, w => { w.send(TYPO, { ...first, background: true }); w.behind('c1'); w.notice('c1'); w.says('m2'); return w.send(RIGHT, next); }, 'passes'],
+      ['it took, and its notice came', {}, w => { w.send(TYPO, { ...first, background: true }); w.behind('c1'); w.sent('feat-typo'); w.notice('c1', 'completed'); w.says('m2'); return w.send(RIGHT, next); }, HELD],
+      ['another one\'s notice came', {}, w => { w.send(TYPO, { ...first, background: true }); w.behind('c1'); w.notice('c9'); w.says('m2'); return w.send(RIGHT, next); }, 'not ended'],
+      ['the chat itself writes of the notice', {}, w => { w.send(TYPO, { ...first, background: true }); w.behind('c1'); w.write({ type: 'assistant', timestamp: w.at(), message: { id: 'm2', content: [{ type: 'text', text: '<tool-use-id>c1</tool-use-id>' }] } }); return w.send(RIGHT, next); }, 'not ended'],
+      ['it was refused before it ran', {}, w => { w.send(TYPO, { ...first, background: true }); w.answer('c1'); return w.send(RIGHT, next); }, 'passes'],
+      ['no notice ever comes: an hour later', {}, w => { w.send(TYPO, { ...first, background: true }); w.behind('c1'); w.says('m2'); w.wait(59); const early = w.send(RIGHT, { id: 'c2' }); w.wait(2); return `${early}, ${w.send(RIGHT, { id: 'c3' })}`; }, 'not ended, passes'],
+      ['the app was closed at once: an hour later', {}, w => { w.send(TYPO, { ...first, background: true }); w.wait(61); return w.send(RIGHT, next); }, 'passes'],
+    ],
+  };
+  const wrong = [];
+  for (const [place, inputs] of Object.entries(TABLE)) for (const [name, options, run, want] of inputs) {
+    const got = run(logged(t, options));
+    if (want instanceof RegExp ? !want.test(got) : got !== want) wrong.push(`${place}, ${name}: ${got}`);
+  }
+  assert.deepEqual(wrong, []);
+  // Its log cannot be read: as before the look, with a word.
+  const w = logged(t), tail = require('../scripts/toolkit-transcript-tail.cjs');
+  w.send(TYPO, first);
+  assert.equal(tail.callRuns(path.join(w.home, 'none.jsonl'), { id: 'c1', at: w.at() }, NOW), null);
+  const judged = w.chat.store.judge({ chat: { id: w.chat.id, gate: 'G1', runs: () => null }, effects: [{ kind: 'push', folder: w.work, remote: 'origin', destinations: ['feat-b'] }] });
+  assert.match(said(judged.notes), /log could not be read, so its call for branch feat-typo of github\.com\/acme\/app was taken for one that ended and did not take/);
+});
+
+// Whether a tie took is told by the clone's own note, or, where it keeps none, by git's own no to that very name: no other answer frees a chat.
+// The closure table: kind of clone by way of sending by answer, every cell of it run.
+const ADDRESS = 'https://github.com/acme/app.git', NO_NAME = 'error: src refspec feat-typo does not match any', LANDED = ' * [new branch]      feat-typo -> feat-typo', MADE_BODY = /"([^]*)"/.exec(G1_BODY)[1];
+const P = PUSH('feat-typo'), BY_ADDRESS = `git push ${ADDRESS} feat-typo`, MAKE = 'gh pr create --head feat-typo --title x --body-file body.md';
+const USER_NO = 'The user doesn\'t want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.';
+// Each answer: its text (null: a good one), and whether the name is on GitHub by then.
+const ANSWERS = {
+  none: [], good: [null, true], "git's no": [`Exit code 1\n${NO_NAME}\nerror: failed to push some refs to '${ADDRESS}'`], "git's no to another name": ['Exit code 1\nerror: src refspec feat-typo-2 does not match any'],
+  rejected: [`Exit code 1\nTo ${ADDRESS}\n ! [rejected]        feat-typo -> feat-typo (fetch first)`], 'no host': [`Exit code 128\nfatal: unable to access '${ADDRESS}/': Could not resolve host: github.com`],
+  "another check's no": ['PreToolUse:Bash hook error: not now'], "the user's no": [USER_NO], 'stopped while it ran': [`${USER_NO} Correction to the text above: this call was stopped while running, not refused before it ran. It may have run in part or in full.`, true],
+  "git's no, then an answer lost": [`Exit code 1\n${NO_NAME}\npull request create failed: Post "https://api.github.com/graphql": EOF`], 'cut off': ['Exit code 143\nCommand timed out after 2m 0s'], 'landed, then failed': [`Exit code 1\n${LANDED}\nnpm error`, true],
+};
+// Each way of sending, and what the next name gets behind each answer, in their order: H held, + passes, . the call has not ended. First in a whole
+// clone, on main before this rule and now; then the same two in a clone of one branch.
+const WAYS = {
+  'by name': [P, '+H++++++H++H', '+H++++++H++H', '++++++++++++', 'HH+HHHHHH+HH'],
+  'by address': [BY_ADDRESS, 'HHHHHHHHHHHH', 'HHHHHHHHHHHH', 'HHHHHHHHHHHH', 'HHHHHHHHHHHH'],
+  'a new pull request': [MAKE, 'HHHHHHHHHHHH', 'HHHHHHHHHHHH', 'HHHHHHHHHHHH', 'HHHHHHHHHHHH'],
+  'by name && its pull request': [`${P} && ${MAKE}`, '+H++++++H++H', '+H++++++H++H', '++++++++++++', 'HHHHHHHHHHHH'],
+  'by name, its pull request on the next line': [`${P}\n${MAKE}`, '+H++++++H++H', '+H++++++H++H', '++++++++++++', 'HHHHHHHHHHHH'],
+  'by address && its pull request': [`${BY_ADDRESS} && ${MAKE}`, 'HHHHHHHHHHHH', 'HHHHHHHHHHHH', 'HHHHHHHHHHHH', 'HHHHHHHHHHHH'],
+  'by address, its pull request on the next line': [`${BY_ADDRESS}\n${MAKE}`, 'HHHHHHHHHHHH', 'HHHHHHHHHHHH', 'HHHHHHHHHHHH', 'HHHHHHHHHHHH'],
+  'by name, twice': [`${P} || ${P}`, '+H++++++H++H', '+H++++++H++H', '++++++++++++', 'HHHHHHHHHHHH'],
+  'by name, then by address': [`${P} || ${BY_ADDRESS}`, '+H++++++H++H', 'HHHHHHHHHHHH', '++++++++++++', 'HHHHHHHHHHHH'],
+  'by address, then by name': [`${BY_ADDRESS} || ${P}`, '+H++++++H++H', 'HHHHHHHHHHHH', '++++++++++++', 'HHHHHHHHHHHH'],
+  'behind a change of folder': [w => `cd "${w.work.replaceAll('\\', '/')}" && ${P}`, '+H++++++H++H', '+H++++++H++H', '++++++++++++', 'HH+HHHHHH+HH'],
+  'handed on': [`${P} 2>&1 | tail -5`, '+H++++++H++H', '+H++++++H++H', '++++++++++++', 'HH+HHHHHH+HH'],
+  'thrown away': [`${P} > /dev/null 2>&1`, '+H++++++H++H', '+H++++++H++H', '++++++++++++', 'HH+HHHHHH+HH'],
+  'in the background': [P, '+H++++++H++H', '.H++++++H++H', '++++++++++++', 'HHHHHHHHHHHH'],
+};
+const answered = (w, id, text, good = false) => w.answer(id, { message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: text, ...(good ? {} : { is_error: true }) }] } });
+const sentWith = (t, options, command, background = false) => { const w = logged(t, options); if (options.shallow) fs.writeFileSync(path.join(w.work, '.git', 'shallow'), `${A}\n`); fs.writeFileSync(path.join(w.work, 'body.md'), MADE_BODY); return [w, w.send(typeof command === 'string' ? command : command(w), { id: 'c1', background })]; };
+const nextGets = (w, message) => { const got = w.send(PUSH('feat-b'), { id: 'c2', message }); return /builds branch feat-typo/.test(got) ? 'H' : { passes: '+', 'not ended': '.' }[got] ?? got; };
+const CLONES = { whole: {}, 'depth 1': { fetch: ONE_BRANCH, shallow: true }, 'single branch': { fetch: ONE_BRANCH } };
+test('red-first (#1807 row 227): over every kind of clone, way of sending and answer, a tie is freed by git alone', t => {
+  const wrong = [], broken = [];
+  for (const [clone, options] of Object.entries(CLONES)) for (const [way, [command, ...cells]] of Object.entries(WAYS)) {
+    const [main, right] = cells.slice(clone === 'whole' ? 0 : 2), names = Object.keys(ANSWERS), background = way === 'in the background';
+    // The call is sent once; behind each answer the saved records, the log and the clone's notes are put back as they were then.
+    const [w, first] = sentWith(t, options, command, background), log = fs.readFileSync(w.chat.file), saved = `${w.home}-saved`, notes = path.join(w.work, '.git', 'refs', 'remotes', 'origin', 'feat-typo');
+    fs.cpSync(w.home, saved, { recursive: true });
+    const got = names.map(name => {
+      for (const at of [w.home, notes]) fs.rmSync(at, { recursive: true, force: true });
+      fs.cpSync(saved, w.home, { recursive: true }); fs.writeFileSync(w.chat.file, log);
+      const [text, there] = ANSWERS[name], direct = /no$|stopped/.test(name) && text && !/^Exit/.test(text);
+      if (there && clone === 'whole' && !['by address', 'a new pull request'].includes(way)) w.sent('feat-typo');
+      if (background && !direct) { w.behind('c1'); if (name !== 'none') w.notice('c1'); } else if (text !== undefined) answered(w, 'c1', text ?? 'x', text === null);
+      return first === 'passes' ? nextGets(w) : first;
+    });
+    if (got.join('') !== right) wrong.push(`${clone}, ${way}: ${got.join('')}`);
+    got.forEach((cell, at) => {
+      // (a) where main holds, this holds. (b) where only this holds, the clone is one of one branch, or the name goes out by name and by address.
+      if (main[at] === 'H' && cell !== 'H') broken.push(`(a) ${clone}, ${way}, ${names[at]}: ${cell}`);
+      if (cell === 'H' && main[at] !== 'H' && clone === 'whole' && !/by name.*by address|by address.*by name/.test(way)) broken.push(`(b) ${clone}, ${way}, ${names[at]}`);
+    });
+  }
+  assert.deepEqual({ wrong, broken }, { wrong: [], broken: [] });
+});
+
+// Git said no to a name, and then the branch is made and goes out, or nothing does: each call run by real git in a real clone, its remote a folder here.
+// What the next name gets in a whole clone, one of depth 1, one of a single branch and one with no fetch line: on main before this rule, and now.
+const LATER = {
+  nothing: [[], '++++', '++++'], 'a fetch': [['git fetch -q origin'], '++++', '++++'],
+  'made and sent as HEAD in one call': [['git switch -q -c NAME && git push -q -u origin HEAD'], 'HHHH', 'HHHH'], 'made in one call, sent as HEAD in the next': [['git switch -q -c NAME', 'git push -q -u origin HEAD'], 'HHHH', 'HHHH'],
+  'renamed and sent as HEAD in one call': [['git switch -q -c NAME-old && git branch -m NAME && git push -q -u origin HEAD'], 'HHHH', 'HHHH'], 'sent from a second folder': [['git worktree add -q -b NAME ../NAME && git -C ../NAME push -q -u origin HEAD'], 'HHHH', 'HHHH'],
+  'sent by a script': [['git switch -q -c NAME && bash ../send.sh'], 'HHHH', 'HHHH'], 'made and sent by its name': [['git switch -q -c NAME && git push -q -u origin NAME'], 'HHHH', 'HHHH'],
+  'an older line printed, then sent with no word': [['cat ../push.log; git switch -q -c NAME && git push -q origin NAME'], 'HHHH', 'HHHH'], 'sent from another name': [['git push -q origin HEAD:NAME'], 'H+++', 'HHHH'],
+};
+const GIT_ALONE = { ...process.env, GIT_CONFIG_GLOBAL: path.join(os.tmpdir(), 'no-such-config'), GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0', ...Object.fromEntries(['AUTHOR', 'COMMITTER'].flatMap(who => [[`GIT_${who}_NAME`, 'x'], [`GIT_${who}_EMAIL`, 'x@example.com']])) };
+test("red-first (#1807 row 227): git's no to a name frees no chat once that name is in the clone", t => {
+  const dir = scratch(t), origin = path.join(dir, 'app.git'), url = `file:///${origin.replaceAll('\\', '/').replace(/^\//, '')}`, wrong = [], broken = [];
+  const git = (cwd, ...args) => { const ran = spawnSync('git', args, { cwd, env: GIT_ALONE, encoding: 'utf8' }); return { failed: ran.status !== 0, text: `${ran.status ? `Exit code ${ran.status}\n` : ''}${ran.stdout}${ran.stderr}` }; };
+  const does = (...args) => { const ran = git(...args); assert.equal(ran.failed, false, ran.text); return ran.text; };
+  does(dir, 'init', '-q', '--bare', '-b', 'main', origin); does(dir, 'init', '-q', '-b', 'main', 'seed'); for (const made of [origin, path.join(dir, 'seed')]) quietGit(made);
+  does(path.join(dir, 'seed'), 'commit', '-q', '--allow-empty', '-m', 'a'); does(path.join(dir, 'seed'), 'push', '-q', origin, 'main');
+  Object.entries({ whole: [], 'depth 1': ['--depth', '1'], 'single branch': ['--single-branch'], 'no fetch line': [] }).forEach(([clone, options], k) => {
+    const work = path.join(dir, `work-${k}`, 'app'); does(dir, 'clone', '-q', ...options, url, work); quietGit(work); if (clone === 'no fetch line') does(work, 'config', '--unset-all', 'remote.origin.fetch');
+    Object.entries(LATER).forEach(([way, [calls, main, right]], n) => {
+      const w = logged(t, { at: work }), name = `feat-t${k}-${n}`, first = git(work, 'push', '-u', 'origin', name);
+      assert.equal(w.send(PUSH(name), { id: 'c0' }), 'passes'); answered(w, 'c0', first.text); assert.match(first.text, new RegExp(`^error: src refspec ${name} does not match any$`, 'm'));
+      calls.forEach((call, at) => {
+        const command = call.replaceAll('NAME', name); w.send(command, { id: `c${at + 1}` });
+        const ran = command.split(/ && |; /).map(step => (step.startsWith('cat ') ? first.text : does(work, ...(step.startsWith('bash ') ? 'push -q -u origin HEAD' : step.slice(4)).split(' '))));
+        answered(w, `c${at + 1}`, ran.join(''), true);
+      });
+      const said = w.send(PUSH('HEAD:feat-b'), { id: 'next' }), got = new RegExp(`builds branch ${name} `).test(said) ? 'H' : said === 'passes' ? '+' : said;
+      if (got !== right[k]) wrong.push(`${clone}, ${way}: ${got}`);
+      if (main[k] === 'H' && got !== 'H') broken.push(`(a) ${clone}, ${way}`);
+      if (got === 'H' && main[k] !== 'H' && clone === 'whole') broken.push(`(b) ${clone}, ${way}`);
+      if (got !== 'H' && does(origin, 'branch', '--list', name).trim()) broken.push(`on the remote, and let go: ${clone}, ${way}`);
+      does(work, 'switch', '-q', 'main');
+    });
+  });
+  assert.deepEqual({ wrong, broken }, { wrong: [], broken: [] });
+});
+
+// Git said no to the name in a clone of one branch; what stands there, and what came behind it, must hold the chat all the same.
+const makes = (w, file, text = `${A}\n`) => { const at = path.join(w.work, '.git', file); fs.mkdirSync(path.dirname(at), { recursive: true }); fs.writeFileSync(at, text); };
+const OTHER = w => (/already holds branch feat-typo/.test(w.other().call(bash(P)).deny) ? 'H' : 'passes');
+const AFTER_NO = {
+  // The look at the clone beside git's no: made and not sent; sent again with its answer lost; sent again and under way; refs that cannot be read.
+  'made here, not sent': w => { makes(w, 'refs/heads/feat-typo'); return nextGets(w); }, 'sent again, its answer lost': w => { w.send(P, { id: 'c3' }); answered(w, 'c3', LOST); return nextGets(w); },
+  'sent again, not ended': w => { w.send(P, { id: 'c3', message: 'c2' }); return nextGets(w, 'c2'); }, 'its older refs cannot be read': w => { fs.mkdirSync(path.join(w.work, '.git', 'packed-refs')); return nextGets(w); },
+  // Where the tie says to look: among the older refs; a note of the remote, fetched by hand; the newer store of refs; the clone is gone.
+  'among the older refs': w => { makes(w, 'packed-refs', `${A} refs/heads/feat-typo\n`); return nextGets(w); }, 'fetched by hand': w => { w.sent('feat-typo'); return nextGets(w); },
+  'the newer store of refs': w => { fs.mkdirSync(path.join(w.work, '.git', 'reftable')); return nextGets(w); }, 'its second folder has it': w => { makes(w, 'worktrees/two/HEAD', 'ref: refs/heads/feat-typo\n'); makes(w, 'refs/heads/feat-typo'); return nextGets(w); },
+  // Against another chat: after git's no; made here; under way again; the log is gone.
+  'another chat asks for it': OTHER, 'another chat asks, made here': w => { makes(w, 'refs/heads/feat-typo'); return OTHER(w); }, 'another chat asks, under way again': w => { w.send(P, { id: 'c3' }); return OTHER(w); }, 'another chat asks, the log is gone': w => { fs.rmSync(w.chat.file); return OTHER(w); },
+};
+test("break list (#1807 row 227): git's no to a name is not taken for good", t => {
+  const got = Object.entries(AFTER_NO).map(([name, then]) => { const [w] = sentWith(t, ONE, P); answered(w, 'c1', NO); return [name, then(w)]; });
+  assert.deepEqual(got.filter(([, cell]) => cell !== 'H'), []);
+});
+
+// The answers that once freed a chat and prove nothing, and for each place that lets a chat go four more that must hold; beside them the two that pass.
+const QUIET = `${MAKE} > /dev/null 2>&1`, LOST = 'pull request create failed: Post "https://api.github.com/graphql": EOF', WENT_ON = ANSWERS['stopped while it ran'][0];
+const ONE = CLONES['single branch'], ALL = CLONES.whole, NO = ANSWERS["git's no"][0];
+const HELD_STILL = [
+  ['a push by address that was stopped while it ran', ALL, BY_ADDRESS, WENT_ON], ['a new pull request that was stopped while it ran', ALL, MAKE, WENT_ON],
+  ["git's no to the push, the answer to the pull request lost", ALL, `${BY_ADDRESS}\n${MAKE}`, `${NO}\n${LOST}`], ["git's no to the push, the pull request's output thrown away", ALL, `${BY_ADDRESS}; ${QUIET}`, NO_NAME, true],
+  ['cut off behind a line of a hook of this side', ALL, BY_ADDRESS, 'Exit code 143\nCommand timed out after 2m 0s\nerror: src refspec other does not match any'],
+  ['two addresses, one took it with no word', ONE, 'git push -q origin feat-typo', "Exit code 1\nTo https://example.com/mirror.git\n ! [rejected]        feat-typo -> feat-typo (fetch first)"],
+  // git's line: not whole; the name up to date beside it; its pull request beside it; an answer with no text.
+  ['a line that only begins as git\'s', ONE, P, `Exit code 1\n${NO_NAME} of them`], ['and then up to date', ONE, P, `${NO_NAME}\nEverything up-to-date`, true], ['and its pull request', ONE, P, `${NO_NAME}\nhttps://github.com/acme/app/pull/7`, true], ['an answer that cannot be read', ONE, P, [{ type: 'image' }]],
+  // The name shown on GitHub beside git's line: sent by a script, in a list, by a fetch.
+  ['and then its arrow', ONE, `${P}; bash send.sh`, `${NO_NAME}\n${LANDED.replace('feat-typo ->', 'HEAD ->')}`, true], ['and then in a list', ONE, `${P}; git ls-remote origin`, `${NO_NAME}\n${A}\trefs/heads/feat-typo`, true], ['and then a fetch brings it', ONE, `${P}; git fetch origin feat-typo`, `${NO_NAME}\n * [new branch]      feat-typo -> origin/feat-typo`, true],
+  // The one push of a call: another name here; again under another name; a pull request beside it; a name on its next line.
+  ['sent from another name', ONE, 'git push origin feat-x:feat-typo', NO], ['sent again from another name', ONE, `${P}; git push origin HEAD:feat-typo`, NO], ['a pull request beside it', ONE, `${P}; ${QUIET}`, NO_NAME, true], ['a name on the next line', ONE, 'git push origin \\\nfeat-typo', NO],
+  // A new pull request: GitHub's own no; before a push by address; behind git's no by address with &&; with no answer.
+  ["GitHub's own no", ALL, MAKE, 'pull request create failed: GraphQL: No commits between main and feat-typo (createPullRequest)'], ['before a push by address', ALL, `${MAKE}; ${BY_ADDRESS}`, NO], ["behind git's no, joined", ALL, `${BY_ADDRESS} && ${MAKE}`, NO], ['with no answer', ALL, MAKE, undefined],
+  // By address: git's own no; before the same by name; over ssh; its answer not there.
+  ["by address, git's no", ALL, BY_ADDRESS, NO], ['by address and then by name', ALL, `${BY_ADDRESS}; ${P}`, NO], ['over ssh', ALL, 'git push ssh://git@github.com/acme/app.git feat-typo', NO], ['by address, no answer', ALL, BY_ADDRESS, undefined],
+  // Words that were on the list: no host; gh's own; another check; the app.
+  ['no host, by address', ALL, BY_ADDRESS, ANSWERS['no host'][0]], ['no host, gh', ALL, MAKE, 'error connecting to api.github.com'], ['another check, by address', ALL, BY_ADDRESS, 'PreToolUse:Bash hook error: not now'], ['the app, by address', ALL, BY_ADDRESS, 'The server-side auto mode classifier gave no verdict'],
+];
+test('red-first (#1807 row 227): no answer but git\'s own no to that name frees a chat', t => {
+  const gets = ([, options, command, text, good]) => { const [w, first] = sentWith(t, options, command); if (text !== undefined) answered(w, 'c1', text, good); return first === 'passes' ? nextGets(w) : first; };
+  assert.deepEqual(HELD_STILL.filter(row => !['H', '.'].includes(gets(row))).map(([name]) => name), []);
+  assert.equal(gets(['', ONE, P, NO]), '+');
+  assert.equal(require('../scripts/toolkit-transcript-tail.cjs').notSent(path.join(scratch(t), 'none.jsonl'), { call: 'c1', branch: 'feat-typo' }), false);
+  assert.equal(gets(['', ALL, `${P} && ${MAKE}`, NO]), '+');
+});
+
+test('the refusal behind a push the chat itself sent to the background names the hour it counts as running', t => {
+  const word = background => { const w = logged(t); w.send(PUSH('HEAD:feat-typo'), { id: 'c1', background }); w.behind('c1'); return w.chat.call({ ...bash(PUSH('feat-b')), tool_use_id: 'c2' }).deny; };
+  assert.match(word(true), /send this one again \(an hour after it was sent, where no notice of its end came\)\. If it took/);
+  assert.match(word(false), /send this one again\. If it took/);
+});
+
 // #1807 row 219 (toolkit-gate-brief.cjs): a `Job:` line is passed over only where the page reader is sure that it is quoted. In a
 // brief the careful answer is to read it: nobody is asked, and a line passed over is a check not made (PR 2514 G2 M1).
 test('red-first and break list (#1807 row 219): a Job line that is quoted for certain is no job, and every other one is the brief\'s own', t => {
@@ -358,9 +603,9 @@ test('red-first and break list (#1807 row 219): a Job line that is quoted for ce
     'two of them': `${F}\nJob: PR 5\n${F}\n\n<!--\nJob: PR 6\n-->`,
   };
   for (const [name, text] of Object.entries(QUOTED)) {
-    assert.deepEqual([job(text), read(text).jobQuoted], [null, true], name);
+    assert.deepEqual([job(text), read(text).quoted], [null, ['Job']], name);
     assert.equal(givesJob(text), false, `${name}: gives no work`);
-    for (const [both, over] of [[`${text}\n\nJob: PR 9`, true], [`Job: PR 9\n${text}`, undefined]]) assert.deepEqual([job(both), read(both).jobQuoted], ['PR 9', over], `${name}: beside the brief's own line`);
+    for (const [both, over] of [[`${text}\n\nJob: PR 9`, ['Job']], [`Job: PR 9\n${text}`, []]]) assert.deepEqual([job(both), read(both).quoted], ['PR 9', over], `${name}: beside the brief's own line`);
   }
   // A block that never ends takes the rest of the page with it, as GitHub draws it.
   assert.equal(job(`${F}\nold brief\n  ${F} end\nJob: PR 5`), null);
@@ -434,18 +679,21 @@ test('red-first (#1807 row 219): wherever an order is passed over as quoted, the
       const deny = route.preToolUse({ session_id: `cli-${id}`, transcript_path: file, cwd: folder, effort: { level: EFFORT[gate] }, ...call }, { environment: { CLAUDE_CODE_HOST_SESSION_ID: id }, registry, notes, gateChats: new chats.GateChats({ directory: home, now: () => NOW }) });
       return { deny, word: deny || (notes.length ? said(notes) : '') };
     };
+    // The order is passed over where it stands first; with no other gate line outside a quote, the chat is no gate chat.
+    const over = QUOTED.includes(form) && !(other?.[0] === 'above' && !other[1]), open_ = form === 'behind a block that is never closed', lost = over && (open_ || !other || Boolean(other[1]));
     // A chat with no gate line is no review chat, and stamps its verdict so.
-    const line = name => new RegExp(`^[ \\t]*${name}: (.*)$`, 'm').exec(text)?.[1] ?? null, stamped = call => (line('Gate') ? call : JSON.parse(JSON.stringify(call).replace(/Route: host-verified [^\\]*/, 'Route: UNVERIFIED')));
+    const line = name => new RegExp(`^[ \\t]*${name}: (.*)$`, 'm').exec(text)?.[1] ?? null, stamped = call => (line('Gate') && !lost ? call : JSON.parse(JSON.stringify(call).replace(/Route: host-verified [^\\]*/, 'Route: UNVERIFIED')));
     const answers = Object.entries(CALLS[gate]).map(([name, call]) => [name, ask(stamped(call))]), passed = answers.filter(([, answer]) => !answer.deny).map(([name]) => name);
     const checked = passed.length === answers.length ? 'none' : passed.join(' and ');
     // What main checks: the first Job line that stands in the brief, quoted or not; a G0 whose line names none goes by its Assignment.
     const first = JOBS[gate].indexOf(line('Job'));
     const main = gate === 'G1' || !line('Gate') ? 'none' : ['own', 'older'][first] ?? (gate === 'G2' ? 'none' : line('Assignment') === 'g0-1790-given' ? 'given' : 'older given');
-    const over = QUOTED.includes(form) && other?.[0] !== 'above';
-    const open_ = form === 'behind a block that is never closed', stands = { own: JOBS[gate][0], older: JOBS[gate][1] }[checked];
-    const right = !over ? main : open_ || !other || other[1] ? (gate === 'G0' ? 'given' : 'none') : gate === 'G1' ? 'none' : 'older';
-    const word = `the first \`Job:\` line of this chat's brief stands in a code block or a comment, where none counts, so this ${gate} call was checked against ${stands ? `\`Job: ${stands}\` instead` : 'no `Job:` line'}.`;
-    const silent = answers.filter(([, answer]) => over !== answer.word.includes(word)).map(([name]) => name);
+    const stands = { own: JOBS[gate][0], older: JOBS[gate][1] }[checked];
+    const right = !over ? main : lost || gate === 'G1' ? 'none' : 'older';
+    const top = other?.[0] === 'above' ? '`Gate:`, `Route:` and `Assignment:`' : '`Gate:`, `Route:`, `Assignment:` and `Job:`', where = 'of this chat\'s brief stand in a code block or a comment, where none counts';
+    const words = lost ? [`the first ${top} lines ${where}, so this chat is no gate chat and its call was checked against no gate.`]
+      : [`the first \`Gate:\`, \`Route:\` and \`Assignment:\` lines ${where}, so this ${gate} call was checked without what stands there.`, `the first \`Job:\` line of this chat's brief stands in a code block or a comment, where none counts, so this ${gate} call was checked against ${stands ? `\`Job: ${stands}\` instead` : 'no `Job:` line'}.`];
+    const silent = answers.filter(([, answer]) => over !== (words.every(word => answer.word.includes(word)) || (!over && answer.word.includes('where none counts')))).map(([name]) => name);
     if (checked !== right || (checked !== main && !over) || silent.length) wrong.push(`${gate}, ${form}, ${beside}, ${opened}: main checks ${main}, here ${checked}, should be ${right}; the word is ${over ? 'missing' : 'said for nothing'} at: ${silent.join(', ') || '-'}`);
   }
   assert.equal(cells, 270);
@@ -458,7 +706,7 @@ test('break list (#1807 row 219): what a chat is told of an order that was passe
   const start = (gate, extra) => { const dir = scratch(t), home = path.join(dir, 'home'); fs.mkdirSync(home); return session(t, { gate, extra, folder: checkout(dir), home }); };
   const INSTEAD = /checked against `Job: PR 1700 at c{40}` instead\./, NONE = /checked against no `Job:` line\./, PASSED = /first `Job:` line of this chat's brief/;
   // The mark, by the lines of the brief.
-  const marked = text => briefFields(text.split(/\r?\n/)).jobQuoted === true;
+  const marked = text => briefFields(text.split(/\r?\n/)).quoted.includes('Job');
   for (const [name, text, want] of [
     ['plain', quoted, true], ['a second one behind it', `${quoted}\n${old}`, true], ['a second one in an open block', `${quoted}\n${F}\n${old}`, true], ['a second quoted one behind the own', `${own}\n${F}\n${old}\n${F}`, false],
     ['a line of words in front', `Job: see below.\n${quoted}`, false], ['no Job line', `${F}\nx\n${F}`, false], ['a name that only holds the word', `${F}\nMy Job: PR 5\n${F}\n${own}`, false],

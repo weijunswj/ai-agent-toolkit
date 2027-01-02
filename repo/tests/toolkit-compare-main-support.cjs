@@ -41,8 +41,9 @@ function pullRequest(files) {
   return root;
 }
 // The CI job on such a pull request, whose reader is main's own unless `now` says otherwise. `prepare` may move HEAD and then gives the body.
-async function job({ before = {}, now = {}, body = '', event = 'pull_request', base = 'HEAD^1', prepare = () => body }) {
-  let said = ''; const run = async (root, more) => ({ code: await runJob({ root, out: { write: text => { said += text; } }, environment: { GITHUB_EVENT_NAME: event, ...more } }), said }); if (event !== 'pull_request') return run('/none', {});
+// `pulls`: the descriptions of a train's members by their numbers.
+async function job({ before = {}, now = {}, body = '', event = 'pull_request', base = 'HEAD^1', prepare = () => body, pulls = {} }) {
+  let said = ''; const run = async (root, more) => ({ code: await runJob({ root, out: { write: text => { said += text; } }, environment: { GITHUB_EVENT_NAME: event, ...more }, readPull: number => { if (pulls[number] instanceof Error) throw pulls[number]; return pulls[number] ?? ''; } }), said }); if (event !== 'pull_request') return run('/none', {});
   const root = pullRequest({ before: { [SCOPE]: '{}', [TABLE]: table({ texts: 'cases' }), ...before }, now: { [READER]: before[READER] ?? reader(), ...now } });
   const git = (...args) => { const ran = spawnSync('git', ['-C', root, '-c', 'user.name=T', '-c', 'user.email=t@example.com', ...args], { encoding: 'utf8' }); assert.equal(ran.status, 0, ran.stderr); return ran.stdout.trim(); };
   return run(root, { PR_BODY: prepare(git, root), DIFF_BASE: base });

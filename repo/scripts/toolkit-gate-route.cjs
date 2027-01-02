@@ -82,7 +82,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const transcriptHead = require('./toolkit-transcript-head.cjs');
-const { briefFields, declaredGate } = require('./toolkit-gate-brief.cjs');
+const { briefFields, declaredGate, noteLines, passedOver, quotedLines } = require('./toolkit-gate-brief.cjs');
 
 // The variables that hold a chat's session id in its own shell.
 const SESSION_VARIABLES = ['CLAUDE_CODE_SESSION_ID', 'TOOLKIT_HOST_SESSION'];
@@ -320,12 +320,12 @@ function beforeRelay(text, at) {
 // it, and the started session reads it after the host's own lines, so a session-context tag or a spawn relay at
 // its start is text.
 function parseBrief(text, { opening = true } = {}) {
-  const out = { gate: null, route: null, override: null, assignment: null, job: null, agentUat: null, wording: false, held: false, relay: false };
+  const out = { ...briefFields([]), relay: false };
   if (typeof text !== 'string') return out;
   // The host puts its own relay after the session context it opens the message with, so a spawn relay
   // written inside that context (project instructions, a shared file) is never the opening's relay.
   const leading = opening ? hostContexts(text) : [];
-  const spawn = spawnRelay(text, leading);
+  let spawn = spawnRelay(text, leading), next;
   // No host relay (a cloud Projects thread a mention or a person opens, a desktop side session, a plain
   // prompt): the session context is the host's and never a brief, so only the text after it is read. A
   // context opener left at its start (one the host never closed, or a block the leading run does not take)
@@ -339,18 +339,25 @@ function parseBrief(text, { opening = true } = {}) {
   // coordinator's note decides, read from <note> to the last </note>, with any relay it quotes removed, so
   // no Gate or Route line quoted in the note, after the relay or in the session context (project
   // instructions included) can change the gate. A launcher's brief never holds the host's relay: the started
-  // session reads it after the host's own lines, so there the relay is quoted.
-  if (opening && !beforeRelay(text, spawn.index)) {
+  // session reads it after the host's own lines, so there the relay is quoted. The host sets its tag in by nothing.
+  if (opening && !/^ {4}$|\t$/.test(text.slice(Math.max(0, spawn.index - 4), spawn.index)) && !beforeRelay(text, spawn.index)) {
     const open = text.indexOf('<note>', spawn.index) + '<note>'.length;
     const note = withoutRelays(text.slice(open, text.lastIndexOf('</note>')));
-    return { ...out, ...briefFields(note.split(/\r?\n/)), relay: true };
+    return { ...out, ...briefFields(noteLines(note)), relay: true };
   }
+  // Any other relay that stands quoted for certain is passed over, as its lines are. What stands behind it may be set in as a note is.
+  const page = withoutContexts(text).replaceAll('<note>', '<note>\n'), marks = quotedLines(page.split(/\r?\n/)), skip = [];
+  while ((next = spawnRelay(page, skip)) && marks[page.slice(0, next.index).split('\n').length - 1]) skip.push([next.index, next.end]);
+  const end = (skip.length && /^[\s\S]*<\/relay>(?:\s*(?:`{3,}|~{3,}|-->))?[^\n]*/.exec(page)?.[0].length) || 0;
+  if (skip.length && !next) return { ...out, ...briefFields([...page.slice(0, end).split(/\r?\n/), ...noteLines(page.slice(end))]) };
+  if (skip.length) [text, spawn] = [page, next];
   // Otherwise the message is a brief that quotes a relay: a brief that declares a gate itself (a Gate line
   // naming one, with a Route line) is read as written, without the quoted relay; else the relay's note.
   const after = text.slice(spawn.end).replace(/^[\s\S]*?<\/relay>/, '');
   const own = briefFields(withoutContexts(`${text.slice(0, spawn.index)}\n${after}`).split(/\r?\n/));
   if (typeof own.gate === 'string' && own.gate !== 'none' && own.route !== null) return { ...out, ...own };
-  const quoted = briefFields(spawn.note.split(/\r?\n/));
+  const quoted = briefFields(noteLines(spawn.note));
+  if (skip.length) quoted.quoted = [...new Set([...own.quoted, ...quoted.quoted])];
   // A brief whose own Gate line names a gate but has no Route line keeps it when the quoted note declares
   // no gate: no gate either way, and the launch check still asks for the Route line.
   if (typeof own.gate === 'string' && own.gate !== 'none' && !declaredGate({ ...quoted, relay: true })) return { ...out, ...own };
@@ -448,8 +455,13 @@ function evaluate({ input = {}, environment = process.env, registry, transcript,
   let gate = declaredGate(brief);
   if (marked && gate && marked !== gate) return refuse(marked, `the launcher marked this session ${marked} but its brief says Gate: ${gate}. Launch it again with one role.`);
   gate = marked || gate;
-  if (!gate) return { gate: null, stamp: 'Route: UNVERIFIED' };
-  const job = { job: brief.job, jobQuoted: brief.jobQuoted, assignment: brief.assignment };
+  // The lines passed over as quoted, but for the Job line, which GateChats.judge tells.
+  const over = brief.quoted.filter(name => name !== 'Job');
+  if (!gate) {
+    const lost = (over.includes('Gate') || (typeof brief.gate === 'string' && brief.gate !== 'none')) && (over.includes('Route') || brief.relay || brief.route);
+    return { gate: null, stamp: 'Route: UNVERIFIED', ...(lost ? { brief: { over: brief.quoted } } : {}) };
+  }
+  const job = { job: brief.job, jobQuoted: brief.quoted.includes('Job'), assignment: brief.assignment, over };
   if (brief.override === null && !brief.route && marked && !brief.gate) return { gate, stamp: 'Route: UNVERIFIED', brief: job };
   const checked = checkBriefRoute(registry, gate, brief, { settings, retired: true, now });
   if (checked.problem) return refuse(gate, checked.problem);
@@ -610,7 +622,7 @@ function stampProblem(input, decision) {
     if (decision.helper) return `a helper does not post a Toolkit-G2 verdict. Its ${decision.gate} session posts its own.`;
     if (decision.gate && decision.gate !== 'G2') return `a ${decision.gate} session does not post a Toolkit-G2 verdict. A G2 session on the reviewer route does.`;
     if (decision.gate === 'G2' && after !== expected) return `the line after the Toolkit-G2 verdict line must be this session's route stamp, exactly:\n${expected}`;
-    if (!decision.gate && !/^Route: UNVERIFIED\b/.test(after)) return `this session is not a declared G2 (no \`Gate: G2\` brief line or launcher mark), so its verdict's next line must be \`Route: UNVERIFIED\`. Only a hooked gate session on its pin can stamp a verified route.`;
+    if (!decision.gate && !/^Route: UNVERIFIED\b/.test(after)) return `this session is not a declared G2 (${decision.brief?.over ? `${passedOver(decision.brief.over)}, and it has no launcher mark` : 'no `Gate: G2` brief line or launcher mark'}), so its verdict's next line must be \`Route: UNVERIFIED\`. Only a hooked gate session on its pin can stamp a verified route.`;
     const block = blockProblem(text, shell && !texts.read.has(text));
     if (block) return block;
   }
@@ -622,18 +634,19 @@ function stampProblem(input, decision) {
   return null;
 }
 
-// The governance hook's PreToolUse answer: a refusal reason, or null. A declared gate whose check
-// fails refuses its state-changing tools; anything else that fails lets the call through.
+// The governance hook's PreToolUse answer: a refusal reason, or null. A launcher-marked gate whose check
+// fails refuses its state-changing tools; any other call then gets the gate chat check's own answer for one
+// it could not judge (unjudged).
 function preToolUse(input, { environment = process.env, registry, notes = [], gateChats } = {}) {
   const name = String(input && input.tool_name || '');
   if (!STATE_CHANGING.test(name) || REPORT_TOOLS.test(name)) return null;
   let decision;
   try { decision = evaluate({ input, environment, registry }); } catch (error) {
     const marked = ['G0', 'G1', 'G2'].includes(environment.TOOLKIT_GATE_ROLE);
-    return marked ? `Toolkit gate route check: the check failed (${error.message}), so this gate's tools are refused until it works. Run setup toolkit to repair the plugin.` : null;
+    return marked ? `Toolkit gate route check: the check failed (${error.message}), so this gate's tools are refused until it works. Run setup toolkit to repair the plugin.` : unjudgedChat(input, error, notes);
   }
   if (decision.deny) return decision.deny;
-  try { const problem = stampProblem(input, decision); if (problem) return `Toolkit gate route check: ${problem}`; } catch { return decision.gate ? 'Toolkit gate route check: this write could not be read for its route stamp, so it is refused. Retry it with the body inline.' : null; }
+  try { const problem = stampProblem(input, decision); if (problem) return `Toolkit gate route check: ${problem}`; } catch { if (decision.gate) return 'Toolkit gate route check: this write could not be read for its route stamp, so it is refused. Retry it with the body inline.'; }
   return gateChatProblem(input, decision, { environment, notes, gateChats });
 }
 
@@ -806,9 +819,10 @@ function chatEffects(input, verdicts) {
   const shellCall = require('./toolkit-shell-call.cjs');
   const call = shellCall.ShellCall.from(input, { shell: true });
   const shell = shellCall.shellOf(input, 'claude');
-  for (const target of require('./toolkit-attribution-guard.cjs').outgoingTargets(call.text, call.folder, shell)) {
+  const targets = require('./toolkit-attribution-guard.cjs').outgoingTargets(call.text, call.folder, shell), times = name => call.text.split(/[;|&\n]/).filter(part => /\bpush\b/.test(part) && part.includes(name)).length;
+  for (const target of targets) {
     if (target.pullRequest) effects.push({ kind: 'pr-create', folder: target.folder, repo: target.repo || '', head: target.sources[0] || '' });
-    else effects.push({ kind: 'push', folder: target.folder, remote: target.remote, destinations: target.destinations, all: target.all });
+    else effects.push({ kind: 'push', folder: target.folder, remote: target.remote, destinations: target.destinations, all: target.all, once: target.destinations.filter(name => targets.length === 1 && target.sources.includes(name) && times(name) === 1) });
   }
   for (const reading of shellCall.shellReadings(shell)) {
     // The reader keeps a backslash inside a bare word, which bash drops (`bi\nd` runs `bind`), so outside
@@ -845,7 +859,14 @@ const CHAT_GAVE_UP = {
   SHELL_READ_STUCK: `${CHAT_MAY_ACT} Toolkit's reader stopped moving on at one place in it, so Toolkit cannot tell which job it is for and it was refused. Write it as simpler commands, or put the text in a file first.`,
 };
 function gateChatProblem(input, decision, { environment = process.env, notes = [], gateChats } = {}) {
-  if (!['G0', 'G1', 'G2'].includes(decision.gate)) return null;
+  const over = decision.brief?.over ?? [];
+  const without = so => ({ text: `Toolkit gate chat check: ${passedOver(over)}, so ${so}.`, step: 'If that was this chat\'s own order, stop here and report it to the controller; else carry on.' });
+  if (!['G0', 'G1', 'G2'].includes(decision.gate)) {
+    let acts = true;
+    try { acts = !over.length || chatEffects(input, verdictHeads(input)).length > 0; } catch { /* What may act is told of. */ }
+    if (acts && over.length) notes.push(without('this chat is no gate chat and its call was checked against no gate'));
+    return null;
+  }
   try {
     const verdicts = decision.gate === 'G2' ? verdictHeads(input) : null;
     if (verdicts && verdicts.unread) return 'Toolkit gate chat check: this review chat posts a comment whose body Toolkit cannot read before it runs (a variable, a pipe, generated input or a file an earlier command of the same call may write), so it cannot tell whether this is a second verdict, and the call is refused. A literal --body, a $(cat <<\'EOF\' ...) heredoc or a literal heredoc on standard input can be read too. Write the text to a file in a call of its own, then run: gh pr comment <number> --body-file "<absolute path of the file you wrote>"';
@@ -855,20 +876,42 @@ function gateChatProblem(input, decision, { environment = process.env, notes = [
     const id = chatId(input, environment);
     const brief = decision.brief || {};
     const chats = gateChats || new policy.GateChats({ directory: require('./toolkit-user-state.cjs').userStateDirectory() });
-    const result = chats.judge({ chat: { id, host: 'claude-code', gate: decision.gate, job: policy.parseJob(brief.job), jobQuoted: brief.jobQuoted, assignment: brief.assignment }, effects });
-    notes.push(...(result.notes || []));
-    return result.deny || null;
-  } catch (error) {
-    const command = input && input.tool_input && input.tool_input.command;
-    if (error && Object.hasOwn(CHAT_GAVE_UP, error.code) && mayCarryChatEffect(command)) return CHAT_GAVE_UP[error.code];
-    // A possible second verdict refuses, as an unreadable record does (owner decision); the rest passes with a note.
-    let verdict = false;
-    if (decision.gate === 'G2') { try { const read = verdictHeads(input); verdict = read.unread || read.heads.length > 0; } catch { verdict = true; } }
-    if (verdict) return `Toolkit gate chat check: the check could not run (${error.message}), so a verdict that may be this review chat's second is refused. Run setup toolkit to repair the plugin; a fresh G2 chat posts this review.`;
-    notes.push({ text: `Toolkit gate chat check: the check could not run (${error.message}), so this ${decision.gate} call was let through unchecked.`,
-      step: 'Check yourself that the call was for this chat\'s own job, and name this in your return so the controller has Toolkit repaired.' });
+    const result = chats.judge({ chat: { id, host: 'claude-code', gate: decision.gate, job: policy.parseJob(brief.job), jobQuoted: brief.jobQuoted, assignment: brief.assignment,
+      call: input.tool_use_id ? { call: input.tool_use_id, background: input.tool_input?.run_in_background === true } : null,
+      runs: ({ call, at, background }) => require('./toolkit-transcript-tail.cjs').callRuns(input.transcript_path, { id: call, at, background }, chats.now()),
+      notSent: asked => require('./toolkit-transcript-tail.cjs').notSent(input.transcript_path, asked) }, effects });
+    const missed = over.length ? without(`this ${decision.gate} call was checked without what stands there`) : null;
+    if (result.deny) return missed ? `${result.deny} ${missed.text}` : result.deny;
+    notes.push(...(missed ? [missed] : []), ...(result.notes || []));
     return null;
-  }
+  } catch (error) { return unjudged(input, decision.gate, error, notes); }
+}
+
+// The answer for a chat whose route decision broke off. Its brief alone may still say which gate it is: no gate, no answer, as
+// for any such chat. A comment that gives a verdict is answered as a review's whoever posts it: its stamp was not checked either.
+function unjudgedChat(input, error, notes) {
+  let gate = 'gate chat', effects = null;
+  try { gate = declaredGate(parseBrief(readTranscript(input.transcript_path, { brief: true, served: false }).brief)); } catch { /* It may be any. */ }
+  if (gate !== 'gate chat' && !['G0', 'G1', 'G2'].includes(gate)) return null;
+  try {
+    const read = verdictHeads(input);
+    if (read.heads.length) gate = 'G2';
+    if (!read.unread) effects = chatEffects(input, read);
+  } catch { /* What may act is answered. */ }
+  return effects?.length === 0 ? null : unjudged(input, gate, error, notes);
+}
+
+// The answer for a call the gate chat check could not judge.
+function unjudged(input, gate, error, notes) {
+  const command = input && input.tool_input && input.tool_input.command;
+  if (error && Object.hasOwn(CHAT_GAVE_UP, error.code) && mayCarryChatEffect(command)) return CHAT_GAVE_UP[error.code];
+  // A possible second verdict refuses, as an unreadable record does (owner decision); the rest passes with a note.
+  let verdict = false;
+  if (gate === 'G2') { try { const read = verdictHeads(input); verdict = read.unread || read.heads.length > 0; } catch { verdict = true; } }
+  if (verdict) return `Toolkit gate chat check: the check could not run (${error.message}), so a verdict that may be this review chat's second is refused. Run setup toolkit to repair the plugin; a fresh G2 chat posts this review.`;
+  notes.push({ text: `Toolkit gate chat check: the check could not run (${error.message}), so this ${gate} call was let through unchecked.`,
+    step: 'Check yourself that the call was for this chat\'s own job, and name this in your return so the controller has Toolkit repaired.' });
+  return null;
 }
 
 // ---- Train acceptance ----

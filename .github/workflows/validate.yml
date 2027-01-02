@@ -272,6 +272,13 @@ jobs:
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
+      - name: Read the descriptions of a merge train's members
+        timeout-minutes: 5
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          GH_TOKEN: ${{ github.token }}
+        run: node repo/scripts/toolkit-train-descriptions.cjs
+
       - name: Compare the checks with main
         timeout-minutes: 15
         env:
@@ -315,6 +322,13 @@ jobs:
           ROUTE_RUN_ID: ${{ needs.route.outputs.run_id }}
           NEEDS: ${{ toJSON(needs) }}
         run: node repo/scripts/ci-validate-route.cjs legs validate
+
+      - name: Read the descriptions of a merge train's members
+        timeout-minutes: 5
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          GH_TOKEN: ${{ github.token }}
+        run: node repo/scripts/toolkit-train-descriptions.cjs
 
       # The one gate list: `npm run validate:all` runs these same commands (repo/scripts/run-validation-gate.cjs),
       # with the Toolkit Tests checks in place of the last one and every test file run locally.

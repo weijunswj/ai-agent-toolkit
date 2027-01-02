@@ -80,6 +80,8 @@ function sortedObject(map) {
   return Object.fromEntries([...map.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
 }
 
+const gateIn = lines => (({ gate }) => (/^G[012]$/.test(gate) ? gate.toLowerCase() : null))(require('./toolkit-gate-brief.cjs').briefFields(lines));
+
 // The run type a session's opening messages show. The first coordinator relay's note, or a plain
 // prompt's first line, names the gate (`Gate: G0|G1|G2`); otherwise the thread title (the initiator
 // message of a wake, other than the host's own from="system" line) names a scheduled run or a merge
@@ -87,16 +89,16 @@ function sortedObject(map) {
 // project instructions that mention hourly runs, never counts.
 function classifyRunType(texts) {
   const list = Array.isArray(texts) ? texts.filter((text) => typeof text === 'string') : [];
-  const relay = list.find((text) => text.includes('<relay from="coordinator"'));
+  const relay = list.find((text) => text.includes('<relay from="coordinator"') && require('./toolkit-gate-route.cjs').parseBrief(text).relay);
   if (relay) {
     const note = /<note>([\s\S]*?)<\/note>/.exec(relay);
-    const gate = note && /^[ \t]*Gate:[ \t]*G([012])\b/m.exec(note[1]);
-    if (gate) return `g${gate[1]}`;
+    const gate = note && gateIn(require('./toolkit-gate-brief.cjs').noteLines(note[1]));
+    if (gate) return gate;
   } else {
     for (const text of list) {
       const first = text.split(/\r?\n/).find((line) => line.trim());
-      const gate = first && /^[ \t]*Gate:[ \t]*G([012])\b/.exec(first);
-      if (gate) return `g${gate[1]}`;
+      const gate = first && gateIn([first]);
+      if (gate) return gate;
     }
   }
   for (const text of list) {

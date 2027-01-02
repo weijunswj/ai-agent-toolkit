@@ -248,8 +248,8 @@ test('the controller core, every page and the gate rules name no harness; the ho
   assert.ok(section.includes("the spare starts at the controller's effort with its first turn held to `READY`"));
   // The exact held line, the one the route check and the owed check read (9-13 Dec: 70 refusals told parked
   // reviewers to ask for a fresh launch instead of replying READY).
-  const { FIRST_TURN_LINE, heldBrief } = require('../scripts/toolkit-gate-brief.cjs');
-  assert.ok(heldBrief(FIRST_TURN_LINE));
+  const { FIRST_TURN_LINE, briefFields } = require('../scripts/toolkit-gate-brief.cjs');
+  assert.ok(briefFields([FIRST_TURN_LINE]).held);
   assert.ok(section.includes(`(the brief line \`${FIRST_TURN_LINE}\`, which also makes its route check tell it to reply READY and wait, not to ask for a fresh launch, until its go-ahead)`));
   assert.ok(roles.includes('Its brief holds its first turn to READY (host contract).'));
   assert.doesNotMatch(section, /a builder's reviewer starts/);

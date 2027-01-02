@@ -119,7 +119,7 @@
 // green. "main_head" is the default branch's head, which "merge_bases" compares a train with.)
 // ("main_checks", "main_workflow_runs" and "main_statuses" are those at the default branch's head and
 // "main_committed_at" when that head was committed: a required check with no GitHub Actions run listed
-// counts as running for ten minutes after it, and with no time given the head is old, so none listed
+// counts as running for ten minutes after it and while a run of its own workflow is open, and with no time given the head is old, so none listed
 // means none running).
 
 const fs = require('node:fs');
@@ -144,12 +144,13 @@ const reviewCap = require('../../skills/github-program-reconciler/scripts/review
 const { carryReader } = require('../../skills/github-program-reconciler/scripts/programme-owner-steps.cjs');
 const resolutionCheck = require('./toolkit-merge-resolution.cjs');
 const { KeptQuestions, KeptReads, OpenPullsRead } = require('./toolkit-landing-reads.cjs');
+const { levelAt } = require('./toolkit-version-at-merge.cjs');
 const { failedByOther } = require('../../skills/github-program-reconciler/scripts/owner-ask.cjs');
 const { OwnAccount, aboardProblems, readSignedIn } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');
 
 const { WriterStanding } = require('../../skills/github-program-reconciler/scripts/writer-standing.cjs');
 const { LandingKinds, inTurn, named } = require('./toolkit-landing-kinds.cjs');
-const { GitFacts } = require('./toolkit-owner-ask.cjs');
+const { GitFacts, OutOfTime } = require('./toolkit-owner-ask.cjs');
 
 const { VERDICT } = g2;
 // The commands its next steps name, by the managed checkout's absolute path (toolkit-landing-commands.cjs).
@@ -164,6 +165,7 @@ const TIERS = Object.freeze(['LIGHT', 'NORMAL', 'RISKY']);
 // and what those do not hold through REST; without it each fact is a read of its own. `keepIn` (the
 // registry options naming Toolkit's user-state) keeps the answers about exact commits for a retry (KeptReads).
 // With `landing` too, the { pr, head } one check is about, its retry asks for all it needed in one call (KeptQuestions).
+// With `own`, a list of heads, it makes the small read of that landing in place of the whole one, their checks with it.
 class GitHubFacts {
   #spawn;
   #batch = null;
@@ -174,15 +176,13 @@ class GitHubFacts {
   failedRead = null;
   // Whether a read was stopped at its time limit: this computer was too slow, and GitHub refused nothing.
   outOfTime = false;
-  // Whether a retry of this landing asks for what this check needed in one call.
-  goesOn = false;
-  constructor(repository, { spawn = spawnSync, batch = false, keepIn = null, landing = null } = {}) {
+  constructor(repository, { spawn = spawnSync, batch = false, keepIn = null, landing = null, own = null } = {}) {
     this.repository = repository;
     const run = keepIn ? new KeptReads(keepIn).spawn(spawn) : spawn;
     this.#spawn = (file, args, options) => this.#noted(args, run(file, args, options));
     // A batched read GitHub refused is read again through REST, so only one that did not finish is a failed read.
-    if (batch && keepIn && SHA40.test(landing?.head || '')) this.#questions = new KeptQuestions(keepIn, { repository, pr: landing.pr, head: landing.head });
-    if (batch) this.#batch = new OpenPullsRead({ repository, asked: this.#questions?.last(), tooMuch: () => this.#questions.tooMuch(), run: args => {
+    if (batch && keepIn && !own && SHA40.test(landing?.head || '')) this.#questions = new KeptQuestions(keepIn, { repository, pr: landing.pr, head: landing.head });
+    if (batch) this.#batch = new OpenPullsRead({ repository, pageText: reviewCap.taskPageText, ...(own ? { own: landing.pr, asked: { heads: own, tasks: [] } } : { asked: this.#questions?.last(), tooMuch: () => this.#questions.tooMuch() }), run: args => {
       const result = run('gh', args, { encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
       return result.error ? this.#noted(args, result) : result;
     } });
@@ -195,7 +195,7 @@ class GitHubFacts {
       this.#opened = this.#batch?.open() ?? null;
       if (this.#opened && this.#questions) {
         const asks = pull => this.#batch.files(pull.number)?.includes(VERSION_FILE) || g2.newestVerdict(this.#mine(pull.number))?.verdict === 'PASS';
-        this.goesOn = this.#questions.ask({ heads: this.#opened.pulls.filter(asks).map(pull => pull.head.sha), tasks: [...new Set(this.#tasksNamed())] });
+        this.#questions.ask({ heads: this.#opened.pulls.filter(asks).map(pull => pull.head.sha), tasks: [...new Set(this.#tasksNamed())] });
       }
     }
     return this.#opened;
@@ -453,7 +453,8 @@ function missingChecks(contexts, required, producers) {
 }
 
 // Whether main's CI is still running: a required check (every check when none is required) with a
-// deciding run or status not finished at the default branch's head, or with no GitHub Actions run there
+// deciding run or status not finished at the default branch's head, whose own workflow has a run there
+// that is not finished (required-checks.cjs checkResults), or with no GitHub Actions run there
 // yet while main's head is new (mainCheckMayStart, issue-closure.cjs). With none required and no run at
 // all yet, a new head counts as running too. `producers` is each required check's own workflow file
 // (missingChecks): only a run from it is the check's run, so a look-alike pass from another workflow
@@ -527,7 +528,7 @@ function judge(pull, facts, { required, producers, branch, held, tiers, registry
   if (!required.length) return { skip: 'the merged binding lists no required check, so nothing shows it passes CI: set the required checks (refresh governance)' };
   if (!(producers instanceof Map)) return { unread: true, skip: 'the default branch\'s workflow files could not be read here (git at the commit the merged binding was read from), so no required check reads passed: run refresh governance, then find again' };
   const missing = missingChecks(facts.checks(head), required, producers);
-  if (missing.length) return { skip: `required checks not green: ${missing.join(', ')}` };
+  if (missing.length) return { skip: `required checks not green: ${missing.join(', ')}`, checks: true };
   const body = String(pull.body || '');
   const uatState = uatVerdict(body);
   if (!uatState.mergeable) {
@@ -947,6 +948,8 @@ class LandingSurvey {
   // `deadline` ends a hook call's reads (performance.now()).
   constructor(cwd, { facts, maxMembers, registryOptions = {}, deadline }) {
     const { repository } = facts;
+    this.noBump = head => !fs.existsSync(path.join(cwd, 'repo', 'scripts', 'bump-version.cjs')) || levelAt(cwd, head) === 'none';
+    this.began = Date.now();
     const binding = this.binding = governance.mergedBinding(cwd, registryOptions);
     this.required = binding ? [...binding.required_checks] : [];
     // Each required check passes only from its own workflow file on the default branch (required-checks.cjs).
@@ -997,19 +1000,23 @@ class LandingSurvey {
   ready(pull) {
     return this.#once(this.#ready, pull, () => {
       const judged = this.judged(pull), failed = judged.member && failedReview(pull, this.facts, this.account);
-      return failed && !this.#mayComeAlong(pull) ? failed : judged;
+      if (!failed) return judged;
+      const along = this.#mayComeAlong(pull);
+      if (this.facts.outOfTime) throw new OutOfTime();
+      return along ? judged : failed;
     });
   }
 
   // Whether work of `pull` may land with another open one that is a train, ready or not readable: false only where git here shows for each
   // that it holds none (it stands beside `pull`, or `pull` is built further on it). A shallow folder shows no commit whole.
+  // Where the time ended first nobody knows, and that is said as that (OutOfTime), never as ready.
   #mayComeAlong({ number, head }) {
     const { git } = this, lands = other => mergeTrainMembers(other.body) || this.judged(other).member || this.unread(this.judged(other));
     try {
       const main = (this.#main ??= this.facts.mainChecks(this.branch)).head;
       return git.git(['rev-parse', '--is-shallow-repository']).trim() !== 'false' || this.pulls.some(other => other.number !== number && lands(other)
         && (!git.isHere(other.head.sha) || git.under(main, other.head.sha, [{ number, head: head.sha }]).length > 0));
-    } catch { return true; }
+    } catch (error) { if (error instanceof OutOfTime) throw error; return true; }
   }
 
   #once(answers, pull, read) {
@@ -1054,6 +1061,23 @@ class LandingSurvey {
     return (this.#running ??= mainRunning(this.#main.checks, this.required, { committedAt: this.#main.committedAt, producers: this.producers }));
   }
 
+  // Keeps the answer that `member` lands alone for its merge (KeptReads), as this survey read it.
+  keepAlone({ pr, head }) {
+    const others = this.pulls.filter(pull => pull.number !== pr).map(pull => ({ number: pull.number, head: pull.head.sha, updated: pull.updated_at, checks: this.judged(pull).checks === true }));
+    new KeptReads(this.registryOptions).keepAlone({ repository: this.facts.repository.toLowerCase(), pr, head }, { began: this.began, main: this.#mainHead, others });
+  }
+  get #mainHead() { return (this.#main ??= this.facts.mainChecks(this.branch)).head; }
+
+  // What changed since the finder's answer `said` (KeptReads) that #`number` lands alone: null for nothing. An edited
+  // or deleted comment on another pull request may leave the time GitHub gives for it as it was, and so does a changed
+  // task page: that can only change the route.
+  changedSince(said, number) {
+    if (this.#mainHead !== said.main) return 'main';
+    const line = entry => [entry.number, entry.head, entry.updated].join();
+    const now = this.pulls.filter(pull => pull.number !== number).map(pull => line({ number: pull.number, head: pull.head.sha, updated: pull.updated_at }));
+    return now.join('\n') === said.others.map(line).join('\n') && said.others.every(({ head, checks }) => !checks || missingChecks(this.facts.checks(head), this.required, this.producers).length) ? null : 'others';
+  }
+
   // How near the last train is to its merge, for a front train (one based on the default branch): { green, new_head }.
   //   green     its listed checks passed at its head and GitHub does not hold its merge back, so it takes no
   //             joiners (INT-TK1030-4 and -5). GitHub may require a check the merged binding does not list (train
@@ -1080,6 +1104,25 @@ class LandingSurvey {
   // Whether a listed check failed at `head`; one that could not be read did not.
   #listedFailed(head) { return failedAt(this.facts, head, this.required, this.producers); }
 
+  // Whether #`number` can merge as it is (landing-route.cjs): it holds the default branch's newest commit, and needs no
+  // version bump by the train's own rule (toolkit-merge-train.cjs trainBump). One that another account failed, or that brings
+  // the work of another ready one, does not: nobody would be told. Where that cannot be read, it is no.
+  asItIs(number) {
+    const pull = this.#pull(number), at = pull.head.sha, main = this.#mainHead, { git } = this;
+    try {
+      return git.mergeBases(main, at).includes(main) && this.noBump(at) && git.git(['rev-parse', '--is-shallow-repository']).trim() === 'false' && !failedReview(pull, this.facts, this.account) && !git.under(main, at, this.#othersReady(number)).length;
+    } catch (error) { if (error instanceof OutOfTime) throw error; return false; }
+  }
+
+  // What to do where another ready pull request is at the very same commit as #`number`, or null: no train boards both.
+  sameCommit(number) {
+    const [same] = this.#othersReady(number, ({ head }) => head.sha === this.#pull(number).head.sha);
+    return same ? `${named([number, same.number].sort((a, b) => a - b))} are at the very same commit, so merging one lands both: get any failed review of either answered, then close one of them or make it a draft` : null;
+  }
+  // The others that are ready, or may be: one whose readiness could not be read counts.
+  #othersReady(number, which = () => true) { return this.pulls.filter(pull => pull.number !== number && which(pull) && (this.ready(pull).member || this.unread(this.ready(pull)))).map(pull => ({ number: pull.number, head: pull.head.sha })); }
+  #pull(number) { return this.pulls.find(pull => pull.number === number); }
+
   // Whether `head` is known not to hold the default branch's head (a read that fails says nothing).
   #behind(head) {
     try {
@@ -1095,7 +1138,7 @@ class LandingSurvey {
     return landingRoute({ ...this.#state, lone: this.tip || !ready.length ? [] : this.#loneNow(), ready, nextTrain });
   }
 
-  get #state() { return { branch: this.branch, mainRunning: this.mainRunning, trains: this.trains, maxMembers: this.maxMembers }; }
+  get #state() { return { branch: this.branch, mainRunning: this.mainRunning, trains: this.trains, maxMembers: this.maxMembers, asItIs: number => this.asItIs(number) }; }
   #loneNow() { return (this.#lone ??= loneLandings(this.pulls, this.facts, this)); }
   #rows(numbers) { return numbers.map(number => ({ pr: number, head: this.pulls.find(pull => pull.number === number).head.sha, ...this.trains.find(train => train.pr === number) })); }
 
@@ -1164,8 +1207,9 @@ function find(cwd, options, maxMembers) {
   const repository = governance.remoteSlug(governance.readIdentity(cwd).remote);
   if (!repository) throw new Error('this folder has no github.com repository');
   const survey = new LandingSurvey(cwd, { facts: options.live ? new LiveFacts(options.live, repository) : new GitHubFacts(repository, { batch: true }), maxMembers, registryOptions: options.registryOptions });
-  const ready = [];
-  const answer = planned(cwd, options, { repository, survey, ready });
+  const ready = [], same = new Set();
+  const answer = planned(cwd, options, { repository, survey, ready, same });
+  answer.next = [...answer.next, ...[...same].map(line => `${line}, then run find again`)];
   const asks = ready.filter(member => member.asks).map(member => `#${member.pr} asks the owner: ${member.asks_for.join('; ')}`);
   const empty = survey.kinds.emptyEntries();
   const notes = empty === null ? ['whether each always-ask entry still covers a file could not be read here: run git fetch origin, then find again'] : empty.map(words => `"${words}" on the always-ask list covers no file on the default branch any more, so only its words still ask: propose the list again with its paths corrected`);
@@ -1173,7 +1217,7 @@ function find(cwd, options, maxMembers) {
   if (mixed.length) answer.next = [...answer.next, ...mixed];
   return { ...answer, ...(asks.length ? { asks } : {}), ...(notes.length ? { list_notes: notes } : {}) };
 }
-function planned(cwd, options, { repository, survey, ready }) {
+function planned(cwd, options, { repository, survey, ready, same }) {
   const { pulls } = survey;
   const skipped = [];
   const named = options.prs ? new Set(options.prs) : null;
@@ -1182,8 +1226,10 @@ function planned(cwd, options, { repository, survey, ready }) {
     if (mergeTrainMembers(pull.body)) { if (named) skipped.push(`#${pull.number}: a train pull request, not a member`); continue; }
     const ejected = survey.ejection(pull);
     const outcome = ejected ? { skip: ejected } : survey.ready(pull);
-    if (outcome.member) ready.push(outcome.member);
-    else skipped.push(`#${pull.number}: ${outcome.skip}`);
+    const twin = outcome.member && survey.sameCommit(pull.number);
+    if (twin) same.add(twin);
+    if (outcome.member && !twin) ready.push(outcome.member);
+    else skipped.push(`#${pull.number}: ${twin || outcome.skip}`);
   }
   for (const number of named ? [...named].sort((a, b) => a - b) : []) {
     if (!pulls.some(pull => pull.number === number)) skipped.push(`#${number}: not an open pull request here`);
@@ -1201,7 +1247,7 @@ function planned(cwd, options, { repository, survey, ready }) {
   if (order) plans = plan(order);
   const step = (plan, out) => {
     const answer = landingStep(plan, { ...options, out }, { survey, repository, ready, skipped });
-    return more && !order && plan.later.length ? { ...answer, next: [...answer.next, `the queue numbers could not be read, so the ${plan.board.length} lowest pull request numbers go first`] } : answer;
+    return more && !order && plan.later.length ? { ...answer, next: [...answer.next, `the queue numbers could not be read, so ${plan.board.length === 1 ? 'of those that can go first, the one with the lowest pull request number does' : `the ${plan.board.length} lowest pull request numbers go first`}`] } : answer;
   };
   if (plans.length === 1) return step(plans[0], options.out);
   // Both kinds are ready: a plan and a manifest each, the work that asks nobody first.
@@ -1233,10 +1279,13 @@ function landingStep(plan, options, { survey, repository, ready, skipped }) {
   }
   // One that would land alone is checked against the rest: the lone landing check refuses the merge and the
   // bump alike while another is ready, or while whether one is could not be read.
-  const beside = plan.route === 'LAND_ALONE' ? survey.otherReady(members[0].pr, plan.asks ?? null) : null;
+  let beside = plan.route === 'LAND_ALONE' ? survey.otherReady(members[0].pr, plan.asks ?? null) : null;
+  const first = beside && survey.asItIs(members[0].pr);
+  if (first) beside = null;
   if (!members.length || (plan.route === 'LAND_ALONE' && !beside)) {
+    if (members.length && !options.live) survey.keepAlone(members[0]);
     return { ok: true, written: false, ready: members.map(member => `#${member.pr}`), skipped, main_ci: mainCi,
-      next: members.length ? [`${landing.alone({ pr: members[0].pr, head: members[0].head, base: `origin/${branch}` })}: one ready pull request makes no train while nothing is landing`]
+      next: members.length ? [`${landing.alone({ pr: members[0].pr, head: members[0].head, base: `origin/${branch}` })}: ${first ? `it holds the newest ${branch} and needs no version bump, so it goes first${later.length ? `; run find again for ${later.join(', ')} once it landed` : ''}` : 'one ready pull request makes no train while nothing is landing'}`]
         : later.length ? [`train #${tip.pr} is full: ${later.join(', ')} start${later.length === 1 ? 's' : ''} the next train behind it (find --next-train)`] : [] };
   }
   if (!options.out) throw new Error('--out is required');
@@ -1251,7 +1300,7 @@ function landingStep(plan, options, { survey, repository, ready, skipped }) {
   const onto = tip ? { pr: tip.pr, branch: tip.branch, head: tip.head } : undefined;
   fs.writeFileSync(options.out, `${JSON.stringify({ repository, ...(onto ? { onto } : {}), members }, null, 2)}\n`);
   const next = [];
-  if (beside) next.push(`#${beside} is ready too, so #${members[0].pr} does not land alone. To land both as one train, run ${landing.train('find')}, alone, and follow its next step; if #${beside} is being held back, build this train, which holds only #${members[0].pr}`);
+  if (beside) next.push(`#${beside} is ready too, so #${members[0].pr} does not land alone. To land both, run ${landing.train('find')}, alone, and follow its next step; if #${beside} is being held back, build this train, which holds only #${members[0].pr}`);
   else if (!onto && members.length === 1) next.push(`#${members[0].pr} starts a train on main: ${state}, so it does not land alone; later ready pull requests join it until they finish`);
   if (onto) {
     if (plan.turn) next.push(`${inTurn(plan.turn)}, so it takes no joiners: this starts the next train behind it`);

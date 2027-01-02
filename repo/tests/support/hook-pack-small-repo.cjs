@@ -94,11 +94,12 @@ async function ask(command, files, body, from = base) {
   if (!made.has(key)) made.set(key, commit(files));
   return run(command, body, from);
 }
-async function run(command, body, from = base) {
+// `pulls`: the descriptions of a train's members by their numbers; one that is not there answers for every file.
+async function run(command, body, from = base, pulls = {}) {
   const bodyFile = path.join(root, 'body.md');
   fs.writeFileSync(bodyFile, body);
   let text = '';
-  const code = await pack.main([command, '--base', from, '--body-file', bodyFile], { write(chunk) { text += chunk; } });
+  const code = await pack.main([command, '--base', from, '--body-file', bodyFile], { write(chunk) { text += chunk; } }, { readPull: number => { const said = pulls[number] ?? changes('none small-hook.cjs, small-list.cjs, small-reader.cjs, small-words.cjs: x'); if (said instanceof Error) throw said; return said; } });
   return { code, text };
 }
 const FIX = '### Fixed\n\n- **Small:** beta is stopped.\n';

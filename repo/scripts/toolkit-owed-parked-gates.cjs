@@ -13,7 +13,7 @@
 // It reads only what it is given. It never starts, messages or archives anything, and it changes no lane, queue
 // number or merge approval. Accepted gap: a builder another chat or computer started is not this chat's to park for.
 
-const { NEXT_GATE, assignmentId, commitsIn, plainPrs, returnIn, taskOf } = require('./toolkit-owed-ready-line.cjs');
+const { NEXT_GATE, VERDICT_LINE, assignmentId, commitsIn, plainPrs, returnIn, taskOf } = require('./toolkit-owed-ready-line.cjs');
 const { FIRST_TURN_LINE } = require('./toolkit-gate-brief.cjs');
 const { BuildLinks, passedOn } = require('./toolkit-owed-builds.cjs');
 const { LaneOrder } = require('./toolkit-owed-lane-order.cjs');
@@ -46,7 +46,7 @@ const DEAD_REVIEW = 'Read each chat now, its last rows first. If it still works,
 // A review's verdict as its closing text gives it: the machine line, else its plain words (verdictWords). The verdict
 // on the pull request comes first, since 131 of 213 failed reviews of 30 days closed with no machine line (PR 2219 G2
 // H2).
-const VERDICT = /^verdict_requested:[ \t]*(PASS|FAIL)\b|\bToolkit-G2:[ \t]*(PASS|FAIL)\b/gm;
+const VERDICT = new RegExp(VERDICT_LINE.source, 'gm');
 const WORD = /\b(PASS|FAIL)(?:E?[DS])?\b|\b(?:(pass)(?:es|ed)?|(fail)(?:s|ed)?)\b/g;
 const CLAUSE = /[.;!?](?=[\s*)]|$)|\n|, (?:and|but|so|while) |\band (?=(?:PR )?#?\d|PRs? )/;
 const OF_REVIEW = /\b(?:G2s?|PRs?|pull requests?|(?:re-?)?review(?:ed|s)?|verdicts?|delta|round|train)\b/i;

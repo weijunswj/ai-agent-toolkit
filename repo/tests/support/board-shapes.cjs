@@ -40,10 +40,10 @@ function boardShapes(state, { at: T0, repository: REPO }) {
   }
 
   // The board facts for one task, built as the reader gives them: the clock, the journal time of the
-  // current assignment, the UNBLOCKED tasks and the finished ones.
+  // current assignment, the UNBLOCKED tasks and the finished ones; no wait is recorded for a row.
   function factsFor({ outcome, doc }, { now = T0, journal, unblocked = false, finished = [], fixOwed = null, owedMerged = new Map(), reviewHeld = new Map(), rowsDue = false, closeHanded = false } = {}) {
     const journals = new Map(journal !== undefined ? [[outcome.issue, new Map([[doc.gate.assignment.id, journal === null ? null : iso(journal)]])]] : []);
-    const facts = { now, journals, unblocked: new Set(unblocked ? [outcome.issue] : []), finished: new Set(finished), fixOwed, owedMerged, reviewHeld, rowsDue: new Set(rowsDue ? [outcome.issue] : []), closesHanded: new Set(closeHanded ? [outcome.issue] : []) };
+    const facts = { now, journals, unblocked: new Set(unblocked ? [outcome.issue] : []), finished: new Set(finished), fixOwed, owedMerged, reviewHeld, rowsDue: new Set(rowsDue ? [outcome.issue] : []), closesHanded: new Set(closeHanded ? [outcome.issue] : []), rowWaits: () => null };
     return withCycles(state, facts, { outcomes: [outcome] }, new Map([[outcome.issue, doc]]));
   }
 

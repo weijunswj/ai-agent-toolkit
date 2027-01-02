@@ -32,13 +32,26 @@ const OUT_OF_TIME = 'Toolkit ran out of its own time before reading all of it';
 
 // What could not be read; the message is said to the agent as it is.
 class Unread extends Error {}
+// The same where the time ended first.
+class OutOfTime extends Unread { constructor(message = OUT_OF_TIME) { super(message); } }
 
 // Gives the milliseconds one more read may take before `deadline` (performance.now), undefined for no limit, or
-// throws Unread.
-const timeLeft = deadline => () => {
+// throws OutOfTime where less than `floorMs` is left.
+const timeLeft = (deadline, floorMs = READ_FLOOR_MS) => () => {
   const left = deadline - globalThis.performance.now();
-  if (left < READ_FLOOR_MS) throw new Unread(OUT_OF_TIME);
+  if (left < floorMs) throw new OutOfTime();
   return left === Infinity ? undefined : Math.ceil(left);
+};
+
+// One GitHub read through `transport`, in the time `left` (timeLeft) gives it. One stopped at a time limit, the read's own
+// (programme-state.cjs GitHubTransport) or this call's, throws OutOfTime; any other failure is thrown as it came.
+const readWithin = (transport, left) => (method, endpoint, body) => {
+  const timeoutMs = left();
+  try { return transport().request(method, endpoint, body, { timeoutMs }); } catch (error) {
+    if (error?.details?.timed_out) throw new OutOfTime();
+    left();
+    throw error;
+  }
 };
 
 // What git here says of the commits that land: the train check's own reader, kept here so the check of a lone pull request
@@ -62,7 +75,7 @@ class GitFacts {
 
   git(args) {
     const run = this.spawn(args);
-    if (run.error?.code === 'ETIMEDOUT') throw new Unread(OUT_OF_TIME);
+    if (run.error?.code === 'ETIMEDOUT') throw new OutOfTime();
     if (run.error || run.status !== 0) throw new Unread(`git could not read its commits here (${args[0]})`);
     return run.stdout;
   }
@@ -137,7 +150,7 @@ class GitFacts {
   // with 1 on a conflict, the tree then holding the marked text.
   #mergedTree(commits) {
     const run = this.spawn(['merge-tree', '--write-tree', '-z', '--name-only', '--no-messages', ...commits]);
-    if (run.error?.code === 'ETIMEDOUT') throw new Unread(OUT_OF_TIME);
+    if (run.error?.code === 'ETIMEDOUT') throw new OutOfTime();
     const found = String(run.stdout || '').split('\0').filter(Boolean);
     if (run.error || (run.status !== 0 && run.status !== 1) || !SHA.test(found[0] || '')) throw new Unread('git could not read its commits here (merge-tree)');
     return found;
@@ -178,15 +191,14 @@ class GitFacts {
 // `reviews` is a function giving the merge train finder's readers of a review (standingProblem, carryReader,
 // taskPageText), and `memberTier` the train check's tier rule.
 class PullAsk {
-  #repository; #list; #account; #git; #transport; #left; #always; #facts; #reviews; #memberTier;
+  #repository; #list; #account; #git; #request; #always; #facts; #reviews; #memberTier;
 
   constructor({ repository, list, account, git, transport, facts = null, deadline = Infinity, always = [], reviews = null, memberTier }) {
     this.#repository = repository;
     this.#list = list;
     this.#account = account;
     this.#git = git;
-    this.#transport = transport;
-    this.#left = timeLeft(deadline);
+    this.#request = readWithin(transport, timeLeft(deadline));
     this.#always = always;
     this.#facts = facts;
     this.#reviews = reviews;
@@ -236,7 +248,7 @@ class PullAsk {
   // Only the signed-in account's reviews stand, so with no account read nobody can say that none does.
   #signedIn() {
     const account = this.#account();
-    if (!account.known) throw new Unread(`Toolkit could not read which GitHub account is signed in here: ${account.reason}`);
+    if (!account.known) throw new (account.late ? OutOfTime : Unread)(`Toolkit could not read which GitHub account is signed in here: ${account.reason}`);
     return account;
   }
 
@@ -278,12 +290,14 @@ class PullAsk {
     const request = (_method, endpoint) => {
       const unanswered = new Unread('GitHub did not answer the read of what changed since its last review');
       try {
-        const timeoutMs = this.#left();
-        let response;
-        try { response = this.#transport().request('GET', endpoint, undefined, { timeoutMs }); } catch { this.#left(); throw unanswered; }
+        const response = this.#request('GET', endpoint);
         if (response?.status !== 200 && response?.status !== 404) failed ??= unanswered;
         return response;
-      } catch (error) { failed ??= error; throw error; }
+      } catch (error) {
+        const why = error instanceof Unread ? error : unanswered;
+        failed ??= why;
+        throw why;
+      }
     };
     const { carryReader, taskPageText } = this.#reviews();
     const carries = carryReader({ repository: this.#repository, transport: { request } });
@@ -298,4 +312,4 @@ class PullAsk {
   }
 }
 
-module.exports = Object.freeze({ ENTRY, GitFacts, OUT_OF_TIME, PullAsk, READ_FLOOR_MS, Unread, timeLeft });
+module.exports = Object.freeze({ ENTRY, GitFacts, OUT_OF_TIME, OutOfTime, PullAsk, READ_FLOOR_MS, Unread, readWithin, timeLeft });
