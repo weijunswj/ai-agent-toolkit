@@ -42,7 +42,7 @@ const endsBlock = (until, text) => Boolean(until?.some(end => text.toLowerCase()
 const HTML_ALONE = new RegExp(`^${TAG}[ \\t]*$`);
 const FENCE = /^(`{3,}(?=[^`]*$)|~{3,})/;
 const FENCE_END = /^(`{3,}|~{3,})[ \t]*$/;
-const ATX = /^(#{1,6})(?:[ \t]+(.*)|)$/;
+const ATX = /^(#{1,6})(?:[ \t]+(?![ \t])(.*)|)$/;
 const SETEXT = /^(=+|-+)[ \t]*$/;
 const RULE = /^(?:(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}|(?:-[ \t]*){3,})$/;
 const TABLE_MARKS = /^\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*(?:\|[ \t]*)?$/;
@@ -863,7 +863,7 @@ class GitHubPage {
     const above = line.starts ? '' : [...reads(index - 1, -1, entry => entry.starts), this.lines.slice(0, index).findLast(entry => entry.starts)?.shown ?? ''].join('\n');
     const below = reads(index + 1, 1, entry => entry.starts).join('\n');
     const [over, under] = [above, below].map(text => text.replace(/`[^`]*`/g, '').replace(/\\./g, '').replace(/\[[^[\]]*\]/g, ''));
-    return line.aside || ((over.match(/~(?=[^\s~])/g) || []).length % 2 === 1 && /[^\s~]~/.test(under)) || (over.includes('[') && under.includes(']'));
+    return line.aside || ((over.match(/(?<!~)~+(?=[^\s~])/g) || []).length % 2 === 1 && /[^\s~]~/.test(under)) || (over.includes('[') && under.includes(']'));
   }
 }
 

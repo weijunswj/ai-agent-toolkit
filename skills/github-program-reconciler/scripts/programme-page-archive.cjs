@@ -56,7 +56,7 @@ const DEFINITION = /^ {0,3}\[([^\]\n]+)\]:[ \t]*\S/;
 const BLANK = /^[ \t]*$/;
 const TOP_HEADING = /^ {0,3}(#{1,6})(?:[ \t]|$)/;
 const TOP_UNDERLINE = /^ {0,3}(?:=+|-+)[ \t]*$/;
-const FENCE_OPEN = /^(`{3,}|~{3,})(.*)$/;
+const FENCE_OPEN = /^(`{3,}(?!`)|~{3,}(?!~))(.*)$/;
 const FENCE_CLOSE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
 // A fold open line's attributes hold no quote: an open quote would run on past the line end in
 // GitHub's HTML parser, through the next lines of rendered output.

@@ -24,7 +24,7 @@ const PR_KINDS = new Set(['done', 'part', 'undo']);
 // GitHub's closing words (close, closes, closed, fix, fixes, fixed, resolve, resolves, resolved), Completes
 // and Refs, before a list of `#n` or `owner/repo#n` references.
 const NAMED = /\b(?:refs|completes|close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b:?\s+((?:(?:[\w.-]+\/[\w.-]+)?#\d+(?:\s*(?:,|and)\s*)?)+)/gi;
-const REFERENCE = /(?:([\w.-]+\/[\w.-]+))?#(\d+)/g;
+const REFERENCE = /(?:(?<![\w.-])([\w.-]+\/[\w.-]+))?#(\d+)/g;
 
 // One `Rows` line: { task (a number or null for the bare form), none, items: [{ id, kind, to? }] }, or
 // null when it does not read. `record` allows the record-only kinds (dropped, moved).
@@ -305,7 +305,7 @@ function doneWhenList(text) {
     if (current && (!line.top || !line.text.trim())) { if (line.text.trim()) current.end = line.end; continue; }
     current = null;
   }
-  const texts = items.map(span => source.slice(span.start, span.end).replace(/\r\n?/g, '\n').replace(/[ \t]+$/gm, '').replace(/\n+$/, ''));
+  const texts = items.map(span => source.slice(span.start, span.end).replace(/\r\n?/g, '\n').replace(/(?<![ \t])[ \t]+$/gm, '').replace(/(?<!\n)\n+$/, ''));
   const digest = texts.length ? require('node:crypto').createHash('sha256').update(texts.join('\n')).digest('hex') : null;
   return { items: texts, spans: items, digest };
 }

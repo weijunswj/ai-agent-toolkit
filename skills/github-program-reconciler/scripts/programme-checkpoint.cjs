@@ -167,7 +167,7 @@ function parseReturnBlock(message) {
   const names = new Set();
   const lines = blocks.at(-1)[1].split(/\r?\n/).filter(line => line.trim());
   for (const line of lines) {
-    const [, indent, label, value] = /^(\s*)([A-Za-z][\w-]*)\s*:\s*(.*?)\s*$/.exec(line) || [];
+    const [, indent, label, value] = /^(\s*)([A-Za-z][\w-]*)\s*:\s*(?!\s)(.*?)(?:$|(?<!\s)\s*$)/.exec(line) || [];
     const name = label?.toLowerCase().replaceAll('-', '_');
     const own = RETURN_KEYS.includes(label);
     if (names.has(name)) return refused(`${RETURN_KEYS.includes(name) ? name : 'a name that is none of the five'} is given twice`);

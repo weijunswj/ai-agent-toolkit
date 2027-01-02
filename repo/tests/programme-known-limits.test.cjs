@@ -70,16 +70,16 @@ test('M4 rows 3 and 4: an entry holds only with one owner record on this task an
     ['a link to another record\'s comment', limit({ id: 'INT-TK421-77', comment: 900 }), /not the owner record INT-TK421-77/],
   ];
   for (const [name, entry, problem] of cases) {
-    const open = rows.openLimits(pageWith(entry), { issue: 10, repository: REPO, comments });
+    const open = rows.openLimits(pageWith(entry), { issue: 10, repository: REPO, prefix: 'INT-TK421-', comments });
     if (problem) assert.match(open[0]?.problem || '', problem, name);
     else assert.deepEqual(open, [], name);
   }
   // A SCOPE-CONFIRMED record is the owner's answer too.
   const scope = ownerRecord('INT-TK421-7', 'OWNER', 900, 'INT-TK421-7 SCOPE-CONFIRMED: the readers-first limits are approved');
-  assert.deepEqual(rows.openLimits(pageWith(limit()), { issue: 10, repository: REPO, comments: [scope] }), []);
+  assert.deepEqual(rows.openLimits(pageWith(limit()), { issue: 10, repository: REPO, prefix: 'INT-TK421-', comments: [scope] }), []);
   // Comments not given: the entry's own text decides. Comments read but missing the record: it does not hold.
-  assert.deepEqual(rows.openLimits(pageWith(limit()), { issue: 10, repository: REPO }), []);
-  assert.match(rows.openLimits(pageWith(limit()), { issue: 10, repository: REPO, comments: [] })[0].problem, /was not found/);
+  assert.deepEqual(rows.openLimits(pageWith(limit()), { issue: 10, repository: REPO, prefix: 'INT-TK421-' }), []);
+  assert.match(rows.openLimits(pageWith(limit()), { issue: 10, repository: REPO, prefix: 'INT-TK421-', comments: [] })[0].problem, /was not found/);
 });
 
 test('the limits reader: only a # or ## section, not in code or comments, nested items stay in their entry', () => {
@@ -94,7 +94,7 @@ test('the limits reader: only a # or ## section, not in code or comments, nested
 });
 
 test('the limits reader refuses hostile record and doc text (hostile-inputs)', () => {
-  const accepts = text => rows.openLimits(pageWith(text), { issue: 10, repository: REPO, comments: [ownerRecord()] }).length === 0
+  const accepts = text => rows.openLimits(pageWith(text), { issue: 10, repository: REPO, prefix: 'INT-TK421-', comments: [ownerRecord()] }).length === 0
     && rows.knownLimits(pageWith(text)).length === 1;
   assert.equal(accepts(limit()), true);
   const inId = hostile.cases(['line-breaks', 'invisible'], ['text']).map(shape => ({ id: `id-${shape.id}`, text: limit({ id: `INT-TK421${shape.text}-7` }) }));
@@ -119,14 +119,14 @@ test('PR 1941 G2 M1: a numbered item or a finding-shaped paragraph is an entry; 
     const entries = rows.knownLimits(pageWith(text));
     assert.equal(entries.length, 1, `${name}: read as an entry`);
     assert.notEqual(entries[0].problem, null, `${name}: does not hold`);
-    assert.equal(rows.openLimits(pageWith(text), { issue: 10, repository: REPO, comments: [ownerRecord()] }).length, 1, `${name}: counts as an open row`);
+    assert.equal(rows.openLimits(pageWith(text), { issue: 10, repository: REPO, prefix: 'INT-TK421-', comments: [ownerRecord()] }).length, 1, `${name}: counts as an open row`);
   }
   // A numbered item straight under an approved bullet is its own entry: it never takes that bullet's approval.
-  const mixed = rows.openLimits(pageWith(limit(), `1. ${unapproved}`), { issue: 10, repository: REPO, comments: [ownerRecord()] });
+  const mixed = rows.openLimits(pageWith(limit(), `1. ${unapproved}`), { issue: 10, repository: REPO, prefix: 'INT-TK421-', comments: [ownerRecord()] });
   assert.equal(mixed.length, 1, 'the numbered item does not hold');
   assert.match(mixed[0].text, /^\*\*PR 22 G2 L5/);
   // A numbered entry that is approved holds, as a bullet does; the opening sentence stays no entry.
-  assert.deepEqual(rows.openLimits(pageWith(`1. ${limit().slice(2)}`), { issue: 10, repository: REPO, comments: [ownerRecord()] }), []);
+  assert.deepEqual(rows.openLimits(pageWith(`1. ${limit().slice(2)}`), { issue: 10, repository: REPO, prefix: 'INT-TK421-', comments: [ownerRecord()] }), []);
   assert.equal(rows.knownLimits(pageWith(limit())).length, 1, 'the opening sentence is no entry');
 });
 
@@ -147,7 +147,7 @@ test('PR 1941 G2 L3: an approval inside an inline HTML comment never makes an en
   for (const [name, text] of [['one line', hidden], ['over several lines', split], ['a comment after a good entry', `${limit()} <!-- reviewed -->`]]) {
     const [entry] = rows.knownLimits(pageWith(text));
     assert.match(entry.problem || '', /HTML comment/, name);
-    assert.equal(rows.openLimits(pageWith(text), { issue: 10, repository: REPO, comments: [ownerRecord()] }).length, 1, `${name}: counts as an open row`);
+    assert.equal(rows.openLimits(pageWith(text), { issue: 10, repository: REPO, prefix: 'INT-TK421-', comments: [ownerRecord()] }).length, 1, `${name}: counts as an open row`);
   }
 });
 
@@ -305,14 +305,14 @@ test('PR 1941 G2 L5: a line or item that opens with a finding tag is its own ent
   ];
   for (const [name, text] of cases) {
     assert.equal(rows.knownLimits(pageWith(text)).length, 2, `${name}: two entries`);
-    const open = rows.openLimits(pageWith(text), { issue: 10, repository: REPO, comments });
+    const open = rows.openLimits(pageWith(text), { issue: 10, repository: REPO, prefix: 'INT-TK421-', comments });
     assert.equal(open.length, 1, `${name}: the unapproved one holds the close`);
     assert.match(open[0].text, /^\*\*PR 22 G2 L5/, name);
   }
   // Controls: an approved bullet keeps an untagged nested note and its wrapped lines, and still holds.
   const wrapped = `- **PR 22 G2 L4 (rare, no tested fix):** a rare shape no repository code has.\n  Approved: INT-TK421-7 (${link(10, 900)}).\n  Doc: repo/docs/FEATURE.md#known-limits\n  - a note under it`;
   assert.equal(rows.knownLimits(pageWith(wrapped)).length, 1, 'wrapped lines and an untagged note stay in their entry');
-  assert.deepEqual(rows.openLimits(pageWith(wrapped), { issue: 10, repository: REPO, comments }), []);
+  assert.deepEqual(rows.openLimits(pageWith(wrapped), { issue: 10, repository: REPO, prefix: 'INT-TK421-', comments }), []);
 });
 
 // PR 1941 G2 L6 (#1467): GitHub shows the text after a comment's `-->` on the same line, so both readers
@@ -322,7 +322,7 @@ test('PR 1941 G2 L6: text after a comment on the same line is an entry that neve
   const entries = rows.knownLimits(pageWith(text));
   assert.equal(entries.length, 1, 'read as an entry');
   assert.match(entries[0].problem || '', /HTML comment/);
-  assert.equal(rows.openLimits(pageWith(limit(), text), { issue: 10, repository: REPO, comments: [ownerRecord()] }).length, 1, 'it holds the close');
+  assert.equal(rows.openLimits(pageWith(limit(), text), { issue: 10, repository: REPO, prefix: 'INT-TK421-', comments: [ownerRecord()] }).length, 1, 'it holds the close');
   // A comment line with nothing after it is still no entry, and a comment that runs on stays hidden.
   assert.equal(rows.knownLimits(pageWith(limit(), '<!-- reviewed 9 Dec -->')).length, 1);
   assert.equal(rows.knownLimits(pageWith(limit(), '<!-- a note\n**PR 5 G2 L1:** inside the comment\n-->')).length, 1);
@@ -398,7 +398,7 @@ test('PR 1959 G2 L1: the text after a multi-line comment\'s closing --> is an en
   const entries = rows.knownLimits(page);
   assert.equal(entries.length, 2, 'the closing line is read as an entry');
   assert.match(entries[1].problem || '', /HTML comment/);
-  assert.equal(rows.openLimits(page, { issue: 10, repository: REPO, comments: [ownerRecord()] }).length, 1, 'it holds the close');
+  assert.equal(rows.openLimits(page, { issue: 10, repository: REPO, prefix: 'INT-TK421-', comments: [ownerRecord()] }).length, 1, 'it holds the close');
   // A full approval after the closing --> still never holds: hidden or half-hidden text never makes it hold.
   const approved = rows.knownLimits(pageWith('<!-- a note', `--> ${limit()}`));
   assert.equal(approved.length, 1);
@@ -534,7 +534,7 @@ test('PR 1975 G2 L1 and L2: the rows reader counts what GitHub\'s render of each
 });
 
 test('PR 1975 G2 L1 and L2: the limits reader reads the same comment shapes as the rows reader', () => {
-  const open = page => rows.openLimits(page, { issue: 10, repository: REPO, comments: [ownerRecord()] });
+  const open = page => rows.openLimits(page, { issue: 10, repository: REPO, prefix: 'INT-TK421-', comments: [ownerRecord()] });
   // An approval the page hides (a reopened comment) never holds, nor one shown after a `-->` (the render shows
   // only ` x`; the reader reads two entries that never hold, which only over-counts).
   const reopened = pageWith('<!-- a', '--> x <!-- b', `--> ${limit()}`);
@@ -574,7 +574,7 @@ test('PR 1987 G2 M1: after a reopened comment the rows reader counts what GitHub
 });
 
 test('PR 1987 G2 M1: after a reopened comment the limits reader holds what GitHub\'s render shows, and nothing it hides', () => {
-  const open = page => rows.openLimits(page, { issue: 10, repository: REPO, comments: [ownerRecord()] });
+  const open = page => rows.openLimits(page, { issue: 10, repository: REPO, prefix: 'INT-TK421-', comments: [ownerRecord()] });
   const unapproved = '- **PR 22 G2 L5 (rare):** not approved by anyone.';
   // The render shows the unapproved L5 after the hiding ends, so it stays open and holds the close.
   for (const [id, lines] of [

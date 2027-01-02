@@ -202,6 +202,19 @@ test('red-first (row 392): update says which blocker will not end by itself beca
   assert.throws(() => f.block(2, 'task #12: note: the audit rows'), /Write `task #12 row 5: \.\.\.`/);
 });
 
+test('red-first (row 438): update says that nothing in a note is waited for, only where the note reads like a condition', () => {
+  const f = fixture(), said = (...list) => f.block(2, ...list).note ?? null, word = text => `pr #20: note: ${text}`;
+  const line = named => `${named} ends by itself once met: nothing in its \`note:\` is waited for. If those words name something else to wait for, write that as a blocker of its own.`;
+  const CONDITIONS = ['the build starts once its removals have landed', 'it follows the final audit and the page', 'waits for the new release to finish', 'the code freeze lands first (INT-TK421-9); then the adapter', 'new features wait until it is complete', 'after the audit', 'the printer has to answer as well', 'needs #30 too', 'not unless the owner agrees'];
+  for (const text of CONDITIONS) { assert.equal(said(word(text)), line('"pr #20"'), text); said(); }
+  const PLAIN = ['the reader it needs', 'it comes first in the queue', 'old duplicate comments are deleted there', 'its steps are as follows', 'the same file as #30', 'see INT-TK421-77'];
+  for (const text of PLAIN) { assert.equal(said(word(text)), null, text); said(); }
+  // Each such blocker that this write adds is named, beside one that will not end by itself.
+  assert.equal(said(word('once it ships'), 'task #12 row 5: note: must be read', 'toolkit 9.9.9: note: the reader'), line('"pr #20", "task #12 row 5"'));
+  const both = said(word('once it ships'), 'toolkit 9.9.8: the reader', 'toolkit 9.9.7: note: then wait for the page');
+  assert.match(both, /^"toolkit 9\.9\.8" will not end by itself once met, .* a second wait is a blocker of its own\. "toolkit 9\.9\.7" ends by itself once met: /);
+});
+
 test('row 49: a page that could not be read writes nothing and says so', () => {
   const f = fixture();
   f.github.intercept(call => (call.method === 'GET' && /issues\/12$/.test(call.path) ? { status: 502, json: {} } : undefined));

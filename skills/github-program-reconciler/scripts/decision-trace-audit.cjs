@@ -140,8 +140,11 @@ function recordId(text, prefix) {
   if (!prefix || isArchiveComment(text)) return null;
   const source = String(text || '');
   const replaced = [...source.matchAll(SUPERSEDES)].map(match => [match.index, match.index + match[0].length]);
+  // Both go forward through the text, so each range is passed once.
+  let next = 0;
   for (let at = source.indexOf(prefix); at !== -1; at = source.indexOf(prefix, at + 1)) {
-    if (replaced.some(([start, end]) => at >= start && at < end)) continue;
+    while (replaced[next]?.[1] <= at) next += 1;
+    if (replaced[next]?.[0] <= at) continue;
     const digits = /^\d+/.exec(source.slice(at + prefix.length))?.[0];
     if (digits) return `${prefix}${digits}`;
   }
@@ -164,7 +167,7 @@ function recordFacts(people, recordPrefix) {
         if (!old || !commentOf.has(old)) continue;
         const by = records.get(String(comment.id)) || `comment ${comment.id}`;
         if (!supersededBy.has(old)) { supersededBy.set(old, by); supersededById.set(old, String(comment.id)); }
-        supersedes.set(String(comment.id), [...(supersedes.get(String(comment.id)) || []), old]);
+        if (!supersedes.get(String(comment.id))?.push(old)) supersedes.set(String(comment.id), [old]);
       }
     }
   }
@@ -305,7 +308,8 @@ function auditDecisionTraces({ body, comments, recordPrefix = null, threshold = 
 function commentSummary(text) {
   const visible = String(text || '').replace(/<!--[\s\S]*?(?:--!?>|$)/g, '');
   const first = visible.split('\n').map(line => line.replace(/[<>#*_`]/g, '').trim()).find(Boolean) || 'comment';
-  const plain = first.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/[[\]|]/g, ' ').replace(/\s+/g, ' ').trim();
+  const links = first.lastIndexOf(')') + 1;
+  const plain = (first.slice(0, links).replace(/\[([^[\]]*)\]\([^)]*\)/g, '$1') + first.slice(links)).replace(/[[\]|]/g, ' ').replace(/\s+/g, ' ').trim();
   return plain.length > 90 ? `${plain.slice(0, 87)}...` : plain;
 }
 
@@ -344,10 +348,10 @@ function repairedBody(body, unlinked, supersededUnmarked = [], base = '') {
   const text = String(body || '');
   const end = text.indexOf(INDEX_END);
   if (text.indexOf(INDEX_BEGIN) !== -1 && end !== -1) {
-    const before = text.slice(0, end).replace(/\s*$/, '');
+    const before = text.slice(0, end).trimEnd();
     return `${before}\n${lines.join('\n')}\n${text.slice(end)}`;
   }
-  return `${text.replace(/\s*$/, '')}\n\n<details><summary>Decision index</summary>\n\n${INDEX_BEGIN}\n${lines.join('\n')}\n${INDEX_END}\n\n</details>\n`;
+  return `${text.trimEnd()}\n\n<details><summary>Decision index</summary>\n\n${INDEX_BEGIN}\n${lines.join('\n')}\n${INDEX_END}\n\n</details>\n`;
 }
 
 const MAX_COMMENT_PAGES = 100;

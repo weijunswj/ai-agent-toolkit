@@ -28,7 +28,7 @@ const time = value => Date.parse(value ?? '');
 // (`INT-TK1808-16` where `INT-TK421-` counts). One a `SUPERSEDES=` names is the record replaced, not its own.
 const otherSeries = (text, prefix) => {
   const shape = value => value.replace(/\d+/g, '0');
-  return text.replace(/SUPERSEDES=[A-Za-z0-9._-]+/g, ' ').split(/[^A-Za-z0-9._-]+/).filter(word => word.length <= 60).map(word => /^(.*?)\d+[._-]*$/.exec(word)?.[1])
+  return text.replace(/SUPERSEDES=[A-Za-z0-9._-]+/g, ' ').split(/[^A-Za-z0-9._-]+/).filter(word => word.length <= 60).map(word => /^(.*?)(?<!\d)\d+[._-]*$/.exec(word)?.[1])
     .some(series => series && series !== prefix && shape(series) === shape(prefix));
 };
 const oldestFirst = (a, b) => (time(a.created_at) || 0) - (time(b.created_at) || 0) || Number(a.id) - Number(b.id);

@@ -111,7 +111,7 @@ function failedBoardings(body, comments = [], account = null) {
   const linesOf = text => String(text || '').split(/\r?\n/).map(line => line.trim());
   const ejected = line => {
     const named = /^Ejected: #(\d+) (?:at `?([0-9a-f]{12,40})\b)?/.exec(line);
-    return named ? [{ pr: Number(named[1]), head: named[2] || null, reason: /\((.+)\)(?=;|\.?$)/.exec(line)?.[1] || 'no reason recorded' }] : [];
+    return named ? [{ pr: Number(named[1]), head: named[2] || null, reason: /^[^(]*\((.+)\)(?=;|\.?$)/.exec(line)?.[1] || 'no reason recorded' }] : [];
   };
   const found = counted(comments, comment => account.wrote(comment) && linesOf(comment.body).some(line => ejected(line).length)).flatMap(comment => linesOf(comment.body).flatMap(ejected));
   const lines = linesOf(body);
