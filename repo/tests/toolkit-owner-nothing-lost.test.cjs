@@ -138,6 +138,11 @@ const PLACES = {
     [beside('- PR 9 stopped: the hall is dark.'), 'named', 'silent'],
     [beside('- PR 9 merged as well: the page no longer jumps.'), 'silent', 'silent'], [beside('- PR 8: the page no longer jumps.'), 'silent', 'silent'],
   ],
+  'a line on another pull request that asks, gives a day or tells of something else (row 364)': [
+    ...['- PR 9 is merged after your tap.', '- PR 9 is open, and the invoice is due on 3 January.', '- PR 9 merged, but the hall is dark.', '- PR 9 is merged tomorrow: the page is faster.', '- PR 9 waits for your tap.', '- PR 9 is merged once you reply.', '- PR 9 is on hold for the landlord.', '- Issue 9 stays open until Friday.', '- PR 9 closed; the lease ends next week.', '- PR 9 needs a signature.', '- PR 9 is open until the form is signed.', '- PR 9 merged too. The invoice is due on 3 January.', '- #9 is open, and the meter is out.', '- Also, PR 9 is open, but James is ill.'].map(line => [beside(line), 'named', 'silent']),
+    [landed('PR 9 is open, and the invoice is due on 3 January.'), 'named', 'silent'],
+    ...['- PR 9 is open.', '- PR 9 is still in review.', '- PR 9 landed too: the title shows again.', '- PR 9 waits for its checks.', '- PR 9 is blocked on its review.', '- PR 9 is on hold for PR 10.', '- PR 9 was closed.', '- PR 9 is a draft.', '- PR 9 is open: its review runs.', '- PR 9 is open, green and reviewed.', '- PR 9 is open, and its tests pass.', '- PR 9 is in review, and CI is green.', '- PR 9 merged on your tap.', '- PR 9 waits until its review ends.'].map(line => [beside(line), 'silent', 'silent']),
+  ],
   'a line under a heading that says what landed (row 354)': [
     [under('Merged PR 8 as 0123abc4:', "**Effect:** the split that broke PR 7 won't happen again."), 'silent', 'named'],
     [under(`**${HEAD}**`, "**Effect:** the split that broke PR 7 won't happen again.", '**Not watched yet:** the build image itself, now a row on #9.'), 'silent', 'named'],
@@ -369,6 +374,16 @@ const BREAKS = {
     ['a second one open', t => heard(t, needs(POINTER, '**The size:** choose an option below.')), BOXLESS, ''],
     ['its read failed: the box has no words', t => heard(t, needs(POINTER), box('')), BOXLESS, ''],
     ['right: the question stands in the reply', t => heard(t, `${needs(POINTER)}\n\nWhich colour do you want?`), ''],
+  ],
+  'a line on another pull request stays with its work (staysOnWork, THEY_LANDED)': [
+    ['plain: something that waits, in brackets', () => word(beside('- PR 9 is open (the form is unsigned).')), 'named', 'silent'],
+    ['a second ask behind their tap', () => word(beside('- PR 9 merged on your tap, and your signature is missing.')), 'named', 'silent'],
+    ['a second one open: the second pull request', () => word(beside('- PR 9 is open. PR 10 is open, and the bill is due tomorrow.')), 'named', 'silent'],
+    ['it opens with the word of a state', () => word(beside('- PR 9 is open, waiting for the signature.')), 'named'],
+    ['the day stands behind a colon', () => word(beside('- PR 9 merged: the page closes on 3 January.')), 'named', 'silent'],
+    ['in the notice itself', () => word('**Landed:** PR 8. PR 9 is merged after your tap. To undo it, revert that merge.'), 'named', 'silent'],
+    ['right: two pull requests of the notice', () => word(`PRs 8 and 9 landed: the page is faster.\n- PR 9: the title shows.\n${UNDO}`), 'silent'],
+    ['accepted gap: what the other one changed is told of anything', () => word(beside('- PR 9 merged: the hall is dark.')), 'silent'],
   ],
   'the lines of a notice are passed over (noticeAt)': [
     ['plain: an order in the line under it', () => word(`${landed('It is faster.')}\nRing Alice about it.`), 'named'],

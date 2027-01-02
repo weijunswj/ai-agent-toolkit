@@ -263,10 +263,13 @@ function isBlank(words) {
   return blanks.some(blank => ASKS_FOR_WORDS.test(blank)) || (/[\p{L}\p{N}]/u.test(text) && !/[\p{L}\p{N}]/u.test(text.replace(BLANK_TEXT, ' ')));
 }
 
+// Whether a part of a sentence on a piece of work stays with that work: it says what became of it, or names work, or points
+// back. "and the invoice is due", "but the hall is dark" and "but James is ill" name something else.
+const staysOnWork = text => goesOn(text) || (OUTCOME.test(text) && !NAMES_THING.test(text));
 const orders = text => ORDERS.test(text);
 const opens = text => OPENS.test(text);
 const minds = text => DUTY.test(text);
 // Whether a sentence is a plain statement, with nothing in it for the owner to do, answer or know by heart.
 const tellsOnly = sentence => !sentence.includes('?') && isStatement(sentence.replace(/[.!]\W*$/, ''));
 
-module.exports = Object.freeze({ headingKind, instructs, isAfterList, isBlank, isForOwner, isOwnWords, mayAsk, minds, opens, orders, questionsOf, tellsOnly, unmarked });
+module.exports = Object.freeze({ headingKind, instructs, isAfterList, isBlank, isForOwner, isOwnWords, mayAsk, minds, opens, orders, questionsOf, staysOnWork, tellsOnly, unmarked });

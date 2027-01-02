@@ -8,16 +8,21 @@
 // what is harmless by what it is gets taken out of the line (withoutHarmless), and the general reader judges the rest as it
 // judges any line behind a landing. What is harmless is a short closed list: how to undo the landing, the other ways
 // out that Toolkit's own notice prints, the number of a pull request, of its commit or of a Toolkit version, that older
-// copies of Toolkit update and every computer runs it, that they will see no change, and "no longer" and "instead" in a
-// sentence whose every part is a statement with no duty, day or wait in it. The known gap is that last one: "The bill is no
-// longer paid by the shop." is told as the change it is, though the owner may have to act on it.
+// copies of Toolkit update and every computer runs it, that they will see no change, and "no longer" and "instead" in a sentence whose every part
+// is a statement with no duty, day or wait in it. The known gap is that last one: "The bill is no longer paid by the shop."
+// is told as the change it is, though the owner may have to act on it.
+//
+// A line beside the notice that comes to another pull request is judged by one more rule (asksBeside): what became of that one
+// passes, and an ask, a day, a wait for something that is no work, or news of something else is named. What it changed ("PR 9
+// merged: the hall is dark.") stays its own. So does a day something is held until, in any line of the notice.
 //
 // The failures this prevents: Toolkit asks for this notice after each landing, and 81 of 178 real ones were taken for words
-// the owner had to act on, so the turn went back for nothing (#1808 rows 331 and 347). A reader of its own that looked for
+// the owner had to act on, so the turn went back for nothing (#1808 rows 331 and 347). A line on another pull request passed whatever it said
+// ("PR 9 is merged after your tap.", row 364). A reader of its own that looked for
 // what asks let every order through that was on no list of it ("Call the bank now about the old card.", row 350). Here a
 // wording that is on no list is named: one more reply, never a lost step.
 
-const { headingKind, isOwnWords, instructs, mayAsk, minds, opens, orders, unmarked } = require('./toolkit-own-words.cjs');
+const { headingKind, isOwnWords, instructs, mayAsk, minds, opens, orders, staysOnWork, unmarked } = require('./toolkit-own-words.cjs');
 
 // ---- the shape ----
 
@@ -74,7 +79,7 @@ const HOLDS = /\b(?:until|till|unless|as soon as|as long as|pending(?=,| an? | t
 const MONTH = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
 // The time something took before ("instead of after 2 days") and a date that is only shown ("as 2027-01-15") are none.
 const COUNT = '(?:an?|one|two|three|four|five|six|seven|eight|nine|ten|twelve|a few|a couple of|\\d+)';
-const DAY = new RegExp(String.raw`\b(?:\d{1,2}(?:st|nd|rd|th)? ${MONTH}|${MONTH} \d{1,2}|(?:in|from|by|since|of|after|before|during)(?: (?:early|mid|late|the (?:start|middle|end) of))?[ -]${MONTH}|(?<!\b(?:as|like) )\d{4}-\d\d-\d\d|\d{1,2}/\d{1,2}/\d{2,4}|\d{1,2}\.\d{1,2}\.\d{4}|\d{1,2}:\d\d|to(?:day|night)|noon|midnight|(?:next|this|the end of the) (?:week|month|year)|this (?:morning|afternoon|evening)|weekends?|(?:mon|tues|wednes|thurs|fri|satur|sun)days|(?:on|by|from|after|before|next|this|every) (?:mon|tues?|wed|thu(?:rs?)?|fri|sat|sun)|christmas|easter|new year|(?:on|by|from|after|before) the \d{1,2}(?:st|nd|rd|th)|(?<!\binstead of )(?:in|within|after) ${COUNT} (?:hours?|days?|weeks?|fortnights?|months?|years?))\b`, 'i');
+const DAY = new RegExp(String.raw`\b(?:\d{1,2}(?:st|nd|rd|th)? ${MONTH}|${MONTH} \d{1,2}|(?:in|from|by|since|of|after|before|during)(?: (?:early|mid|late|the (?:start|middle|end) of))?[ -]${MONTH}|(?<!\b(?:as|like) )\d{4}-\d\d-\d\d|\d{1,2}/\d{1,2}/\d{2,4}|\d{1,2}\.\d{1,2}\.\d{4}|\d{1,2}:\d\d|to(?:day|night)|tomorrow|noon|midnight|\d{1,2} ?[ap]m|(?:next|this|the end of the) (?:week|month|year)|this (?:morning|afternoon|evening)|weekends?|(?:mon|tues|wednes|thurs|fri|satur|sun)days?|(?:on|by|from|after|before|next|this|every) (?:mon|tues?|wed|thu(?:rs?)?|fri|sat|sun)|christmas|easter|new year|(?:on|by|from|after|before) the \d{1,2}(?:st|nd|rd|th)|(?<!\binstead of )(?:in|within|after) ${COUNT} (?:hours?|days?|weeks?|fortnights?|months?|years?))\b`, 'i');
 
 // A sentence of a notice with what is harmless in it taken out. One with a part that is no statement stays as it is, and so
 // does a change with a duty or a day in it, and one that something is waited for in. The failures this prevents: "The lamp no
@@ -95,6 +100,7 @@ function withoutHarmless(sentence) {
 const NUMBERED = String.raw`\bPRs? (#?\d+(?:(?:,? and|,| &| \+) #?\d+)*)`;
 const OF_ONE = new RegExp(String.raw`^\W*${NUMBERED}(?: \([^()]*\))?(.*)`, 'i');
 const numbersIn = text => [...text.matchAll(new RegExp(NUMBERED, 'gi'))].flatMap(([, list]) => list.match(/\d+/g));
+const numbersOf = sentence => OTHER.exec(sentence)[0].match(/\d+/g);
 // Words by which a pull request says that it landed, and what it changed.
 const DID_LAND = /^ (?:(?:has|have|is|are|was|were|also) )?(?:landed|merged)\b/i;
 const DID = /^:|^ (?:raised|lowered|added|removed|fixed|changed|moved|made|kept|brought|turned|replaced|renamed|stopped)\b/i;
@@ -106,6 +112,28 @@ function ofLanding(line, first) {
   if (!found || DID_LAND.test(rest)) return Boolean(found);
   const named = numbersIn(first);
   return DID.test(rest) && (!named.length || numbers.match(/\d+/g).every(number => named.includes(number)));
+}
+// Another pull request than those the first line names, at the start of a sentence, and anywhere in one.
+const OTHER = /^\W*(?:(?:and|but|also|then|next|now|meanwhile|so|still)\b\W*)*(?:(?:PRs?|pull requests?|(?:merge )?trains?|tasks?|issues?) ?#?|#)\d+/i;
+const WITH_THEM = /\b(?:you(?:r|rs)?|the owner(?:'s)?)\b/i;
+const HELD_FOR = new RegExp(String.raw`${WAITS.source}|\b(?:on hold|held|blocked|stuck) (?:for|on|by)\b`, 'i');
+const THEY_LANDED = /\b(?:(?:landed|merged) (?:on|with|by) your (?:\p{L}+ )?(?:tap|yes|ok|card|approval|answer|go)|you (?:already )?(?:approved|merged|tapped|said|chose))\b/giu;
+// Whether what a line says from there on ("PR 9 is open, and the invoice is due on 3 January.") asks the owner, gives a day, waits for
+// something that is no work, or goes on with something that is none. What PR 9 changed, behind "PR 9 merged:", is its own.
+function speaksOfMore(text, landed) {
+  const plain = HARMLESS.reduce((left, [span, word]) => left.replace(span, word), text).replace(THEY_LANDED, '');
+  if (DAY.test(plain) || WITH_THEM.test(plain)) return true;
+  const parts = piecesOf(sentencesOf(plain)[0]);
+  if (parts.some(part => part.split(HELD_FOR).slice(1).some(wait => !staysOnWork(wait)))) return true;
+  return !(landed && /^[^,;]*:\s/.test(plain)) && parts.slice(1).some(part => !staysOnWork(part));
+}
+// Whether a line of a notice, its first one too, holds something until a day, or comes to another pull request than those its first
+// sentence names and says more there than what became of it.
+function asksBeside(line, first) {
+  const sentences = sentencesOf(line), lead = sentencesOf(first)[0], named = numbersIn(lead);
+  if (sentences.some(sentence => HOLDS.test(sentence) && DAY.test(sentence))) return true;
+  const at = sentences.findIndex((sentence, index) => OTHER.test(sentence) && (line !== first || index > 0) && !(named.length ? numbersOf(sentence).every(number => named.includes(number)) : ofLanding(sentence, lead)));
+  return at >= 0 && speaksOfMore(sentences.slice(at).join(' '), ofLanding(sentences[at], lead));
 }
 // Whether the first line is a heading of its own that says only what landed ("Merged PR 8 (#4) as 0123abc4:"). A line under it
 // may be left off as under any other heading over a report (mayAsk, #1808 row 354), but none with a duty, a day or a wait,
@@ -122,7 +150,7 @@ function quietLines(lines) {
   if (!lines.length || !startsAsLanded(lines[0]) || !lines.some(line => sentencesOf(linkless(line)).some(hasBack))) return null;
   const [first, ...rest] = lines.map(linkless), heading = isHeading(first);
   let after = true;
-  const quiet = (line, landed) => (after = isOwnWords(sentencesOf(line).map(withoutHarmless).join(' '), { after, landed }) || (heading && !landed && underHeading(line)));
+  const quiet = (line, landed) => (after = !asksBeside(line, first) && (isOwnWords(sentencesOf(line).map(withoutHarmless).join(' '), { after, landed }) || (heading && !landed && underHeading(line))));
   const asks = /:\W*$/.test(first) && headingKind(withoutHarmless(first)) === 'plain';
   return [quiet(first, true) && !asks, ...rest.map(line => quiet(line, ofLanding(line, first)))];
 }
