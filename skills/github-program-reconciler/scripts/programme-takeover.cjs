@@ -150,7 +150,7 @@ function takeoverInput(args) {
   const ownerStop = args['owner-stop'] === undefined ? null : ownerWords('--owner-stop', recordText('--owner-stop', args['owner-stop'])).replace(/"/g, '\'');
   const ownerAccount = args['owner-account'] === undefined ? null : ownerWords('--owner-account', recordText('--owner-account', args['owner-account'])).replace(/"/g, '\'');
   if (ownerAccount && !ownerStop) throw usage('--owner-account goes with --owner-stop: the owner says that the old controller stopped, and that this account may take over. Nothing was read or written.');
-  return { session: args.session, surface, next: recordText('--next', args.next).replace(/[.;]+$/, ''), ownerStop, ownerAccount, lanes: lanesGiven(args), chat: chatCopy(args['session-copy']), copy: args['session-copy'] ?? null, prefix: args.prefix ?? null };
+  return { session: args.session, surface, next: recordText('--next', args.next).replace(/(?<![.;])[.;]+$/, ''), ownerStop, ownerAccount, lanes: lanesGiven(args), chat: chatCopy(args['session-copy']), copy: args['session-copy'] ?? null, prefix: args.prefix ?? null };
 }
 
 // The owner's answer about lanes: { count, said }, or null when the line names none. The number never goes without their

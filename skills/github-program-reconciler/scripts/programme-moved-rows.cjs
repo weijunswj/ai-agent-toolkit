@@ -125,7 +125,7 @@ const key = text => `rows-${digest(text).slice(0, 12)}`;
 
 function copyText(blocks) {
   const text = blocks.map(block => block.text).join('\n'), numbers = blocks.map(block => ({ number: block.number, url: '' }));
-  return `${marker(key(text))}\n# Finished rows: ${/\[(.*)\]/.exec(rows.movedOffLine(numbers))[1]}\n\n${HELP}\n\n${text}`;
+  return `${marker(key(text))}\n# Finished rows: ${/^[^[]*\[(.*)\]/.exec(rows.movedOffLine(numbers))[1]}\n\n${HELP}\n\n${text}`;
 }
 
 const asRead = body => String(body ?? '').replace(/\r\n?/g, '\n').trimEnd();

@@ -131,13 +131,13 @@ class WriterStanding {
     return { standing: PERMISSIONS[permission], user };
   }
 
-  // What a comment's author reads as: { standing, why? }.
-  static read(comment) {
+  // What a comment's author reads as: { standing, why? }; with `ask` false by GitHub's own word on the comment alone.
+  static read(comment, ask = true) {
     const author = authorOf(comment);
     const login = author?.login;
     if (author === null || (author && (!login || same(login, 'ghost'))) || NEVER.includes(author?.type || author?.__typename) || /\[bot\]$/i.test(login || '')) return { standing: 'other' };
     if (WRITERS.includes(associationOf(comment))) return { standing: 'writer' };
-    const bound = author && readers.get(author);
+    const bound = ask && author && readers.get(author);
     if (!bound || !LOGIN.test(login)) return { standing: 'unread', why: 'nothing here could ask GitHub for its author\'s permission' };
     return bound.writers.of(author, bound.number);
   }
@@ -145,6 +145,8 @@ class WriterStanding {
 
 // 'writer', 'other' or 'unread'.
 const standing = comment => WriterStanding.read(comment).standing;
+// Whether GitHub's own word on the comment says that its author can write here: for a line that is not worth a request.
+const knownWriter = comment => WriterStanding.read(comment, false).standing === 'writer';
 
 // Whether the comment's author can write here; WriterUnread when that could not be read.
 function writes(comment) {
@@ -180,4 +182,4 @@ function unlessUnread(read, otherwise = null) {
   try { return read(); } catch (error) { if (error.code !== 'WRITER_UNREAD') throw error; return otherwise; }
 }
 
-module.exports = Object.freeze({ WRITERS, WriterStanding, WriterUnread, counted, firstCounted, lastCounted, leftOut, standing, unlessUnread, userOf, writes });
+module.exports = Object.freeze({ WRITERS, WriterStanding, WriterUnread, counted, firstCounted, knownWriter, lastCounted, leftOut, standing, unlessUnread, userOf, writes });

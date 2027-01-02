@@ -56,6 +56,10 @@ function held(reason) {
   return error;
 }
 
+// A text without the blank lines at its end. Each run is tried once, from its start: a text that ends otherwise costs one pass over it.
+const dropBlankLines = text => text.replace(/(?=\r?\n)(?<!\n[ \t]*|\r(?=\n))(?:\r?\n[ \t]*)+$/, '');
+// A heading line: its marks, then its words without the blanks and the closing marks behind them.
+const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(?![ \t])|[ \t]+(?=[ \t]$))(.(?:.*?(?![ \t]).)??)(?:(?<![ \t])[ \t]+#+)?[ \t]*$/;
 const normalLabel = text => text.trim().replace(/[:.]$/, '').trim().toUpperCase();
 
 // The names generated headings use, on task pages and the programme page.
@@ -74,7 +78,7 @@ function markdownLines(source) {
   // `fenceAt` and `htmlAt` are where the code block or HTML block now open began.
   let fence = null, html = null, listIndent = 0, fenceAt = 0, htmlAt = 0;
   const fenceStart = text => {
-    const opening = /^ {0,3}(~{3,}|`{3,})(.*)$/.exec(text);
+    const opening = /^ {0,3}(~{3,}(?!~)|`{3,}(?!`))(.*)$/.exec(text);
     return opening && (opening[1][0] === '~' || !opening[2].includes('`')) ? opening[1] : null;
   };
   const detailsDelta = text => (/^ {0,3}<\/?details\b/i.test(text)
@@ -180,7 +184,7 @@ function splitPage(source, names = TASK_PAGE_BLOCKS) {
     }
     if (piece.trim()) parts.push(piece);
     if (!closes) return;
-    const joined = parts.reduce((whole, part) => (whole ? `${whole.replace(/(?:\r?\n[ \t]*)+$/, '')}${eol}${eol}${part.replace(/^(?:[ \t]*\r?\n)+/, '')}` : part), '');
+    const joined = parts.reduce((whole, part) => (whole ? `${dropBlankLines(whole)}${eol}${eol}${part.replace(/^(?:[ \t]*\r?\n)+/, '')}` : part), '');
     parts = [];
     if (!joined.trim()) return;
     if (specs.has(section)) throw held(`the ${section} section appears more than once`);
@@ -212,7 +216,7 @@ function splitPage(source, names = TASK_PAGE_BLOCKS) {
       }
       continue;
     }
-    const heading = /^ {0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/.exec(line.text);
+    const heading = HEADING.exec(line.text);
     const label = heading ? null : /^(\*\*([^*]+)\*\*:?[ \t]*)(.*)$/.exec(line.text);
     if (!heading && !label) continue;
     const name = normalLabel(heading ? heading[2] : label[2]);
@@ -307,13 +311,13 @@ function buildPage(layout, generated, version, render = null) {
   text = append(text, blocks(name => !ABOVE_TASK.includes(name)));
   if (extra.length) text = append(text, extra.reduce((body, span) => append(body, span.text), ''));
   // The page ends with one line ending, whatever blank lines the last piece of text carried.
-  return text.replace(/(?:\r?\n[ \t]*)+$/, '') + eol;
+  return dropBlankLines(text) + eol;
 }
 
 // What people wrote, in a form that survives a re-lay: each spec section's words and the other
 // text, with blank lines at the joins and line endings ignored. Equal before and after a re-lay.
 function authoredText(layout) {
-  const tidy = text => text.replace(/\r\n?/g, '\n').replace(/^(?:[ \t]*\n)+/, '').replace(/(?:\n[ \t]*)+$/, '').replace(/\n(?:[ \t]*\n)+/g, '\n\n');
+  const tidy = text => dropBlankLines(text.replace(/\r\n?/g, '\n').replace(/^(?:[ \t]*\n)+/, '')).replace(/\n(?:[ \t]*\n)+/g, '\n\n');
   return JSON.stringify([SPEC_SECTIONS.map(name => (layout.specs.has(name) ? tidy(layout.specs.get(name).text) : null)),
     layout.extra.map(span => tidy(span.text)).filter(Boolean).join('\n\n')]);
 }
@@ -356,7 +360,7 @@ function archiveArea(source) {
   const end = close ? close.start : text.length;
   const inside = text.slice(start, end);
   const outside = text.slice(0, start) + text.slice(end);
-  const used = new Set([...outside.matchAll(/\[([^\]\n]+)\](?!:)/g)].map(match => match[1].trim().toLowerCase()));
+  const used = new Set([...outside.matchAll(/(?=\[)(?<!\[[^[\]\n]*)\[([^\]\n]+)\](?!:)/g)].map(match => match[1].trim().toLowerCase()));
   for (const match of inside.matchAll(/^ {0,3}\[([^\]\n]+)\]:[ \t]*\S/gm)) {
     if (used.has(match[1].trim().toLowerCase())) throw held('a link line under `## Archive` is used elsewhere on the page');
   }
@@ -391,7 +395,7 @@ function inOrder(source) {
     skeleton = `${skeleton.slice(0, block.start)}<<${name}>>${skeleton.slice(block.end)}`;
   }
   const built = buildPage(layout, names.map(name => [name, null]), null, name => `<<${name}>>`);
-  return built.replace(/\s+$/, '') === skeleton.replace(/\s+$/, '');
+  return built.trimEnd() === skeleton.trimEnd();
 }
 
 // The re-laid task page, checked: laying it out again gives the same bytes, and every hand-written
@@ -420,9 +424,9 @@ function layoutTaskPage(original, generated, version, { archiveLink = null, rows
   const body = buildPage(layout, generated, version);
   const again = splitPage(body);
   if (buildPage(again, generated, version) !== body) throw held('laying the page out twice did not give the same page');
-  const joined = { ...layout, extra: layout.extra.length ? [{ text: layout.extra.reduce((text, span) => (text ? `${text.replace(/(?:\r?\n[ \t]*)+$/, '')}\n\n${span.text.replace(/^(?:[ \t]*\r?\n)+/, '')}` : span.text), '') }] : [] };
+  const joined = { ...layout, extra: layout.extra.length ? [{ text: layout.extra.reduce((text, span) => (text ? `${dropBlankLines(text)}\n\n${span.text.replace(/^(?:[ \t]*\r?\n)+/, '')}` : span.text), '') }] : [] };
   if (authoredText(again) !== authoredText(joined)) throw held('the re-laid page would not keep every hand-written word');
   return { body, sections: [...layout.specs.keys()], more: layout.extra.length > 0, archived: source !== original, moves: withoutBlocks(body) !== withoutBlocks(original) };
 }
 
-module.exports = Object.freeze({ SPEC_SECTIONS, TASK_HEADING, PLAN_HEADING, MORE_HEADING, TASK_BLOCKS, ROWS_BLOCK, TASK_PAGE_BLOCKS, ARCHIVE_LINE, markdownLines, splitPage, buildPage, inOrder, authoredText, withoutBlocks, outsideBlocks, archiveArea, withoutArchive, layoutTaskPage });
+module.exports = Object.freeze({ dropBlankLines, SPEC_SECTIONS, TASK_HEADING, PLAN_HEADING, MORE_HEADING, TASK_BLOCKS, ROWS_BLOCK, TASK_PAGE_BLOCKS, ARCHIVE_LINE, markdownLines, splitPage, buildPage, inOrder, authoredText, withoutBlocks, outsideBlocks, archiveArea, withoutArchive, layoutTaskPage });

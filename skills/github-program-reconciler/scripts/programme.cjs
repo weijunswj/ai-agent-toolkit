@@ -972,7 +972,7 @@ function answerFacts(context, deps) {
   const request = (...args) => context.transport.request(...args), repository = context.repository;
   const reader = new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository });
   return new (require('./programme-blockers.cjs').BlockerFacts)({ request, repository, version: () => installedToolkit(context, deps) || null, pageRows: require('./programme-moved-rows.cjs').rowReader({ request, repository }),
-    prefix: context.binding.record_prefix, history: require('./decision-history.cjs'), readComments: n => reader.comments(n) });
+    prefix: context.binding.record_prefix, history: require('./decision-history.cjs'), readComments: n => reader.comments(n), searches: true });
 }
 
 const governanceStart = (context, parent, deps) => require('./programme-governance-start.cjs').GovernanceStart.of({ transport: context.transport, binding: context.binding, parent, now: () => nowText(deps), rules: state });
@@ -995,7 +995,7 @@ function answer(args, context, deps, answerState) {
   const drawn = result.doc ? paint(context, deps, painter => painter.paintAttention({ parentDoc: result.doc, finding: entry })) : null;
   const kept = result.outcome === 'NOOP' && answerState === 'acknowledged' && entry?.due
     ? { note: `Already acknowledged until ${entry.due} with this next step; nothing changed.` } : {};
-  return { ...writeResult('parent', context.binding.parent_issue, result, writer), finding: args.finding, state: answerState, ...(entry?.due && answerState === 'acknowledged' ? { due: entry.due } : {}), ...(entry && answerState === 'disposed' ? { comes_back: require('./programme-answers.cjs').comesBack(entry, args.reason) } : {}), ...kept,
+  return { ...writeResult('parent', context.binding.parent_issue, result, writer), finding: args.finding, state: answerState, ...(entry?.due && answerState === 'acknowledged' ? { due: entry.due } : {}), ...(entry && answerState === 'disposed' ? { comes_back: `${require('./programme-answers.cjs').comesBack(entry, args.reason)}${facts.unsearched.size ? `. GitHub's search did not answer, so a comment on a task other than #${entry.issue} and #${context.binding.parent_issue} that replaces ${[...facts.unsearched].join(', ')} was not looked for: one there brings this back at the next pass` : ''}` } : {}), ...kept,
     attention: state.attentionLine(result.doc.attention, nowText(deps)), ...painted(drawn) };
 }
 
@@ -1922,9 +1922,10 @@ const commands = {
     }
     // Only comments from accounts that can write here count, asked for the two records that decide.
     const { firstCounted, writes } = require('./writer-standing.cjs');
-    const said = require('./decision-history.cjs').records(args.issue, context.writers.bind(comments), { repo: context.repository, prefix: context.binding.record_prefix });
-    if (!firstCounted(said.filter(({ entry }) => entry.tag === 'SCOPE-CONFIRMED').map(({ comment }) => comment))) {
-      throw new ProgrammeError('SCOPE_UNCONFIRMED', `#${args.issue} has no SCOPE-CONFIRMED record: rows are set only after the owner confirms the task's scope (decision-trace playbook). Nothing was written.`);
+    const history = require('./decision-history.cjs'), options = { repo: context.repository, prefix: context.binding.record_prefix };
+    const said = history.records(args.issue, context.writers.bind(comments), options), listed = history.traced(args.issue, comments, options);
+    if (!firstCounted(listed.filter(({ entry }) => entry.record && entry.tag === history.CONFIRMATION_TAG).map(({ comment }) => comment))) {
+      throw new ProgrammeError('SCOPE_UNCONFIRMED', `#${args.issue} has no SCOPE-CONFIRMED record: rows are set only after the owner confirms the task's scope (decision-trace playbook). ${history.unconfirmedText(listed, context.binding.record_prefix)}Nothing was written.`);
     }
     const page = new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }).issue(args.issue);
     if (!page || typeof page.body !== 'string') throw new ProgrammeError('GH_FAILED', `#${args.issue} could not be read; nothing was written.`);

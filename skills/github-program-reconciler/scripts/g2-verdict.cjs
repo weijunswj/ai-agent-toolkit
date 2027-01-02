@@ -68,7 +68,7 @@ function verdictFor(comments, head, { carryFloor = () => null } = {}) {
   const last = lastCounted(found);
   return last ? { verdict: last.match[1], tier: last.match[3], route: last.route, carry: last.carry, lows: last.lows, mediums: last.mediums,
     at: last.comment.updated_at || last.comment.created_at || null, link: last.comment.html_url || `verdict for ${head}`,
-    line: last.lines[0].replace(/[ \t]+$/, ''), header: headerOf(last.lines), created: last.comment.created_at || null, resolution: resolutionFrom(last.lines.slice(1)) } : null;
+    line: last.lines[0].replace(/(?<![ \t])[ \t]+$/, ''), header: headerOf(last.lines), created: last.comment.created_at || null, resolution: resolutionFrom(last.lines.slice(1)) } : null;
 }
 
 const verdictOf = comment => VERDICT.exec(String(comment.body || '').split(/\r?\n/)[0]);
