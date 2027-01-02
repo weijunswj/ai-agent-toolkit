@@ -1387,7 +1387,7 @@ function owedCheck(input, deps = {}) {
   const cacheModule = require(path.join(SCRIPTS, 'programme-attention-cache.cjs'));
   const cache = cacheModule.readCache(repository, deps);
   // The owner's own steps that are not done, the ones this reply names included (#1808 row 308).
-  const steps = transcript ? ownerQuestions.stepsEnd({ input, repository, deps, needsYou: ownerFormat.asksOwner(input.last_assistant_message), held: cache?.owner_steps })
+  const steps = transcript ? ownerQuestions.stepsEnd({ input, repository, deps, needsYou: ownerFormat.asksOwner(input.last_assistant_message), held: cache?.owner_steps, box: asked.box })
     : ownerQuestions.NO_STEPS;
   // A fault of the reply's shape and those against the lists are said together: a list gives its own only once.
   const [ownerAsks, ownerDoes] = [require('./toolkit-owner-questions.cjs'), require('./toolkit-owner-steps.cjs')];

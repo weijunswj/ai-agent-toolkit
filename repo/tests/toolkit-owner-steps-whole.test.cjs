@@ -200,7 +200,7 @@ for (const [place, inputs] of Object.entries(TABLE)) for (const [what, run, righ
 test('the list is read in time however long a line or a reply is', () => {
   const size = 60000;
   const hostile = { headings: `**Needs you:**\n${'What I did:\n\n'.repeat(size / 10)}`, 'empty lines': `${needs(S)}${'\n'.repeat(size)}x`, stars: needs('**'.repeat(size)), ticks: needs('` '.repeat(size)), emoji: `${HAND.repeat(size)}x`,
-    spaces: `**Needs you:**${' '.repeat(size)}x`, numbers: needs(`Merge ${'#7 '.repeat(size)}`), words: needs('Merge PR 9 then '.repeat(60)) };
+    spaces: `**Needs you:**${' '.repeat(size)}x`, 'spaces behind another heading': `**Waiting on you:**${' '.repeat(size)}x\n- ${S}`, 'tabs behind another heading': `**Your steps:**${'\t'.repeat(size)}x\n- ${S}`, numbers: needs(`Merge ${'#7 '.repeat(size)}`), words: needs('Merge PR 9 then '.repeat(60)) };
   for (const [name, reply] of Object.entries(hostile)) {
     const started = process.hrtime.bigint();
     kept({ reply, held: [HELD.merge] });

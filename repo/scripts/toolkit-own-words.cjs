@@ -108,6 +108,8 @@ function answersUs(sentence, asked) {
   }
   return false;
 }
+// The questions a line asks, each without its marks: none in a line of choices, in the sum-up or in a quoted line.
+const questionsOf = line => (/^\s*>/.test(line) || SUM_UP.test(line) || CHOICE.test(line) ? [] : unmarked(line.replace(BULLET, '')).split(/(?<=[.!?]["'\u201d)\]]{0,2})\s+/).filter(sentence => isQuestion(sentence)).map(sentence => sentence.trim()));
 const CHOICE = /^\s*(?:[-*+][ \t]+)?(?:\*\*)?[(]?[A-H][.):][ \t*]/;
 const SUM_UP = /^\W*eli5\W{0,4}[:\u2013\u2014-]/i;
 // The one-line notice of a pull request that landed, never one that did not ("PR 9 is not merged: ...").
@@ -204,7 +206,9 @@ function isOwnWords(line, { asked = false, after = false, landed = false } = {})
 
 // ---- headings ----
 
-const FOR_THEM = /\b(?:by|for|from|on|to) you\b|\byours?\b|\byou (?:can|must|need|have|should|do)\b|\bto (?:be|do|read|sign|pay|check|finish|fix|test|review|merge|run|close)\b|\bnot (?:yet )?(?:done|finished|closed)\b|\byou\W*$|\b(?:undone|left|owed|need(?:ed|s)?|asks?)\b/i;
+// What is still to be done, whoever does it.
+const LEFT = /\bto (?:be|do|read|sign|pay|check|finish|fix|test|review|merge|run|close)\b|\bnot (?:yet )?(?:done|finished|closed)\b|\b(?:undone|left|owed)\b/i;
+const FOR_THEM = new RegExp(String.raw`\b(?:by|for|from|on|to) you\b|\byours?\b|\byou (?:can|must|need|have|should|do)\b|\byou\W*$|\b(?:need(?:ed|s)?|asks?)\b|${LEFT.source}`, 'i');
 // Work that a heading alone says is the controller's; "Tasks:" and "Checks:" may be anybody's.
 const OVER_WORK = /\b(?:PRs?|pull requests|builds|builders?|reviews|reviewers?|lanes|slots|sessions|chats|trains?|CI)\b|(?<!\w)#\d+/i;
 // What another heading stands over: 'question', 'mine' (the controller's own doings, "My next steps:"), 'report' ("Running
@@ -215,6 +219,29 @@ function headingKind(line) {
   if (WARNS.test(words) || VALUE.test(words) || FOR_THEM.test(words) || instructs(words) || /^\W*(?:after|once|when|as soon as|if|before|until)\b/i.test(words)) return 'plain';
   if (/\b(?:I|my|we|our|(?:next|new|other) controller)\b/i.test(words)) return 'mine';
   return HEADS.test(words) || OVER_WORK.test(words) ? 'report' : 'plain';
+}
+// A heading over what waits on the owner, in other words than "Needs you" ("Waiting on you", "Your steps", "What I need from
+// you"). One of these is all it says, but for a few words in front, a time behind, and what stands in brackets or behind a
+// mark; "My next steps", "What you get" and "Done for you" are none.
+const COUNTED = String.raw`(?:(?:still|now|next|also|one|two|three|four|five|six|a|few|more|other|open|own|owner|first|last|final|(?:PR )?#?\d+) )*`;
+const THINGS = '(?:steps?|turn|move|tasks?|actions?|action items?|to[- ]?dos?|part|jobs?|tests?|checks?|things?|items?|calls?|decisions?)';
+// A few words in front that do not take it back, what stands still, and who it stands still for.
+const WHAT = '(?:(?!(?:nothing|nobody|none|no|never|not|when|if|until|why|how)\\b)[\\p{L}\\d]+ ){0,5}?';
+const [STILL, HELD] = ['(?:waits?|waiting|pending|blocked|stuck|on hold|awaiting)', '(?:held|paused|parked|stopped)'];
+const OWNER = '(?:you|the owner|your \\p{L}+)';
+const FOR_OWNER = [
+  String.raw`${WHAT}(?:${STILL}(?: (?:on|for))?|${HELD} for) ${OWNER}`, String.raw`(?:${WHAT}(?:${STILL}|${HELD})|nothing \p{L}+) (?:until|till|unless) ${OWNER}(?: \S+){0,4}`,
+  String.raw`${WHAT}only (?:you|the owner) can(?! see\b)(?: \p{L}+){1,4}`, String.raw`(?:your )?action (?:needed|required)`,
+  String.raw`${COUNTED}your ${COUNTED}(?!decisions?\b)${THINGS}`, String.raw`(?:the )?owner(?:'s)? ${COUNTED}${THINGS}`,
+  String.raw`(?:what(?: is|'s) )?${COUNTED}(?:${THINGS} )?(?:still |left |needed |owed |open |to be \p{L}+ )*(?:for|from|on|by|to) (?:you|the owner|your (?:side|plate|desk|end))(?: to (?!(?:know|see|read)\b)\p{L}+)?`,
+  String.raw`${WHAT}needs? ${OWNER}`, String.raw`(?:what |${THINGS} )?(?:I|we) ${COUNTED}need (?:from you|of you|you to(?: do)?)`,
+  String.raw`(?:what |${THINGS} )?you ${COUNTED}(?:need to|have to|must|should|can|do)(?: do)?`, String.raw`where (?:you are|your \p{L}+ is) (?:still )?needed`,
+  '(?:please )?do (?:this|these)(?: please)?', 'over to you', 'up to you', '(?:still )?yours',
+].map(shape => new RegExp(`^${shape}(?: (?:now|today|tonight|later|first|next|right now|from before|please|when you(?:'re| are) back))*$`, 'iu'));
+const HEADING_MAX = 120;
+function isForOwner(line) {
+  const said = unmarked(line).slice(0, HEADING_MAX).replace(/[\u2018\u2019]/g, '\'').replace(/^[^\p{L}\p{N}]+/u, '').split(/[:([,;]|\s[-\u2013\u2014]\s/)[0].replace(/[^\p{L}\p{N}]+$/u, '').replace(/\s+/g, ' ');
+  return FOR_OWNER.some(shape => shape.test(said));
 }
 // Whether a line that is not clearly the controller's own may be for the owner under a heading of that kind. A heading of
 // the controller's own covers a line about its work; one that gives a value, needs something or is about anything else may
@@ -235,18 +262,24 @@ function mayAsk(line, kind) {
 // it stood saved Toolkit's own number as the owner's, with the blank as what they said (PR 2402 review, December 2026).
 const BLANKS = /<[^<>]*>/g;
 const ASKS_FOR_WORDS = /\b(?:words?|answers?|reply|said)\b/i;
-const BLANK_TEXT = /\b(?:(?:the owner's|their|your)(?: own)? (?:words|answer|reply)(?:,? in their words)?(?: about (?:th\w+ )?\w+)?|(?:the )?(?:words|answer)|what (?:they|the owner) said(?: about th\w+(?: \w+)?)?(?:,? in their(?: w\w*)?)?|in their words)\b/gi;
+// The blank's last words, or as much of them as a cut left ("the owner's answer, in their wo").
+const LAST_WORDS = `(?:,? i${[...'n their words'].reduceRight((rest, letter) => `(?:${letter}${rest})?`, '')})?`;
+const BLANK_TEXT = new RegExp(String.raw`\b(?:(?:the owner'?s|their|your)(?: own)? (?:words|answer|reply)${LAST_WORDS}(?: about (?:th\w+ )?\w+)?|(?:the )?(?:words|answer)|what (?:they|the owner) said(?: about th\w+(?: \w+)?)?${LAST_WORDS}|in their words)\b`, 'gi');
 function isBlank(words) {
-  const text = String(words ?? '').normalize('NFKC').replace(/[\u2018\u2019\u02bc\u0060]/g, '\'').replace(/\s+/g, ' ').trim();
+  const text = String(words ?? '').replace(/[\u2018\u2019\u02bc\u0060\u00b4\u2032]/g, '\'').normalize('NFKC').replace(/\s+/g, ' ').trim();
   const blanks = text.match(BLANKS) || [];
   if (blanks.length && !/[\p{L}\p{N}]/u.test(text.replace(BLANKS, ' '))) return true;
   return blanks.some(blank => ASKS_FOR_WORDS.test(blank)) || (/[\p{L}\p{N}]/u.test(text) && !/[\p{L}\p{N}]/u.test(text.replace(BLANK_TEXT, ' ')));
 }
 
+// Whether a part of a sentence on a piece of work stays with that work: it says what became of it, or names work, or points
+// back. "and the invoice is due", "but the hall is dark" and "but James is ill" name something else.
+const staysOnWork = text => goesOn(text) || (OUTCOME.test(text) && !NAMES_THING.test(text));
 const orders = text => ORDERS.test(text);
 const opens = text => OPENS.test(text);
 const minds = text => DUTY.test(text);
+const isLeft = text => LEFT.test(text);
 // Whether a sentence is a plain statement, with nothing in it for the owner to do, answer or know by heart.
 const tellsOnly = sentence => !sentence.includes('?') && isStatement(sentence.replace(/[.!]\W*$/, ''));
 
-module.exports = Object.freeze({ headingKind, instructs, isAfterList, isBlank, isOwnWords, mayAsk, minds, opens, orders, tellsOnly, unmarked });
+module.exports = Object.freeze({ headingKind, instructs, isAfterList, isBlank, isForOwner, isLeft, isOwnWords, mayAsk, minds, opens, orders, questionsOf, staysOnWork, tellsOnly, unmarked });

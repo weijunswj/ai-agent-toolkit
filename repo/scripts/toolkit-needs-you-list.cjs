@@ -19,7 +19,7 @@
 // ("The review moved to the second floor.") or as what a landing changed ("PR 9 merged. The new door opens inwards.").
 
 const { quietLines, startsAsLanded, startsAsWayBack } = require('./toolkit-landing-notice.cjs');
-const { headingKind, instructs, isAfterList, isOwnWords, mayAsk, unmarked } = require('./toolkit-own-words.cjs');
+const { headingKind, instructs, isAfterList, isForOwner, isOwnWords, mayAsk, questionsOf, unmarked } = require('./toolkit-own-words.cjs');
 
 // The number of a list item, before its bold, inside it or bold on its own ("1. **Title:** what they
 // do", "**1. Title:** ...", "**1.** ...").
@@ -152,6 +152,34 @@ function unreadHeadings(message) {
   const lines = linesOf(replyLines(message)).filter(entry => !entry.code && entry.line.trim()).map(entry => entry.line.trim());
   return lines.filter((line, at) => NEEDS_YOU.test(line) && needsYouRest(line) === null
     && lines.slice(at + 1, at + (ALL_BOLD.test(line) || COLON_END.test(unmarked(line)) ? 4 : 2)).some(isItem));
+}
+
+// The lists for the owner that stand under another heading ("Waiting on you"), each { heading, list }: `list` is the same list as
+// it would stand under **Needs you:**, its bullets as numbers. The heading ends its line and the list starts right under it,
+// at most two lines of words between; under a heading that is a list item itself it stands further in. One whose items a
+// Needs you list holds is none. Accepted gap: an ask on the heading's own line ("Waiting on you: sign in."), which is no list.
+function otherLists(message, found = needsYouLists(message)) {
+  if (typeof message !== 'string') return [];
+  const lines = linesOf(replyLines(message));
+  const isHead = ({ line, code }) => {
+    // One blank for each run of them, which the two patterns below would read over and over.
+    const text = line.replace(BULLET, '').replace(/^[\s\p{Extended_Pictographic}\u200d\ufe0f]+/u, '').trimEnd().replace(/[ \t]{2,}/g, ' ');
+    return !code && (ATX_HEADING.test(text) || ALL_BOLD.test(text) || COLON_END.test(unmarked(text))) && !NEEDS_YOU.test(text) && isForOwner(text);
+  };
+  const starts = lines.flatMap((entry, at) => (isHead(entry) ? [at] : []));
+  if (!starts.length) return [];
+  const kept = new Set(found.flatMap(list => list.items).flat().map(part => part.text));
+  const isListed = ({ line, code }) => !code && (isItem(line) || BULLET.test(line));
+  return starts.flatMap((at, index) => {
+    const rest = lines.slice(at + 1, starts[index + 1]);
+    const first = rest.findIndex(isListed);
+    if (first < 0 || rest.slice(0, first).filter(({ line }) => line.trim()).length > 2 || rest.slice(0, first).some(({ line }) => ATX_HEADING.test(line))) return [];
+    const { line } = rest[first], indent = indentOf(line);
+    if (kept.has(line.trim()) || kept.has(numberedItem(line)?.trim()) || (BULLET.test(lines[at].line) && indent <= indentOf(lines[at].line))) return [];
+    const end = rest.findIndex((entry, next) => next > first && !entry.code && entry.line.trim() && (indentOf(entry.line) < indent || (!isListed(entry) && indentOf(entry.line) === indent && !rest[next - 1].line.trim())));
+    const own = rest.slice(first, end < 0 ? undefined : end).map(({ line: text }) => text.slice(Math.min(indent, indentOf(text))).replace(/^[-*+](?=[ \t])/, '1.'));
+    return [{ heading: lines[at].line.trim(), list: ['**Needs you:**', ...own].join('\n') }];
+  });
 }
 
 // ---- where the list ends ----
@@ -381,4 +409,12 @@ function needsYouLists(message) {
   return lists;
 }
 
-module.exports = Object.freeze({ ATX_HEADING, fenceStep, needsYouLists, needsYouRest, needsYouSection, numberedItem, partsOf, replyLines, unreadHeadings });
+// The questions behind the first item of a reply's Needs you lists that stand in no item, and that `aside` does not name.
+function closingQuestions(message, lists = needsYouLists(message)) {
+  const from = lists.find(list => list.items.length)?.items[0][0].at;
+  if (from === undefined) return [];
+  const said = new Set(lists.flatMap(list => [...list.items.flat().map(part => part.text), ...list.aside]));
+  return linesOf(replyLines(message)).filter(({ line, at, code }) => at > from && !code && !said.has(line.trim()) && !said.has(numberedItem(line)?.trim())).flatMap(({ line }) => questionsOf(line));
+}
+
+module.exports = Object.freeze({ ATX_HEADING, closingQuestions, fenceStep, needsYouLists, needsYouRest, needsYouSection, numberedItem, otherLists, partsOf, replyLines, unreadHeadings });
