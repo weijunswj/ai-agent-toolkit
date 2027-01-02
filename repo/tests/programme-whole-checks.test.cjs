@@ -14,6 +14,10 @@ const state = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/
 const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
 const facts = require('./support/check-facts.cjs');
 const { G2_STAMP } = require('./support/landing-facts.cjs');
+const finder = require(path.join(ROOT, 'repo/scripts/toolkit-merge-train-finder.cjs'));
+const { LandedCheck } = require(path.join(ROOT, 'repo/scripts/toolkit-landed-check.cjs'));
+const { CommitChecks } = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/commit-checks.cjs'));
+const { OpenPrReads, openPrFact } = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-open-prs.cjs'));
 
 const START = Date.parse('2026-12-20T09:00:00Z');
 const iso = ms => new Date(ms).toISOString();
@@ -25,10 +29,10 @@ const RUNNING_BY_HAND = { id: 2, event: 'workflow_dispatch', status: 'in_progres
 const GREEN = facts.rollup([PASS]);
 const BY_HAND = [['failed', FAILED_BY_HAND, 'RED'], ['running', RUNNING_BY_HAND, 'PENDING']];
 
-function fixture({ required = ['validate'], contexts = GREEN, main = GREEN } = {}) {
+function fixture({ required = ['validate'], contexts = GREEN, main = GREEN, workflows = null } = {}) {
   const repository = 'acme/app';
   const github = new FakeGitHub({ repository, store: 'acme/state-store' });
-  Object.assign(github, { clock: START, mainHead: sha('9'), mainContexts: main });
+  Object.assign(github, { clock: START, mainHead: sha('9'), mainContexts: main, defaultWorkflows: workflows });
   const binding = state.validateBinding({ schema: state.SCHEMA.bindingV2, repository, governance: 'enabled', parents: [{ issue: 421, record_prefix: 'INT-TK421-' }], min_toolkit: '3.229.0',
     store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${repository}/` }, required_checks: required });
   github.addIssue(421, { body: '## CURRENT\n' });
@@ -105,6 +109,90 @@ test('where the turn end cannot read every check in time, the landing step says 
   assert.match(due.ready[0].detail, /it merges alone; checks started by hand could not be read, so the train finder decides$/);
   fx.github.wholeChecksRefused = false;
   assert.deepEqual([fx.turnEnd().late, fx.turnEnd().ready], [false, []], 'a plain retry reads them');
+});
+
+// Task 1030 row 156. `validate` is the last job of its workflow, so GitHub shows no such check until every other job is done:
+// 20 minutes and more after a merge. Red before: ten minutes after the commit all four readers took it for one that does
+// not run there, so "main's push checks passed" was said of a commit whose tests then ended red.
+const OWN = '.github/workflows/validate.yml', OTHER = '.github/workflows/other.yml';
+const on = event => ({
+  'its run waits, with no job yet': [{ id: 5, event, jobs: false, status: 'queued', conclusion: null }],
+  'its run is held back, with no job yet': [{ id: 5, event, jobs: false, status: 'pending', conclusion: null }],
+  'its other jobs run': [{ id: 5, event, name: 'gate' }, { id: 6, event, name: 'tests (1)', status: 'in_progress', conclusion: null }],
+  'its other jobs are done, and its run is not': [{ id: 5, event, name: 'gate', runStatus: 'in_progress' }],
+  'an older run of it is done without the check, and a newer one waits': [{ id: 4, event, name: 'gate' }, { id: 5, event, jobs: false, status: 'queued', conclusion: null }],
+});
+const not = event => ({
+  'its workflow has no run there': [{ id: 5, event, name: 'other', workflow: OTHER }],
+  'its workflow ended without it': [{ id: 5, event, name: 'gate' }],
+  'the run of another workflow waits': [{ id: 5, event, jobs: false, workflow: OTHER, status: 'queued', conclusion: null }, { id: 6, event, name: 'other', workflow: OTHER }],
+  'a run of a required workflow of the organisation at the same path waits': [{ id: 5, event, jobs: false, rules: 'acme/rules', status: 'queued', conclusion: null }, { id: 6, event, name: 'other', workflow: OTHER }],
+  'the list of another app waits for ever, with no run': [{ id: 5, event, jobs: false, app: 1236702, status: 'queued', conclusion: null }, { id: 6, event, name: 'other', workflow: OTHER }],
+});
+const COMMITTED = START - 11 * 60000, PRODUCERS = new Map([['validate', OWN]]);
+const READERS = {
+  'the landed check': async (runs, producers = PRODUCERS) => {
+    const reader = { pull: () => ({ state: 'MERGED', merge_commit_sha: HEAD }), committedAt: () => iso(COMMITTED), checks: () => finder.liveChecks(facts.live(HEAD, runs), HEAD), job: () => ({ steps: [] }) };
+    return new LandedCheck({ reader, required: ['validate'], producers, now: () => START }).run({ pr: 12, waitMinutes: 0 });
+  },
+  'the train finder': async (runs, producers = PRODUCERS) => {
+    const ask = query => facts.wholeAnswer(query, () => facts.rollup(runs)).data.repository;
+    const { contexts } = new CommitChecks({ repository: 'example/repo', ask }).at([HEAD]).get(HEAD);
+    return { state: finder.mainRunning(contexts, ['validate'], { committedAt: iso(COMMITTED), now: START, producers }) ? 'running' : 'done' };
+  },
+  'the sweep': async runs => {
+    const fx = fixture({ main: facts.rollup(runs), workflows: facts.workflowTree() });
+    fx.github.mainCommittedAt = iso(COMMITTED);
+    return { state: fx.turnEnd().inflight === 'main\'s required checks' ? 'running' : 'done' };
+  },
+};
+const openPr = runs => {
+  const fx = fixture({ contexts: facts.rollup(runs), workflows: facts.workflowTree() });
+  const read = new Map([[8, { ...fx.reader().boardingFacts([8], { required: ['validate'] }).pulls.get(8), committed_at: iso(COMMITTED) }]]);
+  const evaluate = pr => state.evaluateChecks({ head: pr.head, rollupOid: pr.rollupOid, contexts: pr.contexts, complete: pr.complete, workflows: pr.workflows, configured: ['validate'] });
+  return openPrFact(new OpenPrReads({ evaluate, passed: () => false }).addAll(read).note({ pr: { number: 8, head: HEAD, state: 'OPEN' } }), 8, START).checks;
+};
+
+test('ten minutes on, a required check runs for as long as its own workflow has a run there that is not finished', async t => {
+  for (const [who, read] of Object.entries(READERS)) await t.test(who, async () => {
+    for (const [what, runs] of Object.entries(on('push'))) assert.equal((await read(runs)).state, 'running', what);
+    for (const [what, runs] of Object.entries(not('push'))) assert.notEqual((await read(runs)).state, 'running', what);
+  });
+  await t.test('an open pull request', () => {
+    for (const [what, runs] of Object.entries(on('pull_request'))) assert.equal(openPr(runs), 'RUNNING', what);
+    for (const [what, runs] of Object.entries(not('pull_request'))) assert.equal(openPr(runs), 'NOT_STARTED', what);
+  });
+});
+
+test('"passed" is not said of a commit while the check\'s own workflow has a run there, and what failed is red at once', async () => {
+  const waits = { id: 5, event: 'push', jobs: false, status: 'queued', conclusion: null }, landed = READERS['the landed check'];
+  const again = await landed([{ id: 1, event: 'push' }, { ...waits, event: 'workflow_dispatch' }]);
+  assert.deepEqual([again.state, again.passed, again.running], ['running', [], ['validate']]);
+  assert.match(again.summary, /had not finished in the wait \(still running: validate\)/);
+  assert.equal((await landed([{ id: 1, event: 'push', conclusion: 'failure' }, waits])).state, 'red');
+  // Two workflows with a check of that name: nobody can say which is its own, so as before.
+  const unplaced = await landed([{ id: 1, event: 'push' }, waits], new Map());
+  assert.deepEqual([unplaced.state, unplaced.passed], ['green', ['validate']]);
+});
+
+test('where the runs a push started cannot be read, or only in part, no reader takes the check for one that does not run there', () => {
+  const runs = on('push')['its run waits, with no job yet'];
+  const given = answer => {
+    const fx = fixture({ main: facts.rollup(runs), workflows: facts.workflowTree() }), request = fx.github.request.bind(fx.github);
+    fx.github.mainCommittedAt = iso(COMMITTED);
+    fx.github.request = (method, endpoint, ...rest) => (/actions\/runs\?head_sha=.*event=push/.test(endpoint) ? answer(request(method, endpoint, ...rest)) : request(method, endpoint, ...rest));
+    return fx;
+  };
+  const refused = given(() => ({ status: 502, json: { message: 'Bad gateway' } }));
+  assert.match(refused.turnEnd().ready[0].detail, /could not be read, so the train finder decides$/);
+  assert.throws(() => refused.reader().boardingFacts([8], { required: ['validate'] }), { code: 'GH_FAILED' });
+  const cut = given(whole => ({ ...whole, json: { ...whole.json, total_count: 500 } }));
+  assert.equal(cut.reader().boardingFacts([8], { required: ['validate'] }).main.complete, false);
+  assert.equal(cut.turnEnd().inflight, 'main\'s required checks');
+});
+
+test('a pull request whose check passed stays green while a changed description starts its workflow again', () => {
+  for (const extra of [{ id: 5, jobs: false, status: 'queued', conclusion: null }, { id: 5, name: 'gate', status: 'in_progress', conclusion: null }]) assert.equal(openPr([{ id: 1 }, extra]), 'GREEN');
 });
 
 test('a whole list GitHub refuses, or gives only in part, never reads green', () => {

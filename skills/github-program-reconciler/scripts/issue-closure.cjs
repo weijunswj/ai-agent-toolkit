@@ -135,7 +135,8 @@ function mergeTrainMembers(body) {
 // GitHub makes a push's check runs a little after the commit lands, so right after a merge a required
 // check can have no run at main's head yet. For this long after main's head was committed such a check
 // counts as running (the merge train's find and land, and the sweep's boarding check); after it, a
-// required check with no run there (one that runs on pull requests only) is not running. A head with
+// required check with no run there (one that runs on pull requests only) is not running, unless its own
+// workflow has a run there that is not finished (required-checks.cjs checkResults). A head with
 // no readable commit time is past the window.
 const MAIN_CHECKS_GRACE_MS = 10 * 60 * 1000;
 // Whether a required check with no run at main's head may still start: main's head was committed
@@ -567,13 +568,12 @@ class IssueClosureGuard {
     let response;
     try { response = this.transport.request('GET', apiPath, undefined, { timeoutMs: Math.max(1, Math.ceil(budget.deadline - this.now())) }); }
     catch (error) {
-      // Report only the operation and a safe failure category, never transport output. A read
-      // stopped by this check's own deadline (it hands gh what is left of it) says so; one that
-      // ran out of gh's own time limit first is GitHub not answering in time.
+      // Report only the operation and a safe failure category, never transport output. A read stopped at a
+      // time limit, this check's or the read's own, is Toolkit's doing and says so.
       const timeout = error?.code === 'ETIMEDOUT' || /ETIMEDOUT|timed?\s*out|timeout/i.test(error?.message || '');
-      if (timeout && this.now() >= budget.deadline) throw ownTime(`while GET ${apiPath} was still waiting, so Toolkit stopped that read; GitHub had not answered yet`);
+      if (timeout) throw ownTime(`while GET ${apiPath} was still waiting, so Toolkit stopped that read; GitHub had not answered yet`);
       const category = error?.code === 'GH_AUTH' ? 'gh is not signed in; run gh auth login' : error?.code === 'GH_MISSING' || error?.code === 'EXECUTABLE_NOT_FOUND' ? 'gh is unavailable; run setup toolkit, then gh auth login' : 'gh transport unavailable';
-      throw new Error(`GET ${apiPath} failed: ${timeout ? 'timeout (GitHub did not answer within gh\'s own time limit)' : category}.`);
+      throw new Error(`GET ${apiPath} failed: ${category}.`);
     }
     if (this.now() > budget.deadline) throw ownTime(`while GET ${apiPath} was answering, so its answer came too late to use`);
     // A transport that spent part of the time on a call GitHub refused (toolkit-closing-read.cjs) asks for this read

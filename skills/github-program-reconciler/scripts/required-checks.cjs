@@ -48,6 +48,11 @@
 //            default branch's workflows could not be read.
 // The order is failed, then pending, then unknown, then missing, then passed.
 //
+// A check that has not failed is running too for as long as its own workflow file has a run at the head that is not
+// finished, whatever the clock says, and with no run of its own yet it then reads pending, not missing. The failure it
+// prevents: a job that waits for all the others has no check run until they end, so main read as passed while its tests
+// still ran, and they ended red. A passed check still reads passed, so a run that a changed description starts holds no merge.
+//
 // A check is running when a deciding run or a status is still going, or when a run that cannot be placed
 // (its id, app, workflow file or event unreadable) has not completed: main's CI and a lone landing wait on it.
 // A failed check is `skipped` when only skipped or neutral runs failed it (a matrix placeholder, a job
@@ -171,6 +176,12 @@ function fromRollup(node) {
     id: id(node?.databaseId), app: id(node?.checkSuite?.app?.databaseId), workflow: workflowFile(run?.file?.path, run?.workflow?.resourcePath), event: text(run?.event) };
 }
 
+// A workflow run that is not finished, as a context with no check's name: its jobs may not be there yet. None for a
+// finished one, or where GitHub did not say.
+function openRun(workflow, status) {
+  return text(workflow) && text(status) && upper(status) !== 'COMPLETED' ? [{ kind: 'WorkflowRun', name: '', workflow, status: upper(status), required: false }] : [];
+}
+
 // REST answers for one commit as contexts: its check runs (`commits/<sha>/check-runs`), the workflow
 // runs at that head (`actions/runs?head_sha=<sha>`), joined to the check runs by check suite, and its
 // combined status's statuses (`commits/<sha>/status`). REST never says which checks are required.
@@ -186,6 +197,7 @@ function fromRest({ checkRuns = [], workflowRuns = [], statuses = [] } = {}) {
       return { kind: 'CheckRun', name: check?.name || '', status: upper(check?.status), conclusion: upper(check?.conclusion), required: false,
         id: id(check?.id), app: id(check?.app?.id), workflow: workflowFile(run?.path, run?.workflow_url), event: text(run?.event) };
     }),
+    ...workflowRuns.flatMap(run => openRun(workflowFile(run?.path, run?.workflow_url), run?.status)),
     ...statuses.map(status => ({ kind: 'StatusContext', name: status?.context || '', state: upper(status?.state), required: false })),
   ];
 }
@@ -228,7 +240,8 @@ function readRest(get, repository, sha) {
 // checks `names` there that it does not hold, read by name: { contexts, complete }, throwing as readRest. For the
 // default branch's head, which gathers a check suite for every issue and comment event since the last merge: 236
 // of them took three pages and 6 seconds, one name under a second (read live on 20 December 2026), and the
-// turn-end read has 8 seconds in all.
+// turn-end read has 8 seconds in all. Where a name has no run there, the runs its push started are read too: one may
+// have no job yet.
 function readNamed(get, repository, sha, names, contexts) {
   const seen = new Set(contexts.map(context => context.id).filter(Boolean));
   const lists = names.map(name => restPages(get, `repos/${repository}/commits/${sha}/check-runs?check_name=${encodeURIComponent(name)}`, 'check_runs'));
@@ -237,8 +250,10 @@ function readNamed(get, repository, sha, names, contexts) {
   // Their workflow runs, a suite at a time; past three, the whole list of the runs at the head costs less.
   const runs = (suites.length > 3 || suites.includes(null) ? [''] : suites.map(suite => `&check_suite_id=${suite}`))
     .map(only => (suites.length ? runPages(get, `repos/${repository}/actions/runs?head_sha=${sha}${only}`) : { items: [], complete: true }));
-  return { contexts: [...contexts, ...fromRest({ checkRuns: hidden, workflowRuns: runs.flatMap(list => list.items) })],
-    complete: [...lists, ...runs].every(list => list.complete) };
+  const absent = names.some(name => ![...contexts, ...hidden].some(run => run.name === name));
+  const pushed = absent ? runPages(get, `repos/${repository}/actions/runs?head_sha=${sha}&event=push`) : { items: [], complete: true };
+  return { contexts: [...contexts, ...fromRest({ checkRuns: hidden, workflowRuns: runs.flatMap(list => list.items) }), ...fromRest({ workflowRuns: pushed.items })],
+    complete: [...lists, ...runs, pushed].every(list => list.complete) };
 }
 
 function runResult(run) {
@@ -302,7 +317,11 @@ function checkResult(named, expected = undefined) {
 function checkResults(contexts, names = null, producers = null) {
   const list = names || [...new Set(contexts.map(contextName))].filter(Boolean);
   const expected = name => (producers instanceof Map ? producers.get(name) : null);
-  return new Map(list.map(name => [name, checkResult(contexts.filter(context => contextName(context) === name), expected(name))]));
+  const open = name => typeof expected(name) === 'string' && contexts.some(context => context.workflow === expected(name) && context.status !== 'COMPLETED');
+  return new Map(list.map(name => {
+    const check = checkResult(contexts.filter(context => contextName(context) === name), expected(name));
+    return [name, check.result !== 'failed' && open(name) ? { ...check, result: check.result === 'missing' ? 'pending' : check.result, running: true } : check];
+  }));
 }
 
 // Required checks at the exact head. Required = GitHub's isRequired flags plus `required` (the merged
@@ -357,5 +376,5 @@ function mainRedOf(main, required) {
   return failing.length ? { head: main.head, failing, jobs: failingJobs(main.contexts, required) } : null;
 }
 
-module.exports = Object.freeze({ ACTIONS_APP, ROLLUP_CHECK_RUN, RUNS_PERMISSION, RUNS_REFUSED, RUNS_REFUSED_CODE, checkResult, checkResults, contextName, evaluate, failingJobs, fromRest, fromRollup, mainRedOf, rateLimited, readNamed, readRest, REQUIRED_WORKFLOW,
+module.exports = Object.freeze({ ACTIONS_APP, ROLLUP_CHECK_RUN, RUNS_PERMISSION, RUNS_REFUSED, RUNS_REFUSED_CODE, checkResult, checkResults, contextName, evaluate, failingJobs, fromRest, fromRollup, mainRedOf, openRun, rateLimited, readNamed, readRest, REQUIRED_WORKFLOW,
   runsHidden, runsReadError, runsReadFailure, runsRefused, skipsChecks, stopIfRunsHidden });

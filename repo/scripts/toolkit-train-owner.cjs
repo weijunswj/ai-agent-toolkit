@@ -48,7 +48,7 @@
 const { spawnSync } = require('node:child_process');
 
 const riskTier = require('./toolkit-risk-tier.cjs');
-const { ENTRY, GitFacts, PullAsk, Unread, timeLeft } = require('./toolkit-owner-ask.cjs');
+const { ENTRY, GitFacts, OutOfTime, PullAsk, Unread, readWithin, timeLeft } = require('./toolkit-owner-ask.cjs');
 const { OwnerAsk, shown } = require('../../skills/github-program-reconciler/scripts/owner-ask.cjs');
 const { BOARDED, mergeTrainRows } = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
 const { VERDICT } = require('../../skills/github-program-reconciler/scripts/g2-verdict.cjs');
@@ -109,19 +109,15 @@ class Refused extends Unread {}
 // The failure the REST route prevents: where GitHub refuses GraphQL, every train and every branch with work
 // merged into it by hand waited for the owner, and running the merge again did not help.
 class GitHubTrainFacts {
-  #repository; #transport; #left; #described; #rest = false;
+  #repository; #request; #described; #rest = false;
   // The pull requests read so far, as REST gives them, by number.
   #pulls = new Map();
   // Who can write here (writer-standing.cjs): a read this call has no time left for ends it, as every other one does.
-  #writers = new WriterStanding({ stops: error => error instanceof Unread, ask: login => {
-    const timeoutMs = this.#left();
-    return this.#transport().request('GET', `repos/${this.#repository}/collaborators/${login}/permission`, undefined, { timeoutMs });
-  } });
+  #writers = new WriterStanding({ stops: error => error instanceof Unread, ask: login => this.#request('GET', `repos/${this.#repository}/collaborators/${login}/permission`) });
 
   constructor({ repository, transport, left, described = false }) {
     this.#repository = repository;
-    this.#transport = transport;
-    this.#left = left;
+    this.#request = readWithin(transport, left);
     this.#described = described;
   }
 
@@ -184,12 +180,11 @@ class GitHubTrainFacts {
   #graphql(selection, after = null) {
     const [owner, name] = this.#repository.split('/');
     const unread = new Unread('GitHub did not answer the read of its members');
-    const timeoutMs = this.#left();
     let response;
     try {
-      response = this.#transport().request('POST', 'graphql', { query: `query trainMembers($owner:String!,$name:String!${/\$after/.test(selection) ? ',$after:String' : ''}){repository(owner:$owner,name:$name){${selection}}}`,
-        variables: { owner, name, ...(/\$after/.test(selection) ? { after } : {}) } }, { timeoutMs });
-    } catch { this.#left(); throw unread; }
+      response = this.#request('POST', 'graphql', { query: `query trainMembers($owner:String!,$name:String!${/\$after/.test(selection) ? ',$after:String' : ''}){repository(owner:$owner,name:$name){${selection}}}`,
+        variables: { owner, name, ...(/\$after/.test(selection) ? { after } : {}) } });
+    } catch (error) { throw error instanceof Unread ? error : unread; }
     const repo = response?.json?.data?.repository;
     if (response?.status !== 200 || response.json?.errors?.length || !repo) throw new Refused(unread.message);
     return repo;
@@ -231,9 +226,8 @@ class GitHubTrainFacts {
   // What GitHub answers at `endpoint`, refused as `message` unless it `holds` what is read.
   #get(endpoint, { holds = Array.isArray, unread: message = 'GitHub did not answer the read of its members' } = {}) {
     const unread = new Unread(message);
-    const timeoutMs = this.#left();
     let response;
-    try { response = this.#transport().request('GET', endpoint, undefined, { timeoutMs }); } catch { this.#left(); throw unread; }
+    try { response = this.#request('GET', endpoint); } catch (error) { throw error instanceof Unread ? error : unread; }
     if (response?.status !== 200 || !holds(response.json)) throw unread;
     return response.json;
   }
@@ -358,7 +352,8 @@ class TrainOwner {
 
   // null when `pull` (GitHub's REST pull request) at `head` is no train, or a train that lands no RISKY work;
   // else { what: TRAIN or BUNDLE, risky: the members known to be RISKY, outside: what it holds outside its members, as phrases,
-  // unread: why the rest is not known (or null), behind: whether fetching the default branch comes first }.
+  // unread: why the rest is not known (or null), behind: whether fetching the default branch comes first }, with `late` true
+  // where a time limit is why.
   waits(pull, head) {
     const found = this.#read(pull, head);
     return found && (found.risky.length || found.outside.length || found.unread) ? found : null;
@@ -371,7 +366,7 @@ class TrainOwner {
     const found = this.#read(pull, head, { raised });
     const what = found.what ? `it is ${found.what}` : 'the merge check';
     const unread = [...(found.outside.length ? [{ kind: 'outside', why: `${what} and ${outsideText(found.outside)}` }] : []),
-      ...(found.unread ? [{ why: `${what}${found.what ? ', but Toolkit' : ''} could not tell all of what it asks for (${found.unread})`, first: found.behind ? 'run git fetch origin, then run this merge again' : 'run this merge again' }] : [])];
+      ...(found.unread ? [{ late: found.late, why: `${what}${found.what ? ', but Toolkit' : ''} could not tell all of what it asks for (${found.unread})`, first: found.behind ? 'run git fetch origin, then run this merge again' : 'run this merge again' }] : [])];
     return OwnerAsk.judge({ list: this.#ask.list, pulls: found.pulls, unread });
   }
 
@@ -380,7 +375,7 @@ class TrainOwner {
   #read(pull, head, { raised = false } = {}) {
     const found = { what: TRAIN, risky: [], outside: [], unread: null, behind: false, ...(this.#ask ? { pulls: [] } : {}) };
     const attempt = read => {
-      try { return read(); } catch (error) { found.unread ??= error instanceof Unread || error instanceof WriterUnread ? error.message : 'its members could not be read'; return undefined; }
+      try { return read(); } catch (error) { if (found.unread === null && error instanceof OutOfTime) found.late = true; found.unread ??= error instanceof Unread || error instanceof WriterUnread ? error.message : 'its members could not be read'; return undefined; }
     };
     const alone = base => {
       if (!this.#ask) return null;
@@ -474,7 +469,8 @@ class TrainOwner {
   }
 
   // Why the merge of `pull` at `head` waits for the user's own approval, as { why, first }, `first` being the
-  // step that comes before asking them (or null); null when it does not wait.
+  // step that comes before asking them (or null), with `unread` true where nothing that asks was read; null when it does
+  // not wait.
   reason(pull, head) {
     const found = this.waits(pull, head);
     if (!found) return null;
@@ -485,7 +481,7 @@ class TrainOwner {
         first: `${name} and ${found.unread}: run git fetch origin, then run this merge again. Only if it is refused again:` };
     }
     const lands = [...(found.risky.length ? [`lands RISKY ${found.risky.map(number => `#${number}`).join(', ')}`] : []), ...(found.outside.length ? [outsideText(found.outside)] : [])];
-    if (!lands.length) return { why: `${name}, but Toolkit could not tell whether it lands a RISKY pull request (${found.unread}), ${needs}`, first: null };
+    if (!lands.length) return { unread: true, late: found.late, why: `${name}, but Toolkit could not tell whether it lands a RISKY pull request (${found.unread}), ${needs}`, first: null };
     const summary = [...(found.risky.length ? ['its RISKY pull requests'] : []), ...(found.outside.length ? ['those changes'] : [])].join(' and ');
     return { why: `${name} that ${lands.join(' and ')}, and ${found.outside.length ? 'work like that' : 'a RISKY pull request'} waits for the owner, ${needs} Name ${summary} in the merge summary${found.unread ? `, and say there may be more: Toolkit could not read all of it (${found.unread})` : ''}.`, first: null };
   }
@@ -610,4 +606,4 @@ function factsFrom(reader, { main, pulls }) {
 // What a train holds outside its members, as part of a sentence about the train.
 const outsideText = outside => `holds changes no member's review covers (${outside.slice(0, MOST_NAMED).join('; ')}${outside.length > MOST_NAMED ? `; and ${outside.length - MOST_NAMED} more` : ''})`;
 
-module.exports = Object.freeze({ TrainOwner, factsFrom, memberTier, riskyRows });
+module.exports = Object.freeze({ BOARDING, TrainOwner, factsFrom, memberTier, riskyRows });

@@ -26,18 +26,19 @@ test.after(clean);
 
 const REPO = { full_name: 'example/repo' };
 const plain = text => String(text).replace(/\b[0-9a-f]{7,40}\b/g, '<commit>').replace(/way-\d+/g, 'way').replace(/\S*[\\/](?=way)/g, '');
-const GO_TOGETHER = /^#60 is ready too, so #51 lands with a merge train/;
+const GO_TOGETHER = /^#60 is ready too, so #51 lands with a merge train/, SAME = /^(?:#60: )?#5\d, #60 are at the very same commit, so merging one lands both: get any failed review of either answered, then /;
 let ways = 0;
 
 // The whole way where #60 stands as `stands` to #51. `tiers`: what the reviews call #51 and #60. Gives what each step said, once with #60
 // failed by a teammate and once with nothing said against it.
 function walk(stands, tiers, { third = false } = {}) {
   const s = Object.assign(scene('normal'), { reviewer: LOGIN }), { f } = s;
-  const main = s.main = listed(s, programme()).main, { top, other } = STANDS[stands](f, main);
+  // Main moved on since, so none of them can merge as it is and go first.
+  const base = listed(s, programme()).main, main = s.main = commit(f, base, { 'newer.txt': 'newer\n' }), { top, other } = STANDS[stands](f, base);
   f.git('update-ref', 'refs/remotes/origin/main', main);
   const pass = (head, day, tier) => tiered({ comments: [review('PASS', day, head)], body: PLAIN }, tier);
   const said = failed => {
-    const pulls = { 51: { head: top, ...pass(top, 20, tiers[0]) }, 60: { head: other, ...pass(other, 10, tiers[1]) }, ...(third ? { 61: { head: commit(f, main, { 'side.js': 'side\n' }), ...pass(main, 12, 'NORMAL') } } : {}) };
+    const pulls = { 51: { head: top, ...pass(top, 20, tiers[0]) }, 60: { head: other, ...pass(other, 10, tiers[1]) }, ...(third ? { 61: { head: commit(f, base, { 'side.js': 'side\n' }), ...pass(main, 12, 'NORMAL') } } : {}) };
     if (third) pulls[61].comments = pass(pulls[61].head, 12, 'NORMAL').comments;
     if (failed) pulls[60].comments.push(review('FAIL', 11, other, 'teammate'));
     const at = ways += 1, file = name => path.join(f.root, `way-${at}-${name}.json`), live = file('live'), branch = `toolkit-train/way-${at}`;
@@ -94,8 +95,9 @@ for (const [name, tiers, owner] of [['RISKY work below that a teammate failed', 
 for (const tiers of [['NORMAL', 'NORMAL'], ['NORMAL', 'RISKY'], ['RISKY', 'NORMAL']]) {
   test(`two at one commit, one of them failed by a teammate (${tiers.join(' and ')}): neither lands alone and no train takes both`, () => {
     const way = walk('at the same commit', tiers);
-    assert.match(way.failed.step || 'it goes', GO_TOGETHER);
-    assert.ok(way.failed.build.problems.length);
+    assert.match(way.failed.step || 'it goes', SAME);
+    // No train is written; build refuses one written by hand (toolkit-alone-first.test.cjs).
+    assert.deepEqual([way.failed.find.ready, way.failed.build], [[], undefined]);
     same(way, tiers.join());
   });
 }
@@ -120,12 +122,13 @@ for (const tiers of [['NORMAL', 'NORMAL'], ['NORMAL', 'RISKY'], ['RISKY', 'NORMA
   test(`a ${tiers[0]} landing and a ${tiers[1]} one that is failed, by how that stands to it: only work that stays behind holds nothing`, () => {
     for (const stands of Object.keys(STANDS)) {
       const [failed, passed] = [FAILED, 'nothing'].map(said => together(stands, said, { tiers }));
-      assert.match(passed.step(50), READY(60), stands);
-      assert.equal(of60(passed), 'ready', stands);
+      const [step, find] = stands === 'at the same commit' ? [SAME, SAME] : [READY(60), /^ready$/];
+      assert.match(passed.step(50), step, stands);
+      assert.match(of60(passed), find, stands);
       if (APART.includes(stands)) { assert.equal(failed.hold(), null, stands); assert.match(of60(failed), NAMED, stands); continue; }
       assert.equal(failed.step(50), passed.step(50), stands);
-      assert.equal(of60(failed), 'ready', stands);
-      assert.match(failed.hold() || 'the merge went through', /#60 is ready too/, stands);
+      assert.match(of60(failed), find, stands);
+      assert.match(failed.hold() || 'the merge went through', /#60 is ready too|#60 are at the very same commit/, stands);
     }
   });
 }

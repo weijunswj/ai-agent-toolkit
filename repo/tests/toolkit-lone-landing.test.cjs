@@ -18,7 +18,7 @@ const { GitHubFacts, LiveFacts } = require('../scripts/toolkit-merge-train-finde
 const { LoneLanding, boundedGh } = require('../scripts/toolkit-lone-landing.cjs');
 const { bumpLanding } = require('../scripts/bump-version.cjs');
 const { fixture } = require('./support/merge-train-fixture.cjs');
-const { besides, facts, ghPreload, green, pagedGh, running, sha, VERSION_FILE } = require('./support/landing-facts.cjs');
+const { besides, facts, ghPreload, green, movedOn, pagedGh, running, sha, VERSION_FILE } = require('./support/landing-facts.cjs');
 
 const BUMP = path.join(__dirname, '..', 'scripts', 'bump-version.cjs');
 const SLUG = 'example/repo';
@@ -29,7 +29,7 @@ const FIND_TWO = /Run node "[^"]+\/repo\/scripts\/toolkit-merge-train\.cjs" find
 const lone = (f, live, options = {}) => new LoneLanding({ cwd: f.repo, ...f.opts, facts: repository => new LiveFacts(live, repository), ...options });
 
 // The facts of one state. Where a teammate failed one, each is a real commit on main, so git can say that none holds another's work.
-const stated = (f, { heads = {}, ...state }) => facts(f, { ...state, ...(state.failed ? { main_head: f.main, heads: { ...besides(f.repo, f.main, state.ready), ...heads } } : { heads }) });
+const stated = (f, { heads = {}, ...state }) => facts(f, { ...state, ...(state.failed ? { main_head: movedOn(f.repo, f.main), heads: { ...besides(f.repo, f.main, state.ready), ...heads } } : { heads }) });
 
 // The fixture's repository has no bump command and no version of its own, so each row also covers a
 // repository that only the merge step can hold.
@@ -150,7 +150,7 @@ test('beside one whose failed review nobody could tell of, both steps refuse and
   const may = permission => ({ status: 0, stdout: JSON.stringify({ permission, user: { login: 'teammate', type: 'User' } }), stderr: '' });
   const REFUSED = { status: 1, stderr: 'gh: Must have push access to view collaborator permission. (HTTP 403)' };
   const steps = (comments, answer) => [{}, { bump: true }].map(options => {
-    const given = mergeThroughGh(f, amend(facts(f, { heads, ready: [2, 4], main_head: f.main }), value => { value.comments[4].push(...comments); }), 2, endpoint => (/^(?:collaborators|compare)\//.test(endpoint) ? answer : null), options);
+    const given = mergeThroughGh(f, amend(facts(f, { heads, ready: [2, 4], main_head: movedOn(f.repo, f.main) }), value => { value.comments[4].push(...comments); }), 2, endpoint => (/^(?:collaborators|compare)\//.test(endpoint) ? answer : null), options);
     return options.bump ? given?.refuse ?? null : given;
   });
   const ANSWERS = /A PASS of [0-9a-f]{7} by example-builder, written after the failed review, answers it as well\)/;
@@ -393,7 +393,7 @@ test('find --pr checks a lone answer against the other open pull requests', t =>
   const two = { heads: { 2: f.branch('pr-2', { 'f2.txt': 'two\n' }) }, ready: [2, 4] };
   const beside = find(two, '2');
   assert.equal(beside.written, true);
-  assert.match(beside.next.join('\n'), /^#4 is ready too, so #2 does not land alone\. To land both as one train, run node "[^"]+" find --out <file>, alone, and follow its next step; if #4 is being held back, build this train, which holds only #2$/);
+  assert.match(beside.next.join('\n'), /^#4 is ready too, so #2 does not land alone\. To land both, run node "[^"]+" find --out <file>, alone, and follow its next step; if #4 is being held back, build this train, which holds only #2$/);
   const manifest = JSON.parse(fs.readFileSync(beside.out, 'utf8'));
   assert.deepEqual([manifest.members.map(member => member.pr), manifest.onto, manifest.join], [[2], undefined, undefined]);
   const boarded = train.run(['build', '--manifest', beside.out, '--branch', 'toolkit-train/named', '--main', 'main', '--live', facts(f, two), '--out', path.join(f.root, 'boarded.json')], f.repo, f.opts);
