@@ -50,6 +50,7 @@ if (process.argv.includes('--write')) {
     'a redirection that is only a word': ["cmd /c '>x' sh -c 'T'", 'cmd //c "2>x" T', "cmd /c bash f.sh '<<<' 'T'", "env A=1 cmd /q/c '>x' T"],
     'the file of a shell': ["echo 'T' | pwsh -File f.ps1 -; echo 'T' | sh", "echo 'T' > f.sh; bash f.sh -c ls", "echo 'T' > f.ps1; pwsh -o Text f.ps1", "echo 'T' > a; bash --rcfile a -i"],
     'a script that no one sees': ["echo 'T' | bash -c '$X'", "printf 'T' | sh -c 'nice \"$X\"'", "printf '%s' \"T\" | bash -c 'timeout 5 $(cat)'", "echo \"T\" | pwsh -c '& $X'"],
+    'a stored text beside a shell with two script options': ["cat > a <<'B'\nT\nB\nbash -lc -c ./a", "<<B\nT\nB\nsh -c -e ls", "bash 3x -o pipefail\ncat > 3x <<'B'\nT\nB", "cat > a <<'B'\nT\nB\nls; pwsh -c -Command ./a"],
     'a shell that su starts': ["echo 'T' | su me", "echo 'T' | su - me /c", "echo 'T' | su -l me --shell /bin/sh", "echo 'T' | su me -s /bin/bash"],
   };
   for (const [place, lines] of Object.entries(BREAK)) test(`break list, ${place}: none of four lines gets by`, () => {

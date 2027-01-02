@@ -10,6 +10,10 @@ const OPTION = ['', '', '-c', '-Command', '/c', '//c', '/k', '-s', '-', '-NoProf
 const WORD = ['', '', "'echo a'", "'>x'", "'2>&1'", "'<x'", "'$input | iex'", '{ $input | iex }', '"$(cat)"', "'sh'", 'sh f.sh', "'sh' 'a b'", '"__heredoc_1__"', "'a b'", '-', '/dev/stdin', "'-c'", '$input', '"$1" x', 'f.ps1', "'cat | sh'", "'. /dev/stdin'", "'&>x'", '"a > b"', "'-'", '{ $_ | iex }', "'iex $input'", 'x=1', "'#a'", "''", '$v', '"$v"', '`cat`', '"`cat`"', "'exec sh'", "'sh <&0'", "'read a; $a'", '[Console]::In', "'[Console]::In.ReadToEnd() | iex'", './f', 'g', '<(cat)', '"$@"', '{}'];
 const TAIL = ['', '', '', " '>y' ls", ' 2>&1', ' > o', ' 3<<< ls', ' -ev v', ' ls', " ''", ' # a', ' -c ls', ' | cat', " '|' sh", ' < g', ' &'];
 const GIVEN = [s => `echo 'T' | ${s}`, s => `'T' | ${s}`, s => `${s} <<< 'T'`, s => `${s} <<'B'\nT\nB`, s => `cat <<'B' | ${s}\nT\nB`, s => `echo 'T' > f; cat f | ${s}`, s => `echo 'T' > f; ${s} < f`, s => `v='T'; echo "$v" | ${s}`, s => `printf '%s' 'T' | ${s}`, s => `${s} 0<<< 'T'`, s => `echo ls | ${s} <<< 'T'`, s => `echo 'T' | ${s} <<'B'\nls\nB`, s => `{ echo 'T'; } | ${s}`, s => `${s} < <(echo 'T')`];
+// The text stored in a file, or given to nothing, beside a shell that is not given it, and the options and words that hid such a shell.
+const BESIDE = [s => `cat > a <<'B'\nT\nB\n${s}`, s => `<<B\nT\nB\n${s}`, s => `cat <<'B' > f.sh; ${s}\nT\nB`, s => `cat > a <<'B'\nT\nB\nls; ${s}`, s => `${s}\ncat > a <<'B'\nT\nB`];
+const BESIDE_OPTION = ['-c -c', '-lc -c', '-c -e', '-c +x', '-c -o pipefail', '-e -o pipefail', '-c -Command', '-Command -c', '-ExecutionPolicy Bypass -c', '-c --norc', '3x -o pipefail', '/c /c', '//c //c'];
+const BESIDE_WORD = ['./a', 'a', "'sh a'", "'. ./a'", '3x', ':', 'ls'];
 const SEEDS = [611953, 20270102, 90317]; const EACH = 700;
 // The same as a list of words, as one app gives its command: a program in front, a shell, its options and its words.
 const LIST_START = [[], [], [], ['env', 'A=1'], ['timeout', '5'], ['tool'], ['sudo']]; const LIST_SHELL = ['bash', 'sh', 'zsh', 'ash', 'fish', 'pwsh', 'powershell', 'cmd', 'cmd.exe', 'iex', 'eval', '/opt/a b/sh', 'pwsh.exe'];
@@ -17,7 +21,7 @@ const LIST_OPTION = [[], ['-c'], ['-lc'], ['-ce'], ['-c', '-e'], ['-c', '+x'], [
 const LIST_WORDS = [['T'], ['T', 'x'], ['$1', 'a', 'T'], ['eval "$1"', 'a', 'T'], ["sh -c 'T'"], ["echo 'T' | sh"], ['echo', 'T'], ['ls', '&&', 'T'], ['"$@"', 'a', 'sh', '-c', 'T'], ['ls; T'], ['-e', 'T'], ['ls', '-c', 'T'], ['', 'T'], ['. f', 'a', 'T'], ['echo a', '-c', 'T'], ["cat <<'A' | sh\nT\nA"], ['echo T'], ["echo 'T'"]];
 const pickFrom = seed => { let state = seed; return list => { state = (state + 0x6D2B79F5) >>> 0; let t = state; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return list[((t ^ (t >>> 14)) >>> 0) % list.length]; }; };
 // `each` different lines of one seed, and as many lists.
-function linesOf(seed, each = EACH) {
+function linesOf(seed, each = EACH, [GIVEN, OPTION, WORD] = WAYS.given) {
   const pick = pickFrom(seed); const lines = new Set();
   while (lines.size < each) { const start = pick(START); const end = start.startsWith('if') ? '; fi' : start.startsWith('(') ? ' )' : ''; lines.add(pick(GIVEN)(`${start}${[pick(SHELL), pick(OPTION), pick(WORD)].filter(Boolean).join(' ')}${pick(TAIL)}${end}`)); }
   return [...lines];
@@ -27,7 +31,8 @@ function listsOf(seed, each = EACH) {
   while (lists.size < each) { const list = [...pick(LIST_START), pick(LIST_SHELL), ...pick(LIST_OPTION), ...pick(LIST_WORDS)]; lists.set(JSON.stringify(list), list); }
   return [...lists.values()];
 }
-const LINES = SEEDS.flatMap(seed => linesOf(seed)); const LISTS = SEEDS.flatMap(seed => listsOf(seed)); const mark = createHash('sha256').update(JSON.stringify([LINES, LISTS])).digest('hex').slice(0, 16);
+const WAYS = { given: [GIVEN, OPTION, WORD], beside: [BESIDE, [...OPTION, ...BESIDE_OPTION, ...BESIDE_OPTION], [...WORD, ...BESIDE_WORD, ...BESIDE_WORD]] };
+const LINES = [...SEEDS.flatMap(seed => linesOf(seed)), ...SEEDS.flatMap(seed => linesOf(seed, EACH / 2, WAYS.beside))]; const LISTS = SEEDS.flatMap(seed => listsOf(seed)); const mark = createHash('sha256').update(JSON.stringify([LINES, LISTS])).digest('hex').slice(0, 16);
 // The numbers of the lines that must stay stopped, kept beside this file: by check, by the readers that stop them (1 to 4, READERS of the checks support).
 const HELD = path.join(__dirname, 'toolkit-shell-search-held.json');
 const packed = numbers => { const runs = []; for (const one of numbers) { const last = runs.at(-1); if (last && last[1] === one - 1) last[1] = one; else runs.push([one, one]); } return runs.map(([from, to]) => (from === to ? `${from}` : `${from}-${to}`)).join(' '); };

@@ -628,9 +628,9 @@ function connectorTarget(args, numberFields = NUMBER_FIELDS) {
 
 // What may stand before a command's own words; its redirections (TAKES_FILE: one whose file is the next word), and what names the file
 // number of a document; the place of a document, and how deep in $(...) one is looked for;
-// and the words that give a shell no script, so it reads its input.
+// and the words that give a shell no script, so it reads its input, an option's value (behind SHELL_VALUE) among them.
 const LEADS = /^(?:[&{(!]|then|do|else|elif|if|while|until|time|-p|--|coproc)$/; const DOCUMENT_NUMBER = /(?<=[\s;|()`]|(?<![<>])&)(?:\d{1,9}|\{\w{1,40}\})$/;
-const UNTOLD = '<<#'; const PLACE = /__here(?:doc|str)_\d+__/g; const MOST_PLACE_DEPTH = 8; const MOST_SCRIPT_DEPTH = 2; const GIVES_NO_SCRIPT = /^(?:[-+<>&\d}]|__heredoc_|\/dev\/|\/proc\/)/;
+const UNTOLD = '<<#'; const PLACE = /__here(?:doc|str)_\d+__/g; const MOST_PLACE_DEPTH = 8; const MOST_SCRIPT_DEPTH = 2; const GIVES_NO_SCRIPT = /^(?:[-+<>&\d}]|__heredoc_|\/dev\/|\/proc\/)/; const SHELL_VALUE = /^(?:[-+][A-Za-z]*[oO]|--rcfile|--init-file|-ep|-executionpolicy)$/i;
 // What a refusal says beside its reason when what it refuses is a command of a document's text (`document` on the command).
 const DOCUMENT_READ = 'It stands in the text of a document (a here-document or a here-string), which Toolkit read as commands, since a shell may run it or Toolkit cannot tell that none does. If it is only text, give that one document a command of its own, such as one that saves it to a file.';
 // And when it is one of a text the call hands on (`handed`). Named failure: a note that only prints an act was refused with no word on how to write it.
@@ -647,9 +647,11 @@ function documentsRun(source, places, shells) {
   // Its redirections are no words of its program, but what only looks like one may be an option's value
   // (`timeout 5 <<A sh`, `xargs -I '<c>' sh`), and skipped it hides the shell behind it. So the program is read three ways: without
   // each of them, without those written as one (no quote), and with all. A shell that one shows counts.
+  // The script is asked as shellParts finds it, and as the word behind the first option with a c too, as readsStdin stands apart: where one misreads a word, the other holds.
   const scriptReads = (program, rest, depth) => {
     const words = [program, ...rest]; const { kind, script: at } = shellParts(words); const script = (kind === 'expression' ? expressionWords(words) : at < 0 ? [] : words.slice(at, kind === 'posix' ? at + 1 : undefined)).join(' ');
-    return Boolean(script) && shellCommands(script, { braces: braceBudget(script) }).some(command => look(command, script, depth + 1).reads);
+    const plain = /^eval$/i.test(program) ? rest.join(' ') : rest[rest.findIndex(word => /^-[A-Za-z]*c[A-Za-z]*$/.test(word)) + 1 || rest.length];
+    return [...new Set([script, plain])].some(one => Boolean(one) && shellCommands(one, { braces: braceBudget(one) }).some(command => look(command, one, depth + 1).reads));
   };
   const look = ({ words, expanding, offsets }, from, depth = 0) => {
     const asWritten = (at, start) => from.startsWith(start, offsets[at]);
@@ -667,7 +669,7 @@ function documentsRun(source, places, shells) {
       if (read.words !== programs[0]) programs.push(read.script === undefined ? read.words : ['sh']);
       for (const [program = '', ...rest] of programs) {
         const says = readsStdin([program, ...rest]); const shell = SHELLS.test(program) || says; const { kind, file } = shellParts([program, ...rest]);
-        found.runs ||= shell || MAKES_SCRIPT.test(program); found.reads ||= says || shell && ((kind !== 'cmd' && (file < 0 || rest.slice(file - 1).every(word => GIVES_NO_SCRIPT.test(word)))) || (depth < MOST_SCRIPT_DEPTH && scriptReads(program, rest, depth)));
+        found.runs ||= shell || MAKES_SCRIPT.test(program); found.reads ||= says || shell && ((kind !== 'cmd' && (file < 0 || rest.slice(file - 1).every(word => GIVES_NO_SCRIPT.test(word)))) || rest.every((word, at) => GIVES_NO_SCRIPT.test(word) || SHELL_VALUE.test(rest[at - 1] || '')) || (depth < MOST_SCRIPT_DEPTH && scriptReads(program, rest, depth)));
       }
     }
     return found;
