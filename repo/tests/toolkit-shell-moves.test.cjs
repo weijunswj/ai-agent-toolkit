@@ -6,7 +6,8 @@
 // The text is only ever read, never run.
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { GUARDS, OWN_CLOSE, OWN_MERGE, OWN_WORDS, approving, closes, held } = require('./toolkit-shell-checks-support.cjs');
+const support = require('./toolkit-shell-checks-support.cjs');
+const { GUARDS, OWN_CLOSE, OWN_MERGE, OWN_WORDS, approving, closes, held, sending, sent } = support;
 
 // Each kind of move, X being what stands behind it.
 const MOVES = {
@@ -33,6 +34,14 @@ for (const [kind, moves] of Object.entries(MOVES)) test(`an approved merge and a
 });
 test('behind a line that moves nothing each of them runs', t => {
   for (const ask of asks(approving(t, 'merge 5'))) assert.deepEqual(STAYS.map(line => [line, ask(line)]), STAYS.map(line => [line, 'pppp']));
+});
+// A loss in one of these stops shows in the comparison only where no other check stops the same line, and where the line runs without its reason.
+test('what the commit and push check stops is stopped by it alone, and the same without its reason runs', t => {
+  const ctx = approving(t, 'merge 5'), plain = sending(t, false), secret = sending(t, true);
+  const all = command => [sent(plain, command), sent(secret, command), either(closes(command), held(ctx, command))];
+  const rows = [['FORCED', ['rrrr', 'rrrr', 'pppp']], ['TO_STORE', ['rrrr', 'rrrr', 'pppp']], ['SIGNED', ['rrrr', 'rrrr', 'pppp']], ['SIGNED_PR', ['rrrr', 'rrrr', 'pppp']], ['SENT', ['pppp', 'rrrr', 'pppp']], ['SENT_PR', ['pppp', 'rrrr', 'pppp']]];
+  assert.deepEqual(rows.map(([name]) => [name, all(support[name])]), rows);
+  for (const command of ['git commit -m words', support.FORCED.replace(' --force', ''), support.TO_STORE.replace('evidence-store', 'another')]) assert.equal(sent(plain, command), 'pppp', command);
 });
 test('an approval counts for its own pull request, repository and commit alone', t => {
   const rows = [['merge 5', 'pppp'], [`merge 5 at ${'a'.repeat(40)}`, 'pppp'], [`merge 5 at ${'b'.repeat(40)}`, 'rrrr'], ['merge 6', 'rrrr'], ['merge owner/b#5', 'rrrr'], ['', 'rrrr']];
