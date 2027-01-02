@@ -130,9 +130,8 @@ function ordersFor({ kinds, pulls }) {
   return jobs.flatMap(job => prs.flatMap(pulls => [false, true].map(turned => ({ ...job, pulls, turned }))));
 }
 
-// What the code answers to `world` kept in `order`: the lanes of both tasks, whose each open pull request is, the gate each is shown with and the two board lines.
-// A job is told by when it began, so the same answer reads the same whatever its name.
-function answer(world, { own, order, pulls, turned }, { valid = false } = {}) {
+// The record of `world` kept in `order`: { parent, docs } as the commands read them, with the jobs and the open pull requests they were written from.
+function record(world, { own, order, pulls, turned }, { valid = false } = {}) {
   const named = [...(own === null ? [] : [[own, 'main']]), ...order.map(at => [at, `job-${at}`])];
   const jobs = named.map(([at, name]) => ({ kind: world.kinds[at], key: `a${at}`, own: ownOf(at), at: began(at), name })), of = new Map(named.map(([at, name]) => [name, at]));
   const mine = world.kinds.flatMap((kind, at) => (KINDS[kind].own ? [{ number: ownOf(at), state: KINDS[kind].own, checks: KINDS[kind].runs ? 'RUNNING' : 'GREEN', opened: iso(KINDS[kind].late ? 58 : began(at) + 1), pushed: iso(began(at) + 1) }] : []));
@@ -147,6 +146,13 @@ function answer(world, { own, order, pulls, turned }, { valid = false } = {}) {
   if (valid) for (const doc of [a, b]) state.assertValid('child', doc);
   const outcomes = turn([A, beside].map(issue => ({ issue, class: 'COMMITTED', parent: 421, order: issue })));
   const parent = { ...state.newParent({ repository: REPOSITORY, parentIssue: 421, outcomes }), revision: 1 }, docs = new Map(turn([[A, a], [beside, b]]));
+  return { parent, docs, outcomes, beside, jobs, theirs, free, of };
+}
+
+// What the code answers to it: the lanes of both tasks, whose each open pull request is, the gate each is shown with and the two board lines.
+// A job is told by when it began, so the same answer reads the same whatever its name.
+function answer(world, { order, ...rest }, options) {
+  const { parent, docs, outcomes, beside, jobs, theirs, free, of } = record(world, { order, ...rest }, options);
   const facts = boardFactsOf(state, parent, docs, { now: NOW }), cycles = state.liveCycles(parent, docs, facts);
   // A task with no slice names no job: what is its own job's is that job's.
   const jobOf = (issue, name) => (issue !== A ? (name === null ? 'the other task' : theirs.find(entry => entry.name === name)?.key ?? 'the other task') : name === null ? 'the task' : of.get(name) ?? 'the task');
@@ -161,22 +167,32 @@ function answer(world, { own, order, pulls, turned }, { valid = false } = {}) {
     lines: rows.map(cells => cells.join('|').trim()) };
 }
 
-// What is so, from the facts of `world` alone. `could(job, number)`: whether that job can have made that one, or `reads` it. `fewest`: the pieces that move in the way of making them that
-// leaves the fewest. In one way each pull request has one maker: a builder with none known that had begun when it was opened (or may have), on a task that lists it, or somebody by hand. A review with no build of its own reads the one its task tracks, unless the record names that for a job. Its pieces are each
-// job that moves, and each moving pull request that is a task's work, but for one that a job that moves is on: of those it made one, as it works on one at a time, and the one it reads. It is a task's work
-// where a task tracks it or one of its jobs can have made it; one that a page only lists is not.
-function truth(world) {
+// The jobs of `world` as facts, told by when they began: whether each moves, is a builder with none known, what it is known for (`own`: its pull request, open), what it `reads`, and which were opened since it began.
+function buildsOf(world) {
+  const second = SECOND[world.second], pull = number => world.pulls[number - 140];
+  const fact = (id, kind, more) => ({ id, kind, works: Boolean(KINDS[kind].works), loose: Boolean(KINDS[kind].loose), own: null, runs: false, ...more, reading: KINDS[kind].reads ? more.reading : null });
+  return [...world.kinds.map((kind, at) => fact(at, kind, { own: KINDS[kind].own === 'OPEN' ? ownOf(at) : null, runs: KINDS[kind].runs, began: number => at < pull(number).slot, lists: () => true, reading: world.tracks >= 140 ? world.tracks : null })),
+    ...second.jobs.map(({ kind, since }, at) => fact(`b${at}`, kind, { began: number => since < openedAt(pull(number).slot, number - 140), lists: number => world.on === number, reading: world.on }))];
+}
+
+// What is so, from the facts of `world` alone. `could(job, number)`: whether that job can have made that one, or reads it. `fewest`: the pieces that move in the way of making them that
+// leaves the fewest. In one way each pull request has one maker: the job that is known for it, else a builder with none known that had begun when it was opened (or may have), on a task that lists it, or somebody by hand.
+// A review with no build of its own reads the one its task tracks, unless the record names that for another job of its task. The pieces are each job that moves, and each moving pull request that is a task's work, but for one that a job
+// that moves is on: of those it made one, as it works on one at a time, and the one it reads. It is a task's work where a task tracks it or one of its jobs can have made it; one that a page only lists is not.
+// `steps`: the landings under way, each by its number. Each moves and is work, whoever lists it. `builds`: the jobs, else those the world began with.
+function truth(world, { builds = buildsOf(world), steps = [] } = {}) {
   const second = SECOND[world.second], numbers = world.pulls.map((_, nth) => 140 + nth), pull = number => world.pulls[number - 140];
-  const builds = [...world.kinds.map((kind, at) => ({ id: at, ...KINDS[kind], began: number => at < pull(number).slot, lists: () => true, reading: world.tracks >= 140 ? world.tracks : null })),
-    ...second.jobs.map(({ kind, since }, at) => ({ id: `b${at}`, ...KINDS[kind], began: number => since < openedAt(pull(number).slot, number - 140), lists: number => world.on === number, reading: world.on }))];
-  const made = ({ loose, lists, began }, number) => Boolean(loose) && lists(number) && (pull(number).unread || began(number)), reads = ({ reads: review, reading }, number) => Boolean(review) && reading === number;
-  const could = (id, number) => { const one = builds.find(build => build.id === id); return reads(one, number) || (pull(number) ? made(one, number) : number === ownOf(id)); };
+  const named = number => builds.filter(({ own }) => own === number);
+  const made = (job, number) => (named(number).length ? job.own === number : Boolean(pull(number)) && job.loose && job.lists(number) && (pull(number).unread || job.began(number)));
+  const reads = (job, number) => job.reading === number && named(number).every(other => other === job || typeof other.id !== typeof job.id);
+  const could = (id, number) => { const one = builds.find(build => build.id === id); return reads(one, number) || made(one, number); };
   const tracked = number => world.tracks === number || (Boolean(second.tracks) && world.on === number);
-  const moving = numbers.filter(number => pull(number).moves && (tracked(number) || builds.some(build => made(build, number))) && !builds.some(build => build.works && reads(build, number)));
-  const HAND = { id: 'by hand' }, ways = moving.reduce((all, number) => all.flatMap(way => [HAND, ...builds.filter(build => made(build, number))].map(maker => [...way, maker])), [[]]);
+  const moving = [...numbers.filter(number => pull(number).moves && (tracked(number) || builds.some(build => made(build, number) || reads(build, number)))), ...builds.filter(({ runs }) => runs).map(({ id }) => ownOf(id)), ...steps];
+  const left = [...new Set(moving)].filter(number => !builds.some(build => build.works && reads(build, number)));
+  const HAND = { id: 'by hand' }, ways = left.reduce((all, number) => all.flatMap(way => [...(named(number).length ? [] : [HAND]), ...builds.filter(build => made(build, number))].map(maker => [...way, maker])), [[]]);
   const beside = way => way.filter((maker, at) => !maker.works || way.indexOf(maker) !== at).length;
-  const movers = builds.filter(({ works }) => works), known = builds.filter(({ works, runs }) => runs && !works).length;
-  return { could, fewest: movers.length + known + Math.min(...ways.map(beside)), own: [movers.filter(({ id }) => typeof id === 'number').length, movers.filter(({ id }) => typeof id === 'string').length] };
+  const movers = builds.filter(({ works }) => works);
+  return { could, fewest: movers.length + Math.min(...ways.map(beside)), own: [movers.filter(({ id }) => typeof id === 'number').length, movers.filter(({ id }) => typeof id === 'string').length] };
 }
 
 // What of a board line is asked in every order: its status with its lanes and, where it counts any, the pull requests it names with those a gate at work is on. The
@@ -203,4 +219,13 @@ function wrongs(world, { whole = false } = {}) {
   return { asked: orders.length, wrong: [...out] };
 }
 
-module.exports = { A, B, KINDS, SECOND, answer, drawn, nameOf, ordersFor, truth, worlds, wrongs };
+// The worlds a run asks: part <part> of <parts> of them all by `MAKER_WORLDS=<parts>/<part>`, else one of each set of jobs with each number of pull requests, the next one further on in each, so that what the
+// task tracks, the second task, the times and the checks all change.
+function asked(environment = process.env) {
+  const [parts, part] = (environment.MAKER_WORLDS || '').split('/').map(Number), sets = new Map();
+  if (parts) return { worlds: [...worlds()].filter((_, at) => at % parts === part), whole: false };
+  for (const world of worlds()) { const key = `${[...world.kinds].sort()} ${world.pulls.length}`; sets.set(key, [...(sets.get(key) || []), world]); }
+  return { worlds: [...sets.values()].map((set, at) => set[(at * 7919) % set.length]), whole: true };
+}
+
+module.exports = { A, B, ELSEWHERE, KINDS, NOW, REPOSITORY, SECOND, answer, asked, buildsOf, drawn, headOf, iso, nameOf, ordersFor, record, truth, worlds, wrongs };

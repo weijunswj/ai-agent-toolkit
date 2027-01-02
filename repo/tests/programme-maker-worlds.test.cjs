@@ -8,19 +8,10 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { KINDS, SECOND, nameOf, worlds, wrongs } = require('./support/maker-worlds.cjs');
-
-const [parts, part] = (process.env.MAKER_WORLDS || '').split('/').map(Number);
-
-// One world of each set, the next one further on in each, so that what the task tracks, the second task, the times and the checks all change.
-function share() {
-  const sets = new Map();
-  for (const world of worlds()) { const key = `${[...world.kinds].sort()} ${world.pulls.length}`; sets.set(key, [...(sets.get(key) || []), world]); }
-  return [...sets.values()].map((set, at) => set[(at * 7919) % set.length]);
-}
+const { KINDS, SECOND, asked: askedOf, nameOf, wrongs } = require('./support/maker-worlds.cjs');
 
 test('rows 479, 490 and 495: as many lanes as pieces move, and in every order of the record the same lanes, names and line, nobody on one he cannot have made', () => {
-  const asked = parts ? [...worlds()].filter((_, at) => at % parts === part) : share(), found = new Map();
+  const { worlds: asked, whole } = askedOf(), found = new Map();
   let orders = 0, bad = 0;
   for (const world of asked) {
     const { asked: count, wrong } = wrongs(world, { whole: false });
@@ -29,7 +20,7 @@ test('rows 479, 490 and 495: as many lanes as pieces move, and in every order of
   }
   console.log(`${asked.length} worlds in ${orders} orders, ${bad} wrong`);
   assert.deepEqual([...found].map(([what, names]) => `${what}: ${names.length}, such as ${names[0]}`), []);
-  if (parts) return;
+  if (!whole) return;
   // Each kind stands in the share.
   const seen = pick => new Set(asked.flatMap(pick));
   assert.deepEqual(seen(world => world.kinds), new Set(Object.keys(KINDS)));
