@@ -270,7 +270,16 @@ const ISSUE_CLOSURE_JOB = [
 ].join('\n');
 
 // Compares the pull request's checks with main's (toolkit-compare-job.cjs). It needs the packages (acorn) and the history: main's files
-// are the first parent's of the merge that GitHub checks, and a merge train is known by its commits.
+// are the first parent's of the merge that GitHub checks, and a merge train is known by its commits. A step of its own reads the
+// descriptions of a train's members, as in the gate job: no step that loads a pull request's checks holds the token.
+const DESCRIPTIONS_STEP = Object.freeze([
+  "      - name: Read the descriptions of a merge train's members",
+  '        timeout-minutes: 5',
+  '        env:',
+  '          PR_BODY: ${{ github.event.pull_request.body }}',
+  '          GH_TOKEN: ${{ github.token }}',
+  '        run: node repo/scripts/toolkit-train-descriptions.cjs',
+]);
 const COMPARE_JOB = [
   '  compare-checks:',
   '    runs-on: ubuntu-latest',
@@ -283,6 +292,8 @@ const COMPARE_JOB = [
   '',
   '      - name: Install dependencies',
   '        run: npm ci --ignore-scripts',
+  '',
+  ...DESCRIPTIONS_STEP,
   '',
   '      - name: Compare the checks with main',
   '        timeout-minutes: 15',
@@ -304,7 +315,7 @@ const GATE_HEADER = [
   '      contents: read',
   '    steps:',
 ];
-const GATE_STEP_NAMES = Object.freeze(['Checkout', 'Set up Node', 'Install dependencies', 'Find the test legs', GATE_STEP]);
+const GATE_STEP_NAMES = Object.freeze(['Checkout', 'Set up Node', 'Install dependencies', 'Find the test legs', "Read the descriptions of a merge train's members", GATE_STEP]);
 
 // The exact text of the gate job around its gate commands. The commands stay listed only in
 // validate.yml, the one gate list; each is checked on its own (PLAIN_GATE_COMMAND, GATE_VERIFY_COMMAND
@@ -327,6 +338,8 @@ function gateJobText(commands) {
     '          ROUTE_RUN_ID: ${{ needs.route.outputs.run_id }}',
     '          NEEDS: ${{ toJSON(needs) }}',
     `        run: ${LEGS_COMMAND}`,
+    '',
+    ...DESCRIPTIONS_STEP,
     '',
     '      # The one gate list: `npm run validate:all` runs these same commands (repo/scripts/run-validation-gate.cjs),',
     '      # with the Toolkit Tests checks in place of the last one and every test file run locally.',

@@ -146,13 +146,16 @@ function expectationChanges(baseRows, headRows, registry = null) {
 const BOOKKEEPING = new Set(['status', 'known_bad_on', 'lane', 'added', 'issue']);
 
 // Each line of a pull request body: { line, text, seen, under }. "text" is the line without its list sign, its bold marks and what
-// a comment hides, which is what every check reads; a line that is all comment keeps its words, so that a check can name it. "seen" says whether GitHub certainly draws it as text (github-page.cjs), so not
-// in a comment or as code, and "under" whether such a line stands under the first heading of that name, up to the next one.
+// a comment or a tag hides, which is what every check reads; a line that is hidden whole keeps its words, so that a check can name it. "seen" says whether GitHub certainly draws it as text (github-page.cjs), so not
+// in a comment, a tag's value or a link's title, or as code, and "under" whether such a line stands under the first heading of that name, up to the next one.
 const LIST_SIGN = /^(?:[-*+]|\d{1,9}[.)])[ \t]+/;
 function packLines(body, heading = 'Pack changes') {
-  const lines = readPage(body).lines.map(({ text, shown, covered, hidden, kind, sure }) => ({ line: (hidden ? text.split('<!--').at(-1).split('-->')[0] : covered ? shown : text).trim(), seen: sure && !hidden && kind !== 'code' }));
-  const start = lines.findIndex(({ line, seen }) => seen && /^#{1,6}/.test(line) && line.replace(/^#{1,6}\s*/, '').toLowerCase() === heading.toLowerCase());
-  const next = lines.findIndex(({ line, seen }, at) => start !== -1 && at > start && seen && /^#{1,6}\s/.test(line));
+  const lines = readPage(body).lines.map(({ text, shown, covered, tagged, hidden, kind, level, quote, depth, sure, title }) => {
+    const words = shown.trim(); const sign = quote ? '> ' : kind === 'table' ? '| ' : '';
+    return { line: hidden ? text.split('<!--').at(-1).split('-->')[0].trim() : (covered || tagged) && words ? sign + words : text.trim(), seen: sure && Boolean(words) && kind !== 'code' && !title, head: level > 0 && !depth && words.toLowerCase() };
+  });
+  const start = lines.findIndex(({ head, seen }) => seen && head === heading.toLowerCase());
+  const next = lines.findIndex(({ head, seen }, at) => start !== -1 && at > start && seen && head);
   const end = next === -1 ? lines.length : next;
   return lines.map(({ line, seen }, at) => ({ line, text: line.replace(LIST_SIGN, '').replaceAll('**', ''), seen, under: seen && start !== -1 && at > start && at < end }));
 }

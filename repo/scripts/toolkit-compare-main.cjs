@@ -15,7 +15,7 @@
 // setting of main that stopped them. An entry that main's own table has already, in the same words, is spent: it settles nothing and owes nothing. Exit 0: nothing is left open, and both sides were asked main's own questions. 1: a line is open. 2: not
 // compared, with the reason. 3: nothing is left open, but the tables or what they ask with differ from main's, but for their `meant`
 // entries and lists of cases, or a check was not compared, or a file that a table lists as `spelled` changed with no new case, or a case
-// of main's was taken out, or only files with cases differ, so that nothing was asked. The last line names each of these, and what no table asks. CI runs it on each pull request (toolkit-compare-job.cjs).
+// of main's or the text of one of its `meant` entries was taken out, or only files with cases differ, so that nothing was asked. The last line names each of these, and what no table asks. CI runs it on each pull request (toolkit-compare-job.cjs).
 
 const fs = require('node:fs');
 const os = require('node:os');
@@ -155,10 +155,12 @@ class Comparison {
     const before = there.filter(one => one.readers.some(other => readers.some(reader => reader.name === other.name))); const known = new Set(before.flatMap(one => one.lists).flatMap(({ texts }) => texts)); const own = new Set(lists.flatMap(({ texts }) => texts));
     const all = [...new Set([...own, ...known])]; const cases = all.filter(hasX); const added = cases.filter(text => !known.has(text));
     // Without it the next change could loosen just that and nothing would tell. A note counts too: nothing here can tell it from a case. One line answers for a list, and the number in its name goes with what was taken out.
-    const kept = new Set([...own].map(oneBlank)); for (const { name: list, texts } of before.flatMap(one => one.lists)) { const out = [...new Set(texts)].filter(text => !kept.has(oneBlank(text))); if (out.length) this.takenOut.set(`${list}, ${out.length} taken out`, `cases of main's taken out: ${out.map(text => JSON.stringify(text)).join(', ')}`); }
+    // The texts of main's `meant` entries count as its cases do, but one that an entry or a list here still has stands.
+    const textsOf = entries => entries.flatMap(({ texts }) => texts); const entries = before.map(one => ({ name: `${one.rel} meant`, texts: textsOf(one.meant), more: textsOf(meant) }));
+    for (const { name: list, texts, more = [] } of [...before.flatMap(one => one.lists), ...entries]) { const kept = new Set([...own, ...more]); const out = [...new Set(texts)].filter(text => !kept.has(text)); if (out.length) this.takenOut.set(`${list}, ${out.length} taken out`, `${list.endsWith(' meant') ? "texts of main's entries" : "cases of main's"} taken out: ${out.map(text => JSON.stringify(text)).join(', ')}`); }
     if (alike) return 0;
     const old = new Set([...known].map(noBlank)); if (!added.some(text => !old.has(noBlank(text)))) this.#touched([...spelled, ...before.flatMap(one => one.spelled || [])]).forEach(file => this.uncased.add(file));
-    const first = [...new Set([...added, ...all, ...meant.flatMap(({ texts }) => texts)])]; const shares = new CaseShares({ known: [...known], cases, added, first, seed });
+    const first = [...new Set([...added, ...all, ...textsOf(meant), ...entries.flatMap(({ texts }) => texts)])]; const shares = new CaseShares({ known: [...known], cases, added, first, seed });
     this.#out.write(`${name}: main ${this.base.slice(0, 7)}, seed ${seed}, ${[...known].filter(hasX).length} cases on main, ${[...own].filter(hasX).length} here (${added.length} new), and ${all.length - cases.length} texts without an X, read as they stand\n`);
     const fresh = readers.filter(reader => !twinOf(reader) && this.#isMissing(reader)).map(reader => reader.name); this.uncompared.push(...fresh); const workers = this.#start({ table: rel, roots: { main, head: this.#root }, fresh, compares: true }, scratch);
     const lost = []; const kinds = [...Map.groupBy(readers, reader => reader.kind)]; const joined = kinds.filter(([, [{ texts }]]) => texts !== ONLY_CASES); const drawn = shares.draw(joined.map(([, [{ texts }]]) => Math.min(texts, this.#options['--texts'])));
@@ -208,7 +210,7 @@ class Comparison {
     const spent = new Set(landed.flatMap(({ texts, where, why }) => texts.flatMap(short => where.map(place => mark({ short }, place) + why))));
     for (const { texts, where, why } of meant) for (const short of texts) for (const place of where) {
       const count = lost.filter(item => item.short === short && item.where.includes(place)).length; const key = mark({ short }, place);
-      if (spent.has(key + why)) { if (count) again.set(key, `  SPENT (${place}): ${JSON.stringify(short)}: main has this entry already, so it does not settle what is lost now: take it out and, if this loss is meant too, write a new one with today's reason, in other words\n`); continue; }
+      if (spent.has(key + why)) { if (count) again.set(key, `  SPENT (${place}): ${JSON.stringify(short)}: main has this entry already, so it does not settle what is lost now: take it out and, if this loss is meant too, write a new one with today's reason, in other words. A text that no entry and no case holds then is named as taken out: give it a case\n`); continue; }
       if (count) settled.add(key); else lines += 1;
       this.#out.write(count ? `  meant, ${count} settled (${place}): ${JSON.stringify(short)}: ${why}\n` : `  MEANT, but not lost (${place}): ${JSON.stringify(short)}: take it out for that place (asked on ${process.platform})\n`);
     }
@@ -225,9 +227,9 @@ class Comparison {
   }
 }
 const placeOf = (check, setting) => `${check}: ${setting}`;
-// A case still stands where only the length of a gap changed: not where a tab became a blank, which may not end a document, nor in quotes or behind
-// an escape, where a blank more is another word, nor where a gap came or went. It is new only by more than its blanks.
-const oneBlank = text => text.replace(/'[^']*(?:'|$)|"(?:\\[^]|[^"\\])*(?:"|$)|[\\`][^]|([ \t])\1+/g, (all, blank) => blank ?? all); const noBlank = text => text.replace(/\s+/g, '');
+// A case still stands only in the very same characters: whether a blank more is another word hangs on all that stands around it, which a check and
+// each shell read in their own way. It is new only by more than its blanks.
+const noBlank = text => text.replace(/\s+/g, '');
 // What a reader asks its check: its data and its code.
 const questionOf = ({ open, ...data }) => JSON.stringify([data, String(open).replaceAll('\r', '')]);
 // The files of a path, a folder's all, and what one of them asks: line ends are the checkout's own. A file that is not there asks nothing.
@@ -309,4 +311,4 @@ if (isMainThread && require.main === module) {
   main(process.argv.slice(2)).then(code => { process.exitCode = code; });
 }
 
-module.exports = Object.freeze({ Comparison, NO_CASE, askedOf, compare, main, reachOf });
+module.exports = Object.freeze({ Comparison, NO_CASE, TABLES, askedOf, compare, main, reachOf });
