@@ -117,7 +117,8 @@ function unheard(issue, comments, options) {
 // Any account may write what these expressions read, before anybody asks who did, so none may take the same text in two ways: next
 // to each repeat stands a character that it cannot take itself.
 const OWNER_KIND = '(?:OWNER-DECISION|SCOPE-CONFIRMED)';
-const REPLACES = /\s?SUPERSEDES=\w+(?:[.-]+\w+)*/g;
+// A replaced ID goes with the blank before it, but for one that opens the record's text: what stands behind it is the text then.
+const REPLACES = /(?<![:.][*_`]{0,3})\s?SUPERSEDES=\w+(?:[.-]+\w+)*/g;
 const NO_TOPIC = /^(?:[>|]|```|~~~)|[<?\uff1f\u061f]|:[^\p{L}\p{N}:]*$/u;
 // Whether a record's line asks (`said`: what stands behind its stop): any question mark does, but for a question in closed double
 // quotes with a word before the first of them or behind the last, since a record may quote the question it answers.

@@ -8,7 +8,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { HOUR, MINUTE, TASK, load, page, row, world } = require('./support/row-checks-fixture.cjs');
 
-const ID = 'INT-TK421-77', OLD = 'INT-TK421-70';
+const ID = 'INT-TK421-77', OLD = 'INT-TK421-70', OTHER = 31;
 const say = (fx, body, issue = TASK, extra = {}) => { fx.later(MINUTE); return fx.github.addComment(issue, { body, createdAt: fx.now(), ...extra }); };
 const link = id => `#issuecomment-${id}`;
 
@@ -48,11 +48,18 @@ function frozen(fx) {
 }
 const waiting = () => { const fx = world(); fx.look(); fx.patch(doc => { doc.blockers = [`owner #${TASK} after 2026-12-20: the price`]; }); fx.look(); return fx; };
 
-// What every reader makes of one comment on the task.
-function readers(body, extra = {}) {
-  const fx = waiting(), id = say(fx, body, TASK, extra), got = {};
+// What every reader makes of one comment on the task, which also says that #31 closes whole first.
+function readers(text, extra = {}) {
+  const body = `${text}\n\n#${OTHER} closes whole first.`, fx = waiting(), id = say(fx, body, TASK, extra), got = {};
   fx.look();
   got.wait = { takes: Boolean(fx.open('UNBLOCKED')) };
+  fx.github.issues.get(OTHER).body = page(row(1), row(2, '**PR 60 G2 L1 (wording, row):** three texts are out of date.'));
+  fx.patch(doc => { doc.blockers = [`task #${OTHER}: the new version is live`]; });
+  fx.look();
+  try { fx.ok(`dispose --finding ${fx.open('BLOCKER_WHOLE_TASK').id}`, '--reason', `${/INT-TK\d+-\d+/.exec(body)?.[0] ?? ID}: the owner closes it whole first`); got.answer = { takes: true }; } catch (error) {
+    assert.equal(error.code, 'FINDING_REASON_UNCHECKED'); got.answer = { takes: false };
+  }
+  fx.patch(doc => { doc.blockers = []; });
   const status = JSON.parse(fx.prints(`status --issue ${TASK} --json`)), task = (status.tasks || [status])[0];
   got.status = { takes: String(task.owner_record?.url || '').endsWith(link(id)) };
   got.handover = read(handed(fx), id);
@@ -97,15 +104,41 @@ const NOT = {
 };
 const parts = form => (Array.isArray(form) ? form : [form]);
 const answers = (forms, pick) => Object.fromEntries(Object.entries(forms).map(([name, form]) => { const got = readers(...parts(form)); return [name, Object.fromEntries(Object.entries(got).map(([reader, answer]) => [reader, pick(answer, reader)]))]; }));
-const every = (forms, value) => Object.fromEntries(Object.keys(forms).map(name => [name, { wait: value, status: value, handover: value, trace: value, frozen: value }]));
+const every = (forms, value) => Object.fromEntries(Object.keys(forms).map(name => [name, { wait: value, answer: value, status: value, handover: value, trace: value, frozen: value }]));
 
 test('red-first (421): every reader takes an owner record in each of its forms', () => {
   assert.deepEqual(answers(RECORDS, answer => answer.takes), every(RECORDS, true));
 });
 
 test('red-first (421): what opens as a record and is none ends nothing, and each list names its comment', () => {
-  const pick = (answer, reader) => (answer.takes ? 'taken' : ['wait', 'status'].includes(reader) || answer.named ? 'named' : 'hidden');
+  const pick = (answer, reader) => (answer.takes ? 'taken' : ['wait', 'answer', 'status'].includes(reader) || answer.named ? 'named' : 'hidden');
   assert.deepEqual(answers(MEANT, pick), every(MEANT, 'named'));
+});
+
+// ---- row 427: the replaced ID opens the record's text ----
+
+const OPENS = Object.fromEntries(Object.entries({
+  'a full stop behind it': `${ID} OWNER-DECISION: SUPERSEDES=${OLD}. The price stays.`,
+  'a comma behind it': `${ID} OWNER-DECISION: SUPERSEDES=${OLD}, the price stays.`,
+  'a colon behind it': `${ID} OWNER-DECISION: SUPERSEDES=${OLD}: the price stays.`,
+  'a list': `${ID} OWNER-DECISION: SUPERSEDES=${OLD}, INT-TK421-71. The price stays.`,
+  'the kind and a scope in brackets': `${ID} (OWNER-DECISION, SCOPE). SUPERSEDES=${OLD}. The price stays.`,
+  'bold up to the sign': `**${ID} OWNER-DECISION:** SUPERSEDES=${OLD}. The price stays.`,
+  'the kind in bold brackets': `**${ID} (OWNER-DECISION).** SUPERSEDES=${OLD}, the price stays.`,
+  'nothing else on the line': `${ID} OWNER-DECISION: SUPERSEDES=${OLD}.`,
+}).map(([name, text]) => [name, `${TOPIC}\n---\n${text}`]));
+test('red-first (427): a record whose text opens with the replaced ID and a sign is heard by every reader', () => {
+  assert.deepEqual(answers(OPENS, answer => answer.takes), every(OPENS, true));
+});
+test('(427) nothing else becomes a record by it', () => {
+  const still = {
+    'a question behind it': `${ID} OWNER-DECISION: SUPERSEDES=${OLD}. Does the price stay?`,
+    'a request': `${ID} OWNER-DECISION WANTED: SUPERSEDES=${OLD}. The price stays.`,
+    'no blank behind the sign': `${ID} OWNER-DECISION:SUPERSEDES=${OLD}. The price stays.`,
+    'a dash behind it, no sign': `${ID} OWNER-DECISION SUPERSEDES=${OLD} - the price stays.`,
+    'the replaced ID alone': `SUPERSEDES=${OLD}. OWNER-DECISION: the price stays.`,
+  };
+  assert.deepEqual(answers(still, answer => answer.takes), every(still, false));
 });
 
 test('(421) a quote, a mention and a code block are no record to any reader', () => {
