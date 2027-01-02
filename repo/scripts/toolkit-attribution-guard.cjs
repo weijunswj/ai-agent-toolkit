@@ -675,7 +675,7 @@ function readDecision(input, options) {
   };
   const reason = call.refusal() || (command && (attributionRefusal(command, call.folder) || sent()));
   if (reason) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } };
-  return notes.length ? { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: notes.join('\n') } } : {};
+  return notes.length ? { notes } : {};
 }
 
 if (require.main === module && process.argv[2] === PUSH_CHILD_FLAG) pushCheckChild();

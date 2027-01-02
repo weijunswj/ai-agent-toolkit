@@ -354,7 +354,7 @@ function personalFindings({ root, sources, not, bases, earlier, message }, scann
       guard.scanStaged(PENDING);
       const changed = git.diffTree(['diff-files', '-z', '--raw', '--no-abbrev']).filter(({ status }) => status !== 'D');
       const added = earlier.add ? git.text(['ls-files', '--others', '--exclude-standard', '-z']).split('\0').filter(Boolean).map((file) => ({ path: file })) : [];
-      const before = git.blobsOf(changed.map((change) => ({ ...change, newSha: '' })))([]);
+      const before = git.blobsOf(changed.map((change) => ({ ...change, newSha: '' })));
       for (const { path: file, oldSha } of [...changed, ...added]) {
         const bytes = workingBytes(path.join(root, file));
         if (!bytes) continue;

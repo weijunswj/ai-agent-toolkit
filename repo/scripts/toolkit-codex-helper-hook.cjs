@@ -101,7 +101,7 @@ async function decide(input, environment = process.env, { transport } = {}) {
   if (require('./toolkit-shell-call.cjs').ShellCall.isShellTool(input?.tool_name)) {
     const attribution = require('./toolkit-attribution-guard.cjs').attributionDecision(input, { sessionFolderOnly: true });
     if (attribution?.hookSpecificOutput?.permissionDecision === 'deny') return attribution;
-    noted = attribution || {};
+    if (attribution?.notes) noted = { hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: attribution.notes.join('\n') } };
   }
   let closure;
   try { closure = require('./toolkit-issue-closure.cjs').issueClosureDecision(input, shared); }

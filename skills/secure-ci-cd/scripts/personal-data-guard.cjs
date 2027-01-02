@@ -50,7 +50,7 @@ const ZERO_SHA = /^0+$/;
 const SHALLOW = 'this clone is shallow, so new commits cannot be told from old ones; fetch full history first (actions/checkout with fetch-depth: 0, or git fetch --unshallow)';
 const SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 // How many commits are read at once, and how many bytes of their files are held together.
-const COMMITS_AT_ONCE = 50;
+const COMMITS_AT_ONCE = 1000;
 const HELD_BYTES = 256 * 1024 * 1024;
 const GITHUB_SLUG = /^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9._-]+$/;
 // The sweep's result as one GitHub Actions annotation: counts only.
@@ -900,32 +900,29 @@ class GitReader {
     return out.split('\n').filter(Boolean);
   }
 
-  // A group of commits in a few git calls, where one at a time takes four each: [{ commit, message, changes, others }],
+  // A group of commits in three git calls, where one at a time takes four each: [{ commit, message, changes, others }],
   // `changes` against the first parent (all of a root commit) and `others` a merge's against each further parent.
   readCommits(commits) {
-    const input = (lines) => ({ input: `${lines.join('\n')}\n` });
     const objects = this.blobs(commits);
-    const parents = new Map(this.text(['rev-list', '--no-walk=unsorted', '--parents', '--stdin'], input(commits)).split('\n').filter(Boolean).map((line) => [line.split(' ')[0], line.split(' ').slice(1)]));
+    const read = commits.map((commit) => ({ commit, ...splitObject(objects.get(commit)) }));
     const against = (pairs, ...options) => {
-      const lists = pairs.length ? parseRaw(this.run(['diff-tree', '--stdin', '--always', '--root', '-r', '-z', '--raw', '--no-abbrev', ...options, '--no-ext-diff', '--no-textconv'], input(pairs))).slice(1) : [];
+      const lists = pairs.length ? parseRaw(this.run(['diff-tree', '--stdin', '--always', '--root', '-r', '-z', '--raw', '--no-abbrev', ...options, '--no-ext-diff', '--no-textconv'], { input: `${pairs.join('\n')}\n` })).slice(1) : [];
       if (lists.length !== pairs.length) throw new GuardError('git diff output could not be read');
       return lists;
     };
-    const first = against(commits.map((commit) => [commit, ...parents.get(commit).slice(0, 1)].join(' ')), '-M');
-    const further = against(commits.flatMap((commit) => parents.get(commit).slice(1).map((parent) => `${commit} ${parent}`)), '--no-renames');
-    return commits.map((commit, index) => ({ commit, message: splitObject(objects.get(commit)).message, changes: first[index], others: further.splice(0, Math.max(0, parents.get(commit).length - 1)) }));
+    const first = against(read.map(({ commit, parents }) => [commit, ...parents.slice(0, 1)].join(' ')), '-M');
+    const further = against(read.flatMap(({ commit, parents }) => parents.slice(1).map((parent) => `${commit} ${parent}`)), '--no-renames');
+    return read.map((entry, index) => ({ ...entry, changes: first[index], others: further.splice(0, Math.max(0, entry.parents.length - 1)) }));
   }
 
   // Raw changes: [{ status, oldMode, newMode, oldSha, newSha, path, oldPath }].
   diffTree(args) { return parseRaw(this.run(args))[0]; }
 
-  // blobs() for changes read together: held once for all of them, or each time only what is asked for when they are large
-  // (or one is missing, which blobs() then says).
-  blobsOf(changes) {
+  // blobs() for changes read together, or null when they are more than `most` bytes.
+  blobsOf(changes, most = Infinity) {
     const shas = [...new Set(changes.flatMap(({ oldMode, oldSha, newMode, newSha }) => [oldMode !== '160000' && oldSha, newMode !== '160000' && newSha]).filter((sha) => sha && !ZERO_SHA.test(sha)))];
     const sizes = shas.length ? this.text(['cat-file', '--batch-check=%(objectsize)'], { input: `${shas.join('\n')}\n` }).trim().split('\n') : [];
-    const held = sizes.reduce((sum, size) => sum + Number(size), 0) <= HELD_BYTES ? this.blobs(shas) : null;
-    return (wanted) => held || this.blobs(wanted);
+    return sizes.reduce((sum, size) => sum + Number(size), 0) > most ? null : this.blobs(shas);
   }
 
   // sha -> Buffer for every blob asked for; a missing blob is an error.
@@ -973,7 +970,7 @@ function parseRaw(buffer) {
   return lists;
 }
 
-// The message part of a commit or tag object and, for a tag, the object it points to. The author,
+// The message part of a commit or tag object, a commit's parents and, for a tag, the object it points to. The author,
 // committer and tagger lines are never read.
 function splitObject(buffer) {
   const text = buffer.toString('utf8');
@@ -981,7 +978,7 @@ function splitObject(buffer) {
   const headers = blank < 0 ? text : text.slice(0, blank);
   const message = blank < 0 ? '' : text.slice(blank + 2);
   const object = /^object ([0-9a-f]+)$/m.exec(headers);
-  return { message, target: object ? object[1] : null };
+  return { message, target: object ? object[1] : null, parents: [...headers.matchAll(/^parent ([0-9a-f]+)$/gm)].map(([, sha]) => sha) };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1159,15 +1156,17 @@ class PersonalDataGuard {
   }
 
   scanCommits(commits) {
-    const all = [...new Set(commits)];
-    for (let at = 0; at < all.length; at += COMMITS_AT_ONCE) {
-      const group = this.#git.readCommits(all.slice(at, at + COMMITS_AT_ONCE));
-      const blobs = this.#git.blobsOf(group.flatMap(({ changes, others }) => [...changes, ...others.flat()]));
+    const left = [...new Set(commits)];
+    for (let size = COMMITS_AT_ONCE; left.length;) {
+      const group = this.#git.readCommits(left.slice(0, size));
+      const blobs = this.#git.blobsOf(group.flatMap(({ changes, others }) => [...changes, ...others.flat()]), group.length > 1 ? HELD_BYTES : Infinity);
+      if (!blobs) { size = Math.ceil(group.length / 2); continue; }
+      left.splice(0, group.length);
       for (const { commit, message, changes, others } of group) {
         this.#counts.commits += 1;
         const prefix = `commit ${commit.slice(0, 12)} `;
         this.scanMessage(`${prefix}message`, message, authorAddress);
-        this.scanChanges(changes, blobs, prefix, others.length ? others.map((list) => new Map(list.map((change) => [change.path, change]))) : null);
+        this.scanChanges(changes, () => blobs, prefix, others.length ? others.map((list) => new Map(list.map((change) => [change.path, change]))) : null);
       }
     }
   }

@@ -169,7 +169,7 @@ function refusalOf(input, guard, notes = []) {
     if (mayCarryAttribution(text)) return CHECK_FAILED_REASON;
     return mayPush(text) ? PUSH_CHECK_FAILED_REASON : '';
   }
-  if (decision?.hookSpecificOutput?.additionalContext) notes.push(decision.hookSpecificOutput.additionalContext);
+  notes.push(...(decision?.notes || []));
   return decision?.hookSpecificOutput?.permissionDecisionReason || '';
 }
 

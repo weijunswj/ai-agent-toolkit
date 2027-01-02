@@ -119,7 +119,7 @@ test('commits are read in groups: many of them cost few git calls, with the answ
   assert.equal(commits.length, 230);
   guard.scanCommits(commits);
   assert.deepEqual(guard.findings.map(({ place }) => place), [50, 150].map((index) => `commit ${commits[index].slice(0, 12)} many/${index % 7}.md`));
-  assert.ok(calls.length <= 31, `${calls.length} git calls`);
+  assert.ok(calls.length <= 6, `${calls.length} git calls`);
   const reason = refusal('git push origin many', repo);
   assert.match(reason, /found 2 item\(s\)/);
 });
