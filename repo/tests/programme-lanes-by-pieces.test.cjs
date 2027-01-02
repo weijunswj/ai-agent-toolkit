@@ -50,6 +50,7 @@ const WORLDS = {
   'the 140 of a stopped slice handed to another with no --for-pr, which pushed': [2, w => { build(w, 'a'); opens(w, 140); w.pass(A, 140); stop(w, 'a'); build(w, 'b'); pushed(w, 140); w.pass(A, 140); }],
   'the same with --for-pr': [1, w => { build(w, 'a'); opens(w, 140); w.pass(A, 140); stop(w, 'a'); go(w, A, 'G1', 'g1-b', { slice: 'b', fix: 140 }); pushed(w, 140); w.pass(A, 140); }],
   'the chat of the build was recorded only after it had opened 140': [1, w => { w.gate(A, 'G1', 'g1-a', { slice: 'a' }); opens(w, 140); later(w); w.launched(A, 'g1-a'); w.pass(A, 140); }],
+  'a job that landed 130, still listed, builds its next beside a stopped one': [1, w => { later(w); w.built(A, 130); w.passed(A, 130); w.merged(130); w.pass(A, 130); build(w, 's'); stop(w, 's'); later(w); w.reopened(A, 'G1', 'g1-next'); w.launched(A, 'g1-next'); opens(w, 140); w.pass(A, 140, [130]); }],
   // One of the two may have made the member, and then his gate at work holds the train's lane.
   'the train 150 is built with 140 aboard, which one of two at work may have made': [2, w => { build(w, 'a'); build(w, 'b'); opens(w, 140, [A], false); w.pass(A, 140, [], new Map([[140, { train: { pr: 150, checks: 'RUNNING', owner: false, pushed: w.now() } }]])); }],
   'a train is built with 140 aboard, which nobody at work can have made': [2, w => { build(w, 'a'); opens(w, 140, [A], false); stop(w, 'a'); build(w, 'b'); w.pass(A, 140, [], new Map([[140, { train: { pr: 150, checks: 'RUNNING', owner: false, pushed: w.now() } }]])); }],
