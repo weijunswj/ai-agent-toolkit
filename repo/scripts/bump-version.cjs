@@ -178,7 +178,7 @@ function main() {
       if (result.overrides) console.log(`The notes ask for a ${result.overrides} release, and --next ${args.next} set a ${args.next} one instead.`);
       for (const gate of result.gates) console.log(`Set ${gate.name} in ${gate.rel} from ${gate.from} to ${result.version}, the release this branch becomes.`);
       if (result.olderCopiesMustUpdate) console.log(`This release carries an "Older copies must update" section: governed repositories raise min_toolkit to ${result.version}.`);
-      console.log('Review the diff, commit it as the last commit, push and wait for green CI before the merge.');
+      console.log(`Review the diff and commit it as the last commit (git commit -am "Bump version to ${result.version}"). Then push, as a command of its own, and wait for green CI before the merge.`);
       return;
     }
     const result = bumpVersion(args.version, args.workspace);

@@ -112,7 +112,7 @@ const PLACES = [
     ['its process was stopped', proof(seen([pushRefusal('it did not finish within 35 seconds')])), 'not proved', 'not proved'],
     ['it could not start for want of time', proof(seen([pushRefusal('the check could not start (ETIMEDOUT)')])), 'not proved', 'not proved'],
     ['a second hook behind it ran out of time', proof(seen([pushRefusal('git was not found'), SLOW])), 'not proved', 'not proved'],
-    ...['git was not found', 'no base branch was found on origin', 'git wrote more than 64 MB, more than the check reads', 'git could not run (ENOENT)', 'the check failed (TypeError)'].map(cause => [cause, proof(seen([pushRefusal(cause)])), 'not proved', 'proved']),
+    ...['git was not found', 'no base branch was found on origin', 'git wrote more than 64 MB, more than the check reads', 'git could not run (ENOENT)', 'the check failed (TypeError)', 'personal data: the config file .github/personal-data-guard.json is not valid JSON'].map(cause => [cause, proof(seen([pushRefusal(cause)])), 'not proved', 'proved']),
   ]],
   ['a check that failed without a word is no proof', [
     // Each is what a check, or its git, leaves when its memory runs out: the program ends and says nothing of why.

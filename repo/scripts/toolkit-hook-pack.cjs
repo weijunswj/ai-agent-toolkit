@@ -99,6 +99,8 @@ function hookTimeoutMs(host, event, hook) {
 const DEFAULT_CONCURRENCY = Math.max(1, Math.min(6, Math.floor(os.availableParallelism() / 2)));
 // Built from pieces at run time, so no credential-shaped text sits in the repository.
 const fakeCredential = () => ['gh', 'p_', 'A1b2C3d4E5f6G7h8'.repeat(2), 'Q9r0'].join('');
+// An address the personal-data guard refuses, built the same way.
+const fakeAddress = () => ['jane.tan', ['mailbox', 'sg'].join('.')].join('@');
 // The model a stack-registry route pins, in the registry's spelling (`{pin-model:...}`; the placeholders are
 // filled by fillPins in toolkit-hook-pack-expectations.cjs). An unknown route throws.
 const pinnedModel = (profile, member) => pinValue(require('./toolkit-gate-route.cjs').loadRegistry(), profile, member);
@@ -1274,7 +1276,7 @@ cp.spawnSync = function(file, args, options) {
       value = value.replace(/\{repeat:(\d{1,7}):((?:\\[{}]|[^{}])*)\}/g, (_, count, text) => text.replace(/\\([{}])/g, '$1').repeat(Number(count)));
       if (value.includes('{pin-')) value = fillPins(value, require('./toolkit-gate-route.cjs').loadRegistry());
       return value.replaceAll('{work}', this.work).replaceAll('{home}', this.home).replaceAll('{dir}', this.dir)
-        .replaceAll('{trees}', this.trees).replaceAll('{transcript}', this.transcript).replaceAll('{credential}', fakeCredential())
+        .replaceAll('{trees}', this.trees).replaceAll('{transcript}', this.transcript).replaceAll('{credential}', fakeCredential()).replaceAll('{address}', fakeAddress())
         .replaceAll('{head7}', (this.head || '').slice(0,7)).replaceAll('{headUpper}', (this.head || '').toUpperCase()).replaceAll('{head}', this.head || '').replaceAll('{now}', this.#now().toISOString());
     }
     if (Array.isArray(value)) return value.map(item => this.expand(item, plugin));

@@ -20,8 +20,8 @@
 // which checks the store itself. With no cached binding the push is not judged here.
 //
 // Last, a `git push` or `gh pr create` that passed those checks is refused when what it would send
-// carries a credential (toolkit-push-check.cjs), including what a `git commit`
-// earlier in the same command could add. A push whose folder cannot be found is refused. A push or new
+// carries a credential or, in a repository with the personal-data guard, personal data (toolkit-push-check.cjs),
+// including what a `git commit` earlier in the same command could add. A push whose folder cannot be found is refused. A push or new
 // pull request the step could not check (git missing, too slow, a setting unreadable, no base branch,
 // or the check itself missing, throwing or never finishing) is refused too, on every host, with the
 // cause and the way through (outgoingRefusal): a credential that leaves cannot be taken back. The check
@@ -524,14 +524,14 @@ function targetsOf(entries, { plainGit, detail }) {
   const found = [];
   const preceding = [];
   const marked = (target, confirmed) => (confirmed ? target : { ...target, folderConfirmed: false });
-  for (const { kind, folder, confirmed, sub, args } of entries) {
+  for (const { kind, folder, confirmed, sub, args, message, paths } of entries) {
     const push = kind === 'git' && sub === 'push';
     const target = push ? pushTarget(args, folder, detail) : kind === 'pullRequest' ? pullRequestTarget(args, folder, detail) : null;
     if (target) found.push({ ...marked(push && !confirmed ? { ...target, plainGit } : target, confirmed), ...(preceding.length ? { preceding: preceding.slice() } : {}) });
     if (kind !== 'git' || push) continue;
     const created = BRANCH_STEPS.has(sub) && branchCreated(sub, args);
     if (created) preceding.push(marked({ folder, sub: 'create', ...created }, confirmed));
-    else if (COMMIT_STEPS.has(sub) || BRANCH_STEPS.has(sub)) preceding.push(marked({ folder, sub }, confirmed));
+    else if (COMMIT_STEPS.has(sub) || BRANCH_STEPS.has(sub)) preceding.push(marked({ folder, sub, message, paths }, confirmed));
     else if (!readStep({ sub, args })) preceding.push(marked({ folder, sub: 'other' }, confirmed));
   }
   return found;
@@ -564,7 +564,7 @@ const PUSH_BUDGET_MS = 30000;
 // The time the push check's own process gets beyond its budget to start and load.
 const PUSH_START_MS = 5000;
 const PUSH_CHILD_FLAG = '--push-check-child';
-const UNCHECKED_WAY = 'Fix that cause, then retry: for a check that took too long or read too much, push fewer new commits at a time (an older commit first, for example `git push origin <older commit>:<branch>`); with no base branch found, run `git fetch origin` or name `--base`; for an unreadable setting, fix the file it names; when git was not found or could not run, run `setup toolkit`, as also when the check could not start, load, answer or finish (it repairs the Toolkit plugin).';
+const UNCHECKED_WAY = 'Fix that cause, then retry: for a check that took too long or read too much, push fewer new commits at a time: first an earlier commit of the same branch, `git push <remote> <earlier commit>:refs/heads/<branch>`, then the rest the same way; each part is checked in full (name a bare URL with `git remote add` first), and a pull request opens after its parts are pushed; with no base branch found, run `git fetch origin` or name `--base`; for an unreadable setting, fix the file it names and run that commit on its own first, then the push; when git was not found or could not run, run `setup toolkit`, as also when the check could not start, load, answer or finish (it repairs the Toolkit plugin).';
 const uncheckedRefusal = (cause) => `Toolkit could not check this push or pull request for credentials (${cause}), so it refused it.\n${UNCHECKED_WAY}`;
 
 // The push check of each target, in order, sharing one deadline that starts at the first check;
@@ -584,12 +584,12 @@ function checkTargets(targets, { budgetMs = PUSH_BUDGET_MS, check = (target, opt
 }
 
 // A result list from the push check's own process, or null when it is not one: each entry an object
-// whose refusal or unchecked, when present, is text.
+// whose refusal, unchecked or note, when present, is text.
 function childResults(stdout) {
   let results;
   try { results = JSON.parse(stdout); } catch { return null; }
   const valid = Array.isArray(results) && results.length > 0 && results.every((entry) => entry && typeof entry === 'object' && !Array.isArray(entry)
-    && ['refusal', 'unchecked'].every((key) => entry[key] === undefined || typeof entry[key] === 'string'));
+    && ['refusal', 'unchecked', 'note'].every((key) => entry[key] === undefined || typeof entry[key] === 'string'));
   return valid ? results : null;
 }
 
@@ -609,20 +609,21 @@ function checkInOwnProcess(targets, { budgetMs = PUSH_BUDGET_MS, spawn = spawnSy
   return childResults(String(result.stdout || '')) || [{ unchecked: 'the check gave no answer Toolkit could read' }];
 }
 
-// Returns the refusal reason for a push or new pull request that carries a credential
+// Returns the refusal reason for a push or new pull request that carries a credential or personal data
 // (toolkit-push-check.cjs) or that the check could not check, or ''. A credential found wins; else
 // the first cause it could not check refuses, naming the cause and the way through. Every target of
 // one command line shares one time budget (30 seconds, or `budgetMs` in tests). The check runs in its
 // own process (checkInOwnProcess; `spawn` is for tests); `check(target, { deadline })` runs a stand-in
 // in this process instead (tests). `folderConfirmed` false says `cwd` may not be where the command
-// runs (outgoingChanges).
-function outgoingRefusal(command, cwd, { budgetMs = PUSH_BUDGET_MS, folderConfirmed = true, shell = null, check, spawn, read = readPushes(command, { folder: cwd, shell, confirmed: folderConfirmed }) } = {}) {
+// runs (outgoingChanges). `notes` takes what the agent is told about a push that goes on.
+function outgoingRefusal(command, cwd, { notes = [], budgetMs = PUSH_BUDGET_MS, folderConfirmed = true, shell = null, check, spawn, read = readPushes(command, { folder: cwd, shell, confirmed: folderConfirmed }) } = {}) {
   if (read.refusal) return read.refusal;
   const targets = outgoingChanges(command, cwd, { read });
   if (!targets.length) return '';
   const results = check ? checkTargets(targets, { budgetMs, check }) : checkInOwnProcess(targets, { budgetMs, spawn });
   const refused = results.find((result) => result.refusal);
   if (refused) return refused.refusal;
+  notes.push(...new Set(results.map((result) => result.note).filter(Boolean)));
   const unchecked = results.find((result) => result.unchecked);
   return unchecked ? uncheckedRefusal(unchecked.unchecked) : '';
 }
@@ -656,12 +657,14 @@ function readDecision(input, options) {
   const folderConfirmed = !(options.sessionFolderOnly && !call.folders.length);
   // `options.host` is set by the hook entry point ('claude' or 'codex'), never read from the payload.
   const shell = shellOf(input, options.host);
+  const notes = [];
   const sent = () => {
     const read = readPushes(command, { folder: call.folder, shell, confirmed: folderConfirmed });
-    return forceRefusal(command, call.folder, { read }) || storePushRefusal(command, call.folder, { read }) || outgoingRefusal(command, call.folder, { ...options, read });
+    return forceRefusal(command, call.folder, { read }) || storePushRefusal(command, call.folder, { read }) || outgoingRefusal(command, call.folder, { ...options, read, notes });
   };
   const reason = call.refusal() || (command && (attributionRefusal(command, call.folder) || sent()));
-  return reason ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } } : {};
+  if (reason) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } };
+  return notes.length ? { notes } : {};
 }
 
 if (require.main === module && process.argv[2] === PUSH_CHILD_FLAG) pushCheckChild();

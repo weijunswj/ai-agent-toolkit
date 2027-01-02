@@ -116,11 +116,11 @@ const QUOTED = [
 const PUSH_ADVICE = /(?<=\), so it refused it\. Fix that cause, then retry: )for a check that took too long or read too much,/g;
 // A check Toolkit could not make, by the cause it names. A check that is a program of its own, or its git, fails for want
 // of memory without a word of it, so only these causes are known to be something else: git is not there, no base branch,
-// too much to read, a mistake in the code, and a check that could not load in the hook's own process, which a lack of
+// too much to read, a mistake in the code or in the guard's settings, and a check that could not load in the hook's own process, which a lack of
 // memory ends instead.
 const KNOWN_CAUSE = [
   'git was not found', 'no base branch was found on origin', S`git wrote more than \d+ MB, more than the check reads`,
-  S`(?:git could not run|the check could not start) \(ENOENT\)`, S`the check failed \((?:Type|Reference|Syntax)Error\)`,
+  S`(?:git could not run|the check could not start) \(ENOENT\)`, S`the check failed \((?:Type|Reference|Syntax)Error\)`, S`personal data: the config file [^\s()]+ is not valid JSON`,
 ].join('|');
 const UNSAID_CAUSE = new RegExp(S`\bToolkit could not check this [\w, ]{1,90} \((?!(?:${KNOWN_CAUSE})\), so it|the check could not load\), so it refused it\. Retry it;)|\bthe hook load graph could not be followed: git [\w-]+ failed\b`);
 // A line break is two characters inside an answer, and may fall between any two words.

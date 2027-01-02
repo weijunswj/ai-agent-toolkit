@@ -118,6 +118,16 @@ const CONFIG_READ = /^(?:--(?:get(?:-all|-regexp|-urlmatch|-color|-colorbool)?|l
 const CONFIG_WRITE = /^--(?:add|unset(?:-all)?|replace-all|rename-section|remove-section|edit)$|^-e$/;
 const REMOTE_READ = /^(?:-v|--verbose|show|get-url|update|prune)$/;
 const UPSTREAM_CHANGE = /^(?:-u.*|--set-upstream-to.*|--unset-upstream|--edit-description)$/;
+// A word that is one single-quoted text, in which neither shell puts anything.
+const SINGLE_QUOTED = /^(?:-\w+|--message=)?'[^']*'$/;
+// How `git commit` takes its message (-m, -F), and its other options that leave the message alone. Any other may change it.
+const MESSAGE_OPTION = /^(?:-[aqnvio]*([mF])|--(message|file)(?:=|$))/;
+const COMMIT_PLAIN = /^(?:-[aqnvio]+|-[uS].*|--(?:all|quiet|verbose|no-verify|amend|no-edit|allow-empty(?:-message)?|only|include|reset-author|(?:no-)?gpg-sign|(?:gpg-sign|author|date|cleanup)=.*))$/s;
+// A word that is all one `"$(cat <<'EOF' ...)"`, with the text of its here-document.
+const DOCUMENT_WORD = /^(?:-\w+|--message=)?"\$\([ \t\n]*cat[ \t]+<<-?[ \t]*(['"]?)([\w-]+)\1[ \t]*\n((?:(?![ \t]*\2[ \t]*\n)[^\n]*\n)*)\t*\2\s*\)"$/;
+// The few programs and git commands that surely write no file; any other may have, so a file a later commit names is not read.
+const STILL = /^(?:cd|echo|cat|head|tail|grep|wc|cut)$/;
+const GIT_STILL = /^(?:add|stage|commit|push|fetch|status|rev-parse|ls-files|ls-remote|branch|tag|config|remote|diff|log|show)$/;
 // gh's pull request options whose value is free text, so a quoted value Toolkit cannot work out is fine.
 const FREE_TEXT = /^(?:-[tbFlarmpT]|--(?:title|body|body-file|label|assignee|reviewer|milestone|project|template|recover))$/;
 const FREE_TEXT_JOINED = /^--(?:title|body|body-file|label|assignee|reviewer|milestone|project|template|recover)=/;
@@ -266,6 +276,9 @@ class PushReader {
     this.held = false;
     // Git's settings or remotes were changed.
     this.settings = false;
+    // Whether a step so far may have changed a file, and the last file written as a here-document: { file, document }.
+    this.stirred = false;
+    this.saved = null;
     this.push = namesPush(this.text);
     this.create = namesCreate(this.text);
     this.last = Math.max(this.text.toLowerCase().lastIndexOf('push'), ...(this.create ? ['create', 'new'].map((word) => this.text.lastIndexOf(word)) : []));
@@ -430,7 +443,7 @@ class PushReader {
   // One simple command: { words, documents, assigns }, its redirections read and dropped.
   simple() {
     // `mayFail`: it opens a file, and a command whose redirection fails does not run.
-    const command = { words: [], opened: [], documents: 0, assigns: null, settings: 0, names: new Set(), mayFail: false };
+    const command = { words: [], opened: [], documents: 0, input: null, into: null, assigns: null, settings: 0, names: new Set(), mayFail: false };
     let redirected = false;
     const assigned = this.powershell && this.match(/\$(env:)?([A-Za-z_]\w*)[ \t]*=(?!=)[ \t]*/iy);
     if (assigned) {
@@ -467,13 +480,16 @@ class PushReader {
   redirection(command) {
     const operator = this.match(/(?:\d*|\*)(<<-?|<>|<|>>|>)/y);
     this.at += operator[0].length;
+    if (operator[1][0] === '<') command.input = null;
     if (/[<>(]/.test(this.peek() ?? '')) refuse('a here-string or process substitution');
     if (operator[1].startsWith('<<')) {
       this.blanks();
       const end = this.match(/(?:'(\w[\w-]*)'|"(\w[\w-]*)"|(\w[\w-]*))(?=[ \t\n;|&)<>]|$)/y);
       if (!end) refuse('a here-document whose end word is not a plain word');
       this.at += end[0].length;
-      this.documents.push({ end: end[1] ?? end[2] ?? end[3], quoted: end[3] === undefined, tabs: operator[1] === '<<-', silent: this.quotedDepth > 0 });
+      const document = { end: end[1] ?? end[2] ?? end[3], quoted: end[3] === undefined, tabs: operator[1] === '<<-', silent: this.quotedDepth > 0 };
+      this.documents.push(document);
+      if (/^0?</.test(operator[0])) command.input = document;
       command.documents += 1;
       return;
     }
@@ -490,6 +506,7 @@ class PushReader {
     if (file.known ? file.text === '/dev/null' : this.powershell && /^\$null$/i.test(file.source)) return;
     command.mayFail = true;
     command.opened.push(file);
+    command.into = /^1?>$/.test(operator[0]) ? file : null;
     // PowerShell can write a variable as if it were a file.
     if (this.powershell && POWERSHELL_SETS.test(file.text)) refuse('a PowerShell command that writes a variable');
     if (this.powershell && !file.known) this.forget();
@@ -512,7 +529,7 @@ class PushReader {
         // Inside $(...) bash also ends a body at a line that only starts with the end word.
         if (line.trim().startsWith(document.end)) refuse('a here-document line that looks like its end word');
       }
-      const body = this.text.slice(from, to);
+      const body = document.text = this.text.slice(from, to);
       if (!document.quoted && /[$`\\]/.test(body)) refuse('a here-document that the shell expands (quote its end word)');
       if (this.names(body)) {
         if (this.unlisted) refuse('a here-document with push text given to a program that may run it');
@@ -525,7 +542,7 @@ class PushReader {
 
   // One word: { text, known, quoted, string, tilde, variable, setting, sure, source, drive, open }. `open` marks
   // one that holds a value the reader does not know, which is not in `text`. `known` says
-  // the shell passes exactly `text`, else `source` is the word as written; `sure` is how much of the start of `text` is certain when it does not, a quoted piece
+  // the shell passes exactly `text`, `source` is the word as written; `sure` is how much of the start of `text` is certain when it does not, a quoted piece
   // that holds a value left out, and `start` that start with what stands in the piece before the value. `tilde` marks an
   // unquoted `~` the shell may expand, `variable` a word that is only a variable, and `setting` the name
   // of an unquoted NAME=value. `quoted` says part of it is quoted, `string` that it starts with a quote.
@@ -595,7 +612,8 @@ class PushReader {
     if (this.powershell && word.text === '--%') refuse('`--%`');
     // An empty variable outside quotes is no word at all.
     if (!word.text && !word.quoted) unsure();
-    if (word.known) word.sure = word.text.length; else word.source = this.text.slice(from, this.at);
+    word.source = this.text.slice(from, this.at);
+    if (word.known) word.sure = word.text.length;
     if (this.shell !== 'posix') word.drive = /^[A-Za-z]:(?:\\[\w.~-]+)+\\?$/.exec(this.text.slice(from, this.at))?.[0];
     word.variable = /^\$(?:\w+|\{\w+\}|env:\w+|[?$^])$/i.test(this.text.slice(from, this.at));
     return word;
@@ -701,6 +719,7 @@ class PushReader {
   run(command, { piped, document }) {
     let { words } = command;
     const certain = !piped && !command.mayFail;
+    if (command.opened.length) this.stir();
     if (command.assigns) {
       if (this.assign(command, certain)) return;
     } else if (this.powershell && (words[0]?.variable || (words[0]?.string && !/^(?:git|gh)(?:\.exe)?$/i.test(words[0].text)))) {
@@ -731,6 +750,10 @@ class PushReader {
     if (this.powershell && !/^(?:git|gh)$/i.test(name) && words.some((word) => POWERSHELL_SETS.test(word.text) || (/^tee(?:-object)?$/i.test(name) && /^-v/i.test(word.text)))) refuse('a PowerShell command that writes a variable');
     const unsettles = !this.leavesValues(byPath && !/^(?:git|gh|node)$/i.test(name) ? '' : name, words);
     if (unsettles) this.forget({ folder: this.powershell && !this.listed(name) });
+    if (!/^git$/i.test(name) && (byPath || !(STILL.test(name) || (this.powershell && (POWERSHELL_READS.test(name) || POWERSHELL_FOLDER.test(name)))))) this.stir();
+    if (head.text === 'cat' && words.length === 1 && command.input && command.into && command.opened.length === 1 && !piped && !this.depth && !this.joiner) {
+      this.saved = { file: this.fileNamed(command.into, this.place), document: command.input };
+    }
     const listed = this.listed(name) && (!byPath || /^(?:git|gh|node)$/i.test(name));
     if (!listed || (document && /^git$/i.test(name) && !this.message(words))) {
       if (this.said) refuse('a program that runs after push text was printed or stored');
@@ -856,6 +879,10 @@ class PushReader {
     const place = this.locate(folder);
     const entry = { kind: 'git', folder: place.folder, confirmed: place.confirmed, sub: sub.text, args: args.map((word) => word.text) };
     if (option) refuse('a git option before the command other than `-C <folder>`, harmless `-c` settings and `--no-pager`');
+    if (sub.text === 'commit') entry.message = this.commitMessage(args, command, place);
+    if (setting || !(GIT_STILL.test(sub.text) || (/^(?:checkout|switch)$/.test(sub.text) && args.length === 2 && /^-[bc]$/.test(args[0].text))) || args.some(({ text }) => text.startsWith('--ou'))) this.stir();
+    // The new files `git add` may take, when that is certain: with -u none, with names alone those.
+    if (/^(?:add|stage)$/.test(sub.text)) entry.paths = args.some(({ text }) => /^(?:-u|--update)$/.test(text)) ? [] : args.every((word) => word.known && !word.tilde && /^[^-]/.test(word.text)) ? entry.args : null;
     if (sub.text === 'push') {
       if (setting) refuse('a `-c` setting that may change the push');
       if (this.settings) refuse('a change to git settings or remotes before the push in the same line');
@@ -876,6 +903,52 @@ class PushReader {
     this.changes(sub.text, args, said);
     if (said) this.said = true;
     this.entries.push(entry);
+  }
+
+  stir() { this.stirred = true; this.saved = null; }
+
+  // The full path a word names from a place, or null when it is not certain.
+  fileNamed(word, place) {
+    const name = this.folder(word);
+    return name && (place.known || absoluteShellPath(name)) ? folderFrom(place.folder, name) : null;
+  }
+
+  // What a `git commit` takes its message from: [{ text }, { file } or { kept }] for text in the line with nothing put in later, a
+  // here-document, a file no earlier step may have changed, or what git keeps for --no-edit; for anything else, why it is not read.
+  commitMessage(args, command, place) {
+    const parts = [];
+    for (let at = 0; at < args.length; at += 1) {
+      const word = args[at];
+      if (word.known && word.text === '--') { args = args.slice(0, at); break; }
+      const option = MESSAGE_OPTION.exec(word.known ? word.text : word.text.slice(0, word.sure));
+      if (!option) {
+        if (/^--(?:author|date|cleanup)$/.test(word.text)) at += 1;
+        else if (!word.known || (word.text[0] === '-' && !COMMIT_PLAIN.test(word.text))) return 'it has an option or a word Toolkit does not read';
+        continue;
+      }
+      const attached = !word.known || word.text !== option[0] || option[0].endsWith('=');
+      const value = attached ? { ...word, text: word.text.slice(option[0].length) } : args[at += 1];
+      if (!value) return 'its option names no message';
+      if (/^m/.test(option[1] ?? option[2])) {
+        if (value.known && !value.tilde && (!value.source.includes('$') || SINGLE_QUOTED.test(value.source)) && !(this.powershell && value.text.includes('"'))) parts.push({ text: value.text });
+        else if (DOCUMENT_WORD.test(value.source)) parts.push({ text: DOCUMENT_WORD.exec(value.source)[3] });
+        else return 'a program or a variable puts text in it when the command runs';
+      } else if (value.known && value.text === '-') {
+        if (!command.input) return 'another program or a file hands it over when the command runs';
+        parts.push(command.input);
+      } else {
+        const file = attached && value.tilde ? null : this.fileNamed(value, place);
+        if (file && file === this.saved?.file) parts.push(this.saved.document);
+        else if (!file) return 'the name or the folder of its file is not certain';
+        else if (this.stirred) return 'an earlier step of this command may write its file';
+        else parts.push({ file, loose: !place.confirmed && !this.fileNamed(value, { ...place, known: false }) });
+      }
+    }
+    if (parts.length) return parts;
+    const has = (name) => args.some(({ text }) => text === name);
+    if (!has('--no-edit')) return 'it stands nowhere in the command';
+    if (this.stirred || this.entries.some(({ sub }) => sub === 'commit')) return 'an earlier step of this command may change the message git keeps';
+    return [{ kept: has('--amend') ? 'HEAD' : 'MERGE_MSG', loose: !place.confirmed }];
   }
 
   // Whether the shell passes a push word exactly as read. Windows PowerShell also splits a word at a

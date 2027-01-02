@@ -158,8 +158,9 @@ function refuse(reason) {
   return 2;
 }
 
-// The refusal reason for one call, or '': the guard's decision, or the screens above when it fails.
-function refusalOf(input, guard) {
+// The refusal reason for one call, or '': the guard's decision, or the screens above when it fails. `notes` takes what
+// the agent is told about a call that goes on.
+function refusalOf(input, guard, notes = []) {
   let decision;
   try { decision = guard().attributionDecision(input, { host: 'claude' }); }
   catch {
@@ -168,7 +169,8 @@ function refusalOf(input, guard) {
     if (mayCarryAttribution(text)) return CHECK_FAILED_REASON;
     return mayPush(text) ? PUSH_CHECK_FAILED_REASON : '';
   }
-  return decision?.hookSpecificOutput ? decision.hookSpecificOutput.permissionDecisionReason : '';
+  notes.push(...(decision?.notes || []));
+  return decision?.hookSpecificOutput?.permissionDecisionReason || '';
 }
 
 // Whether the quick screens flag a call, read from its raw tool input alone (no module loaded).
@@ -198,7 +200,7 @@ function checkInOwnProcess(raw, { loadMs = LOAD_MS, answerMs = ANSWER_MS } = {})
       const lines = out.split('\n');
       let result = null;
       try { result = lines[0] === 'loaded' ? JSON.parse(lines[1]) : null; } catch { result = null; }
-      finish(result && typeof result === 'object' && typeof result.reason === 'string' ? { reason: result.reason } : { stalled: 'the check gave no answer Toolkit could read' });
+      finish(result && typeof result === 'object' && typeof result.reason === 'string' ? result : { stalled: 'the check gave no answer Toolkit could read' });
     });
     child.stdin.on('error', () => { /* a process that ended early: its close settles it */ });
     child.stdin.end(raw);
@@ -212,7 +214,8 @@ function childMain(raw, guard) {
   process.stdout.write('loaded\n');
   let input;
   try { input = JSON.parse(raw || '{}'); } catch { input = {}; }
-  process.stdout.write(`${JSON.stringify({ reason: refusalOf(input, guard) })}\n`);
+  const notes = [];
+  process.stdout.write(`${JSON.stringify({ reason: refusalOf(input, guard, notes), notes })}\n`);
   return 0;
 }
 
@@ -241,7 +244,9 @@ async function main(guard = () => require('./toolkit-attribution-guard.cjs'), { 
   }
   const result = await check(raw);
   if (result.stalled) return plainRead(input) ? 0 : refuse(stalledReason(result.stalled));
-  return result.reason ? refuse(result.reason) : 0;
+  if (result.reason) return refuse(result.reason);
+  if (result.notes?.length) process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: result.notes.join('\n') } })}\n`);
+  return 0;
 }
 
 if (require.main === module) main().then((code) => { process.exitCode = code; }, () => { process.exitCode = 1; });
