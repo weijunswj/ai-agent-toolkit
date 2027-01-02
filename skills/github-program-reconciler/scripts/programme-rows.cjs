@@ -16,6 +16,7 @@
 // Default-deny: nothing is inferred from free text. Pure functions only.
 
 const layout = require('./programme-page-layout.cjs');
+const page = () => require('./github-page.cjs');
 
 const LINE = /^Rows(?: #([1-9][0-9]{0,8}))?: (.+)$/;
 const ITEM = /^([1-9][0-9]{0,3})(?: \((part|undo|dropped|moved #([1-9][0-9]{0,8}))\))?$/;
@@ -46,20 +47,32 @@ function parseRowsLine(line, { record = false } = {}) {
   return { task, none: false, items };
 }
 
-// The top-level lines of a text that start `Rows` (each to be read as a claim), less one that the page does not show as a line of its own (github-page.cjs shownLines).
-function rowsLines(text) {
-  const body = layout.withoutBlocks(String(text ?? '').replace(/\r\n?/g, '\n'));
-  const found = layout.markdownLines(body).lines.flatMap(({ top, text: line }, at) => (top && /^Rows\b/.test(line) ? [[line.replace(/(?<![ \t])[ \t]+$/, ''), at]] : []));
-  const shown = found.length ? require('./github-page.cjs').shownLines(body) : [];
-  return found.filter(([, at]) => shown[at].seen).map(([line]) => line);
+// The top-level lines of a text that start `Rows`: { line, number, seen, parsed }, `number` its line in the text, `seen` what the page says of it (github-page.cjs
+// shownLines), `parsed` what it claims (parseRowsLine). One where the page is not certain is `unsure`: it settles nothing, and its undo still takes the row back.
+function rowsLines(text, options) {
+  const source = String(text ?? '').replace(/\r\n?/g, '\n'), body = layout.withoutBlocks(source);
+  const found = layout.markdownLines(body).lines.flatMap(({ top, text: line, start }, at) => (top && /^Rows\b/.test(line) ? [[line.replace(/(?<![ \t])[ \t]+$/, ''), at, start]] : []));
+  if (!found.length) return [];
+  const shown = page().shownLines(body), parts = layout.outsideBlocks(source);
+  let read = 0, number = 1;
+  return found.map(([line, at, start]) => {
+    let from = start;
+    for (const [low, high] of parts) { if (from < high - low) { from += low; break; } from -= high - low; }
+    number += source.slice(read, from).split('\n').length - 1;
+    read = from;
+    const parsed = parseRowsLine(line, options);
+    if (parsed && !page().claims(shown[at])) Object.assign(parsed, { unsure: true, items: parsed.items.map(({ id, kind }) => ({ id, kind: kind === 'undo' ? kind : 'part' })) });
+    return { line, number, seen: shown[at].seen, parsed };
+  });
 }
+const countedLines = (text, options) => rowsLines(text, options).filter(entry => page().takesBack(entry));
 
 // Whether a person sees a `Rows:` line for `task` in a text whatever its marks (bold, italic, struck, backticks, a link, a
 // list, a task box, a quote, an indent, a code block, a heading, a table cell, after a line break or a raw tag): never a
 // claim, only so that a comment with one is not passed over with no word (#1808 row 303). Hidden text is not seen.
 function drawsRowsLine(text, task) {
   if (!/Rows/.test(text)) return false;
-  const { asDrawn, readPage } = require('./github-page.cjs');
+  const { asDrawn, readPage } = page();
   const bare = words => asDrawn(words.replace(/\]\([^()]*\)/g, ']')).replace(/^\s*\[[ xX]\]\s/, '').replace(/[*_`~[\]]/g, '').trim();
   return readPage(layout.withoutBlocks(String(text).replace(/\r\n?/g, '\n'))).lines.some(({ parts, kind }) => parts.some((part, at) => {
     // Only the start of what follows is read, so a line of thousands of tags costs no more than a plain one.
@@ -88,8 +101,8 @@ function prClaims(body, { parent = null, record = false, repository = null } = {
   const claims = new Map();
   const problems = [];
   const seen = new Map();
-  for (const line of rowsLines(body)) {
-    const parsed = parseRowsLine(line, { record });
+  const lines = rowsLines(body, { record });
+  for (const { line, parsed } of lines.filter(entry => page().takesBack(entry))) {
     if (!parsed) { problems.push(`\`${line.slice(0, 80)}\` does not read as a rows line (Rows: 5, 6 (part), or Rows #<task>: ..., or Rows: none)`); continue; }
     if (parsed.task === null && tasks.length !== 1) { problems.push(tasks.length ? `a bare \`Rows:\` line needs one named task; this PR names ${tasks.map(n => `#${n}`).join(', ')}: write \`Rows #<task>: ...\`` : 'a `Rows:` line, but the PR names no task with Closes or Refs'); continue; }
     const task = parsed.task ?? tasks[0];
@@ -98,6 +111,9 @@ function prClaims(body, { parent = null, record = false, repository = null } = {
     claims.set(task, parsed);
   }
   for (const [task, count] of seen) if (count > 1) { problems.push(`#${task} has ${count} rows lines; give it one`); claims.delete(task); }
+  // A line that the page does not surely show is told, a hidden one where a task has no other.
+  const left = tasks.some(task => !seen.has(task));
+  for (const entry of lines) if (!page().claims(entry) && (left || page().takesBack(entry))) problems.push(`the page does not surely show line ${entry.number} (\`${entry.line.slice(0, 80)}\`), so it settles nothing: write it near the top, on a line of its own outside comments, code, quotes and links`);
   for (const task of tasks) if (!seen.has(task)) problems.push(`no rows line for #${task}: add \`${tasks.length === 1 ? 'Rows' : `Rows #${task}`}: <row ids>\` naming the rows it settles, or \`: none\``);
   return { tasks, claims, problems };
 }
@@ -109,7 +125,7 @@ function prClaims(body, { parent = null, record = false, repository = null } = {
 function recordClaim(text, { task, pr }) {
   const named = new Set([...String(text ?? '').matchAll(/\bPR #(\d+)\b/g)].map(match => Number(match[1])));
   if (named.size !== 1 || !named.has(Number(pr))) return null;
-  return rowsLines(text).map(line => parseRowsLine(line, { record: true })).find(parsed => parsed && (parsed.task === null || parsed.task === task)) || null;
+  return countedLines(text, { record: true }).map(({ parsed }) => parsed).find(parsed => parsed && (parsed.task === null || parsed.task === task)) || null;
 }
 
 // The newest trusted G2 verdict on a pull request at any head (the #1540 plan 5.1: a verdict at an
@@ -181,8 +197,7 @@ function rowRecords(entries, task) {
   for (const entry of Array.isArray(entries) ? entries : []) {
     if (!entry?.record) continue;
     const owner = /\bOWNER-/.test(String(entry.text || '').split('\n').find(line => line.trim()) || '');
-    for (const line of rowsLines(entry.text)) {
-      const parsed = parseRowsLine(line, { record: true });
+    for (const { parsed } of countedLines(entry.text, { record: true })) {
       if (!parsed || parsed.none || (parsed.task !== null && parsed.task !== task)) continue;
       for (const item of parsed.items) byRow.set(item.id, [...(byRow.get(item.id) || []), { at: entry.created_at, owner, kind: item.kind, ...(item.to ? { to: item.to } : {}) }]);
     }
@@ -468,5 +483,5 @@ function mergedSettled(claims) {
 // the same `open`.
 const closureRows = Object.freeze({ open: openPageRows, settled: settledRows });
 
-module.exports = Object.freeze({ closureRows, pageRows, DROPPED_ROW, mergedSettled, parseRowsLine, rowsLines, drawsRowsLine, namedTasks, prClaims, recordClaim, newestVerdict, verdictAgrees, rowState, rowRecords,
+module.exports = Object.freeze({ closureRows, pageRows, DROPPED_ROW, mergedSettled, parseRowsLine, countedLines, drawsRowsLine, namedTasks, prClaims, recordClaim, newestVerdict, verdictAgrees, rowState, rowRecords,
   ROWS_MAX, rowsProblems, rowsChangeProblems, doneWhenList, withoutDoneWhenList, storedStates, rowsCount, rowsLeft, rowsTableBody });

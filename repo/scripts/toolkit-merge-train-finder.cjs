@@ -141,7 +141,7 @@ const { landingOrder, numberOf } = require('../../skills/github-program-reconcil
 const { nextBranch, rebuildLine, rebuildOf } = require('./toolkit-merge-train-steps.cjs');
 const quotedWord = at => { try { return require('./toolkit-printed-path.cjs').quotedWord(at); } catch { return `"${at}"`; } };
 const reviewCap = require('../../skills/github-program-reconciler/scripts/review-cap.cjs');
-const { shownLines } = require('../../skills/github-program-reconciler/scripts/github-page.cjs');
+const { claims, shownLines, takesBack } = require('../../skills/github-program-reconciler/scripts/github-page.cjs');
 const { carryReader } = require('../../skills/github-program-reconciler/scripts/programme-owner-steps.cjs');
 const resolutionCheck = require('./toolkit-merge-resolution.cjs');
 const { KeptQuestions, KeptReads, OpenPullsRead } = require('./toolkit-landing-reads.cjs');
@@ -473,6 +473,8 @@ function mainRunning(contexts, required, { committedAt = null, now = Date.now(),
 // none is open.
 const PACK_END = /^(?:UAT:|Agent UAT:|Bump:|Route:|Tier:|(?:Refs|Closes|Fixes|Resolves) )/;
 const BLOCK = /^AI-AGENT-TOOLKIT:/;
+// A line of the rows that the member settles, which the closing check reads for the train (rowsOf).
+const ROWS = /^Rows\b/;
 // A line that names a row or a file, as one under that heading does.
 const PACK_LINE = /^(?:[-*+] )?[*`]*[\w./-]+[*`]*:/;
 
@@ -480,17 +482,21 @@ const PACK_LINE = /^(?:[-*+] )?[*`]*[\w./-]+[*`]*:/;
 // lines, and the `Pack changes` lines under that heading, up to the next one or a line that ends it. `unseen` are the lines
 // that would count if the page showed them, as { line, text }, less those it takes from another place.
 function memberLines(body) {
-  const links = [], pack = [], hidden = [];
+  const links = [], pack = [], hidden = [], taken = new Set();
   let inside = false, over = false;
-  for (const [at, { line, seen, head, opens }] of shownLines(body).entries()) {
+  for (const [at, entry] of shownLines(body).entries()) {
+    const { line, head, opens } = entry, seen = claims(entry);
     const names = seen ? head === 'pack changes' : /^#{2,3} Pack changes$/.test(line);
     if (inside && (seen ? head || PACK_END.test(line) : opens && BLOCK.test(line))) { inside = false; over = true; }
-    else if (inside && seen) pack.push(line);
+    else if (inside && seen) { pack.push(line); taken.add(line); }
     else if (seen && names) inside = !over;
     if (seen && LINK.test(line)) links.push(line);
-    if (!seen && (LINK.test(line) || names || (inside && PACK_LINE.test(line)))) hidden.push({ line: at + 1, text: line, names });
+    if (seen && (LINK.test(line) || ROWS.test(line))) taken.add(line);
+    if (!seen && (LINK.test(line) || ROWS.test(line) || names || (inside && PACK_LINE.test(line)))) hidden.push({ line: at + 1, text: line, names, undoes: takesBack(entry) });
   }
-  return { links, pack, unseen: hidden.filter(({ text, names }) => (names ? !inside && !over : ![...links, ...pack].includes(text))).map(({ line, text }) => ({ line, text })) };
+  // A `Refs` beside a closing line for the same task takes that back.
+  for (const { text, undoes } of hidden) if (undoes && ['Closes', 'Fixes', 'Resolves'].some(word => taken.has(text.replace(/^Refs(?= #)/, word))) && !taken.has(text)) { links.push(text); taken.add(text); }
+  return { links, pack, unseen: hidden.filter(({ text, names }) => (names ? !inside && !over : !taken.has(text))).map(({ line, text }) => ({ line, text })) };
 }
 
 // Why `pull`, else ready, is not: { skip } where another account's review failed it and nothing answered that (owner-ask.cjs failedByOther), with

@@ -61,6 +61,25 @@ test('row 286: a page with no such comment says nothing of one', () => {
   assert.deepEqual(fx.finding().diagnostics, { list: [{ pr: 60, why: 'unlined' }] });
 });
 
+// A record comment whose rows line stands where GitHub may draw the page in another way settles nothing: the finding stays and names the comment, until a
+// plain record comes. So it is for one that stands in for a description, and for a description alone.
+test('a rows line the page does not surely show settles nothing and is named, and a plain one after it settles', () => {
+  const unsure = line => `<video>\n\n${line}`, told = [{ pr: 60, why: 'unlined' }];
+  for (const line of ['Rows: 1', `Rows #${TASK}: none`, 'Rows: 1 (part)', 'Rows: 1 (dropped)']) {
+    const fx = merged(), id = fx.say(record(`PR #60\n\n${unsure(line)}`));
+    assert.deepEqual(fx.finding().diagnostics, { list: told, notes: [{ pr: 60, why: 'unreadable', url: link(id) }] }, line);
+    fx.say(record('PR #60\n\nRows: none', 'INT-TK421-8'));
+    assert.equal(fx.finding(), null, line);
+  }
+  for (const [body, comment] of [[unsure(`Rows #${TASK}: 1`), null], [`Rows #${TASK}: 1`, unsure(`Rows #${TASK}: none`)]]) {
+    const fx = fixture();
+    fx.openPr(60, `Refs #${TASK}\n\n${body}`);
+    fx.merge(60);
+    if (comment) { fx.later(MINUTE); fx.github.addComment(TASK, { body: record(`PR #60\n\n${comment}`), createdAt: fx.now() }); }
+    assert.deepEqual(fx.raised('ROWS_UNTICKED').diagnostics.list, told, body);
+  }
+});
+
 // Red on 3.347.0: a rows line with marks around it was passed over with no word.
 test('row 303, red-first: a rows line a person sees behind marks is named as one that does not read, and ticks nothing', () => {
   for (const line of [`**Rows #${TASK}:** none`, `*Rows #${TASK}: none*`, `- Rows #${TASK}: none`, `1. Rows #${TASK}: none`, `- [x] Rows #${TASK}: none`, `  Rows #${TASK}: none`, `    Rows #${TASK}: none`,

@@ -134,6 +134,7 @@ const registry = gateRoute.loadRegistry();
 const stampOf = member => { const { model, effort } = pinFor(registry, 'owner-claude', member); return `Route: host-verified ${model}/${effort} pin=owner-claude/${member}`; };
 const STAMP = stampOf('BUILDER'), REVIEW = stampOf('opus');
 const section = body => `## Pack changes\n\n${body}`;
+const settled = body => rows.countedLines(body).filter(({ parsed }) => parsed?.items.some(item => item.kind === 'done')).map(({ line }) => line);
 const taken = { true: 'counts', false: '-' };
 // Each reader with a line it takes, as [the line, whether it counts in a body].
 const READERS = {
@@ -141,7 +142,7 @@ const READERS = {
   'a pack line, by the train finder': ['row-7: why', body => finder.memberLines(section(body)).pack.some(line => line.replace(/^> /, '') === 'row-7: why')],
   'a pack line, by the pack check': ['row-7: why', body => packLines(section(body)).some(({ under, text }) => under && text === 'row-7: why')],
   'a route stamp': [STAMP, body => gateRoute.routeProblem({ route: REVIEW }, body, 'RISKY', registry) === null],
-  'a rows line': ['Rows #7: 1', body => rows.rowsLines(body).includes('Rows #7: 1')],
+  'a rows line': ['Rows #7: 1', body => settled(body).includes('Rows #7: 1')],
   'a UAT line': ['UAT: NOT_REQUIRED (x)', body => eligible.uatVerdict(body).state === 'NOT_REQUIRED'],
   'an agent UAT line': ['Agent UAT: PASSED (x)', body => eligible.agentUatVerdict(body).passed],
 };
@@ -251,11 +252,51 @@ const TAKES = {
     ['<!--\nRefs #7\n-->', ['2 Refs #7']], ['<!--\nRefs #7\n-->\n\nRefs #7', []], [`${H}\n\n<!--\nrow-1: a\n-->\n\n${FENCE}\nrow-2: b\n${FENCE}\n\nrow-2: b`, ['4 row-1: a']], [`${UNSURE}\n\nRefs #7\n\n${H}\n\nrow-1: a`, ['3 Refs #7', `5 ${H}`]]]],
   'the route stamp of a risky change': [routed, [
     [`${FENCE}\n${STAMP}\n${FENCE}`, 'its page does not show its G1 route stamp as text'], [`<!--\nRefs #7\n-->\n\n${STAMP}`, null], [`~~a\n${STAMP}\nb~~\n\n$$\n${STAMP}\n$$`, "its body has 2 route stamp lines; the G1 builder's one stays"], [`${UNSURE}\n\n${STAMP}`, 'its page does not show its G1 route stamp as text']]],
-  'a rows line': [rows.rowsLines, [
+  'a rows line': [settled, [
     ['~~a\nRows #7: 1\nb~~', []], ['~~a\nRows #7: 1\nb~~\n\nRows #7: 2', ['Rows #7: 2']], ['~~a\nRows #7: 1\nb~~\n\n$$\nRows #7: 2\n$$', []], [`Rows #7: 1\n\n${UNSURE}\n\nRows #7: 2`, ['Rows #7: 1']]]],
   'the members a train\'s page lists': [closure.mergeTrainMembers, [
     [`<!--\n${TRAIN}\n${row(7)}\n-->`, null], [`${TRAIN}\n${row(7)}\n\n### Ejected\n\n${TAB}\n${row(8)}`, [7]], [`${FENCE}\n### Ejected\n${row(9)}\n${FENCE}\n\n${TRAIN}\n${row(7)}\n${row(8)}`, [7, 8]], [`${UNSURE}\n\n${TRAIN}\n${row(7)}`, null]]],
 };
+// Behind a place where the reader is not certain: a line that claims settles nothing there, one that takes back still takes back, and a rows line is told
+// with its number. Each asks a record comment, a description or a member of a train.
+const said = claim => claim && (claim.none ? 'none' : claim.items.map(({ id, kind }) => `${id} ${kind}`).join(', '));
+const TAG = { recorded: 'its PR #9 is in.', at: n => `2027-01-0${n}T00:00:00Z` };
+const stateOf = texts => rows.rowState(1, { records: rows.rowRecords(texts.map((text, at) => ({ record: `INT-${at}`, text, created_at: TAG.at(at + 1) })), 7).get(1) ?? [] }).state;
+const described = body => {
+  const { claims, problems } = rows.prClaims(body);
+  return [said(claims.get(7)) ?? '-', ...problems.map(problem => /^the page does not surely show (line \d+)/.exec(problem)?.[1] ?? (/ has \d rows lines/.test(problem) ? 'two lines' : 'no line'))].join('; ');
+};
+const recordOf = body => said(rows.recordClaim(`${TAG.recorded}\n\n${body}`, { task: 7, pr: 9 }));
+const settledByMerges = bodies => [...rows.mergedSettled(bodies.map((body, at) => ({ merged_at: TAG.at(at + 1), claim: rows.prClaims(`Refs #7\n\n${body}`).claims.get(7) })))].join(' ');
+const links = body => finder.memberLines(body).links;
+const DOUBT = `${UNSURE}\n\n`;
+Object.assign(TAKES, {
+  'an undo in a record comment': [stateOf, [
+    [['Rows: 1', `${DOUBT}Rows: 1 (undo)`], 'not started'], [['Rows: 1', `Rows: 2\n\n${DOUBT}Rows #7: 1 (undo)`], 'not started'],
+    [['Rows: 1', `${DOUBT}Rows: 1 (undo)`, 'Rows: 1'], 'done'], [['Rows: 1', '~~a\nRows: 1 (undo)\nb~~'], 'done']]],
+  'a claim in a record comment': [stateOf, [
+    [[`${DOUBT}Rows: 1`], 'not started'], [[`${DOUBT}Rows: 1 (dropped)`], 'not started'], [[`${DOUBT}Rows: 1 (moved #8)`, 'Rows: 1 (undo)'], 'not started'], [['Rows: 1 (dropped)'], 'dropped']]],
+  'the record that stands in for a description': [recordOf, [
+    [`${DOUBT}Rows: 1, 2 (undo), 3 (moved #8)`, '1 part, 2 undo, 3 part'], [`${DOUBT}Rows: none`, 'none'], [`Rows #8: 1\n\n${DOUBT}Rows #7: 2`, '2 part'], ['$$\nRows: 1\n$$', null]]],
+  'the rows line of a description, and what is told of it': [described, [
+    [`Refs #7\n\n${DOUBT}Rows: 1`, '1 part; line 5'], [`Refs #7\n\nRows: 1\n\n${DOUBT}Rows: 1, 2`, '-; two lines; line 7'],
+    ['Refs #7\n\n~~a\nRows: 1\nb~~', '-; line 4; no line'], ['Refs #7\n\n~~a\nRows: 1\nb~~\n\nRows: 2', '2 done'],
+    [`Refs #7\n\n${DOUBT}Rows: 1 (undo)\nRows: 2 (undo)`, '-; two lines; line 5; line 6'], [`Refs #7\n\nRows: none\n\n${DOUBT}Rows 1`, 'none; no line; line 7']]],
+  'the undo of a merge after another': [settledByMerges, [
+    [['Rows: 1, 2', `${DOUBT}Rows: 1 (undo)`], '2'], [['Rows: 1, 2', `${DOUBT}Rows: 1 (undo), 3`], '2'], [['Rows: 1', `${DOUBT}Rows: 1 (undo)`, 'Rows: 1'], '1'], [[`${DOUBT}Rows: 1`, 'Rows: 2'], '2']]],
+  'a `Refs` beside a closing line': [links, [
+    [`Closes #7\n\n${DOUBT}Refs #7`, ['Closes #7', 'Refs #7']], [`Closes #7\nCloses #8\n\n${DOUBT}Refs #8\nRefs #9`, ['Closes #7', 'Closes #8', 'Refs #8']],
+    [`Refs #7\n\n${DOUBT}Closes #7`, ['Refs #7']], ['Fixes #7\n\n~~a\nRefs #7\nb~~', ['Fixes #7']]]],
+  'a rows line that a train leaves': [unseen, [
+    [`Refs #7\n\n${DOUBT}Rows: 1`, ['5 Rows: 1']], ['Refs #7\n\n~~a\nRows: 1\nb~~\n\nRows: 1', []], [`Closes #7\n\n${DOUBT}Refs #7\n\nRows: 1`, ['7 Rows: 1']], ['Refs #7\n\nRows: 1', []]]],
+});
+test('the line that is told is counted in the description as written, its own blocks with it', () => {
+  const block = '<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN NAV v2 toolkit=3.0.0 sha256=000000000000 -->\na\nb\n<!-- AI-AGENT-TOOLKIT:programme-state:END NAV -->\n';
+  for (const [body, line] of [[`Refs #7\n\n${DOUBT}Rows: 1`, 5], [`${block}Refs #7\n\n${DOUBT}Rows: 1`, 9], [`Refs #7\n\n${DOUBT}Rows: 1\n\n${block}`, 5], [`${block}Refs #7\r\n\r\n${DOUBT}Rows: 1\n\nRows: 2`, 9]]) {
+    assert.equal(body.split(/\r?\n/)[line - 1], 'Rows: 1');
+    assert.match(rows.prClaims(body).problems.find(problem => problem.includes('surely')), new RegExp(`^the page does not surely show line ${line} .*on a line of its own outside comments, code, quotes and links$`));
+  }
+});
 for (const [place, [ask, inputs]] of Object.entries(TAKES)) test(`what a script takes or leaves, four times each: ${place}`, () => {
   assert.deepEqual(inputs.map(([body]) => [body, ask(body)]), inputs);
 });

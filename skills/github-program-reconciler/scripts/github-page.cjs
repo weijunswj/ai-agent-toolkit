@@ -880,13 +880,18 @@ function readPage(text) {
 }
 
 // Each line of a description: { line, seen, head, opens }. "line" is the line without what a comment or a tag hides, which is what every check reads; a line
-// that is hidden whole keeps its words, so that a check can name it. "seen" says whether GitHub certainly draws it as a line of the page, so not in a
-// comment, a tag's value or a link's title, as code, struck out or a formula, or as words of a quote above it. "head" is a heading's words in small letters, "opens" whether a comment starts the line.
+// that is hidden whole keeps its words, so that a check can name it. "seen" says whether GitHub draws it as a line of the page: "hidden" in a
+// comment, a tag's value or a link's title, as code, struck out or a formula, or as words of a quote above it, "unsure" where the reader is not certain, else "shown". "head" is a heading's words in small letters, "opens" whether a comment starts the line.
 function shownLines(body) {
   return readPage(body).lines.map(({ text, shown, covered, tagged, hidden, kind, level, quote, depth, sure, aside, opens }) => {
     const words = shown.trim(); const sign = quote ? '> ' : kind === 'table' ? '| ' : '';
-    return { line: hidden ? text.split('<!--').at(-1).split('-->')[0].trim() : (covered || tagged) && words ? sign + words : text.trim(), seen: sure && Boolean(words) && kind !== 'code' && !aside && !(quote && !/^\s*>/.test(text)), head: level > 0 && !depth && words.toLowerCase(), opens };
+    return { line: hidden ? text.split('<!--').at(-1).split('-->')[0].trim() : (covered || tagged) && words ? sign + words : text.trim(), seen: !sure && text.trim() ? 'unsure' : words && kind !== 'code' && !aside && !(quote && !/^\s*>/.test(text)) ? 'shown' : 'hidden', head: level > 0 && !depth && words.toLowerCase(), opens };
   });
 }
 
-module.exports = Object.freeze({ GitHubPage, asDrawn, readPage, shownLines, withoutComments, MAX_DEPTH });
+// Whether such a line counts, so that doubt always goes to the side that holds. One that claims something (a closing word, a stamp, a reason, a settled row)
+// counts only where the page surely shows it, one that takes something back (an undo, a second line for a task, a `Refs` beside a closing line) unless it is surely hidden.
+const claims = ({ seen }) => seen === 'shown';
+const takesBack = ({ seen }) => seen !== 'hidden';
+
+module.exports = Object.freeze({ GitHubPage, asDrawn, claims, takesBack, readPage, shownLines, withoutComments, MAX_DEPTH });
