@@ -42,7 +42,7 @@ const OWNED = [
   ['its own build is in a fix round', w => { ownBuild(w); w.gate(250, 'G1', 'g1-fix', { over: true, fix: 697 }); }, ['#250 PR #697', '#260 PR #690']],
   ['the higher task built it, the lower is idle', w => shared(w), ['#260 PR #690']],
   ['the higher task\'s builder just opened it and has not returned', w => { w.gate(260, 'G1', 'g1-690'); w.pr(690, [250, 260]); w.pass(250, 690); w.pass(260, 690); }, ['#260 PR #690']],
-  ['the lower task only reviewed it', w => { shared(w); w.gate(250, 'G2', 'g2-look'); w.back(250, 'g2-look', head(690)); }, ['#260 PR #690']],
+  ['the lower task only reviewed it', w => { shared(w); w.gate(250, 'G2', 'g2-look'); w.back(250, 'g2-look', head(690)); }, ['#250 PR #690']], // Was #260: the lane is that of the job that moves, a review between two chats.
   ['the lower task has a review at work on it', w => { shared(w); w.gate(250, 'G2', 'g2-look'); }, ['#250 PR #690']],
   ['the lower task only planned at its head', w => { shared(w); w.gate(250, 'G0', 'g0-plan'); w.back(250, 'g0-plan', head(690)); }, ['#260 PR #690']],
   ['the lower task planned at its head and no record names that role any more', w => {
@@ -52,7 +52,7 @@ const OWNED = [
   ['the higher task returned again at a head no pass saw', w => { shared(w, { seen: false }); w.pass(260, 690); w.pr(690, [], 2); w.gate(260, 'G1', 'g1-again', { over: true }); w.back(260, 'g1-again', head(690, 2)); }, ['#260 PR #690']],
   ['the higher task returned only at a head no pass saw', unreadBuild, ['#260 PR #690']],
   ['and its review is at work', w => { unreadBuild(w); w.gate(260, 'G2', 'g2-690', { over: true }); }, ['#260 PR #690']],
-  ['both tasks\' builds returned on it, and the higher one is at work', w => { shared(w); w.gate(250, 'G1', 'g1-both', { fix: 690 }); w.back(250, 'g1-both', head(690)); w.reopened(260, 'G1', 'g1-fix', { fix: 690 }); }, ['#260 PR #690']],
+  ['both tasks\' builds returned on it, and the higher one is at work', w => { shared(w); w.gate(250, 'G1', 'g1-both', { fix: 690 }); w.back(250, 'g1-both', head(690)); w.reopened(260, 'G1', 'g1-fix', { fix: 690 }); }, ['#250 returned gate', '#260 PR #690']], // Was one: two jobs that move are two lanes, also on one pull request.
   ['one task built two open pull requests', w => { waitingAndNext(w); w.built(250, 141, { fresh: false, tracks: 140, others: [141] }); }, ['#250 PR #140', '#250 PR #141']],
   ['its passed pull request lands and its next build is at work', waitingAndNext, ['#250 PR #140', '#250 G1']],
   ['and that build returned at a head no pass saw', w => { waitingAndNext(w); w.built(250, 141, { fresh: false, seen: false }); }, ['#250 PR #140', `#250 build at ${short(141)}`]],

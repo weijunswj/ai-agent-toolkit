@@ -3,6 +3,17 @@
 // Which job of one task made an open pull request that no return has named yet (#1808 rows 479 and 490): the jobs #250 has, by how many
 // such pull requests it lists and by what the record names of the first. Each answer: whose it is, the lanes #250 holds and what its board
 // line says. Every pull request here has checks that run, so one that is counted beside the build that made it shows as a second lane.
+//
+// The count is the pieces that move, whoever they are of: (1) each job that moves, (2) each other open pull request that moves by itself and is a task's work, (3) less those that a job of (1) can stand for, one each.
+// What these rows said before the count was parted from the names, where it was another answer, and the point that decides it. In each, one builder opens one, so the others are pieces of their own:
+//   one at work, 2 open: 1, now 2 (3)                                       one builder, two open, the task tracks the second: 1, now 2 (3)
+//   one at work, one stopped, 2 open: 1, now 2 (3)                          one at work and one stopped, two open, the task tracks the second: 1, now 2 (3)
+//   one stopped, 2 open: 1, now 2 (2)                                       one at work and one stopped, two open and neither read: 1, now 2 (3)
+//   two at work, three open: 2, now 3 (3)                                   one stopped, two open, the second names another task too: 1, now 2 (2)
+//   one at work and one stopped, three open: 1, now 3 (3)                   one stopped, two open and neither read: 1, now 2 (2)
+//   one opened by hand, and when each was opened was not read: 1, now 2 (3) a second one that was read: 1, now 2 (3)
+//   a build at work, one that another task tracks and a second one, where a stopped slice stands by: 1, now 2 (3)
+//   two reviews, in slices, back at heads no pass has read: 1, now 2 (1)
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -50,13 +61,13 @@ const NEW = 'new build - G1', FIX = 'PR #140 - G1 fix', on = number => `PR #${nu
 const TABLE = [
   ['one at work', 0, {}, '', 1, NEW],
   ['one at work', 1, {}, 'page', 1, on(140)],
-  ['one at work', 2, {}, 'page nobody', 1, on(140)], // One builder opens one, and the task tracks that one.
+  ['one at work', 2, {}, 'page nobody', 2, `${on(140)} / ${runs(150)}`], // One builder opens one, and the task tracks that one.
   ['one at work', 1, { named: 'a slice' }, 'page', 1, runs(140)],
   ['one at work', 1, { named: 'an assignment' }, 'page', 1, FIX],
 
   ['one at work, one stopped', 0, {}, '', 1, NEW],
   ['one at work, one stopped', 1, {}, 'page', 1, on(140)],
-  ['one at work, one stopped', 2, {}, '#250 #250', 1, NEW], // One is the builder's and one may be the stopped one's: nothing says which.
+  ['one at work, one stopped', 2, {}, '#250 #250', 2, `${NEW} / ${runs(150)}`], // One is the builder's and one may be the stopped one's: nothing says which.
   ['one at work, one stopped', 1, { named: 'a slice' }, 'page', 1, runs(140)],
   ['one at work, one stopped', 1, { named: 'an assignment' }, 'page', 1, FIX],
 
@@ -74,7 +85,7 @@ const TABLE = [
 
   ['one stopped', 0, {}, '', 0, null],
   ['one stopped', 1, {}, 'old', 1, runs(140)],
-  ['one stopped', 2, {}, 'old nobody', 1, runs(140)],
+  ['one stopped', 2, {}, 'old nobody', 2, `${runs(140)} / ${runs(150)}`],
   ['one stopped', 1, { named: 'an assignment', by: 'old' }, 'old', 1, FIX],
   ['two stopped', 1, {}, '#250', 1, runs(140)], // Its checks run, and nobody at work holds a lane for it.
 
@@ -172,18 +183,18 @@ const BREAKS = {
     ['opened by hand, not read since', w => { opens(w, 140); listed(w, 140); build(w, 'page'); unread(w); }, 'page', 1, on(140)],
   ],
   'sure: a job that could have made two of them is named for none, but for the tracked one where it alone could': [
-    ['one builder, two open, the task tracks the second', w => { build(w, 'page'); opens(w, 140); opens(w, 150); listed(w, 150, 140); }, 'nobody page', 1, on(150)],
-    ['one at work and one stopped, two open, the task tracks the second', w => { JOBS['one at work, one stopped'](w); opens(w, 140); opens(w, 150); listed(w, 150, 140); }, '#250 #250', 1, NEW],
+    ['one builder, two open, the task tracks the second', w => { build(w, 'page'); opens(w, 140); opens(w, 150); listed(w, 150, 140); }, 'nobody page', 2, `${on(150)} / ${runs(140)}`],
+    ['one at work and one stopped, two open, the task tracks the second', w => { JOBS['one at work, one stopped'](w); opens(w, 140); opens(w, 150); listed(w, 150, 140); }, '#250 #250', 2, `${NEW} / ${runs(140)}`],
     ['two at work, one of two was opened before the second began', w => { build(w, 'side'); opens(w, 140); listed(w, 140); build(w, 'page'); opens(w, 150); listed(w, 140, 150); }, 'side #250', 2, `${on(140)} / ${NEW}`],
-    ['one at work and one stopped, two open and neither read', w => { JOBS['one at work, one stopped'](w); opens(w, 140); opens(w, 150); listed(w, 140, 150); unread(w); }, '#250 #250', 1, NEW],
+    ['one at work and one stopped, two open and neither read', w => { JOBS['one at work, one stopped'](w); opens(w, 140); opens(w, 150); listed(w, 140, 150); unread(w); }, '#250 #250', 2, `${NEW} / PR #150 - ${UNREAD}`],
   ],
   'more open than builders: only the tracked one is the task\'s': [
-    ['two at work, three open', w => { JOBS['two at work'](w); opens(w, 140); opens(w, 150); opens(w, 151); listed(w, 140, 150, 151); }, '#250 nobody', 2, `${NEW} / ${NEW}`],
-    ['one at work and one stopped, three open', w => { JOBS['one at work, one stopped'](w); opens(w, 140); opens(w, 150); opens(w, 151); listed(w, 140, 150, 151); }, '#250 nobody', 1, NEW],
-    ['one stopped, two open, the second names another task too', w => { JOBS['one stopped'](w); opens(w, 140); opens(w, 150, both); listed(w, 140, 150); }, 'old nobody', 1, runs(140)],
-    ['one stopped, two open and neither read', w => { JOBS['one stopped'](w); opens(w, 140); opens(w, 150); listed(w, 140, 150); unread(w); }, 'old nobody', 1, `PR #140 - G1 interrupted, ${UNREAD}`],
+    ['two at work, three open', w => { JOBS['two at work'](w); opens(w, 140); opens(w, 150); opens(w, 151); listed(w, 140, 150, 151); }, '#250 nobody', 3, `${NEW} / ${NEW} / ${runs(151)}`],
+    ['one at work and one stopped, three open', w => { JOBS['one at work, one stopped'](w); opens(w, 140); opens(w, 150); opens(w, 151); listed(w, 140, 150, 151); }, '#250 nobody', 3, `${NEW} / ${runs(150)} / ${runs(151)}`],
+    ['one stopped, two open, the second names another task too', w => { JOBS['one stopped'](w); opens(w, 140); opens(w, 150, both); listed(w, 140, 150); }, 'old nobody', 2, `${runs(140)} / ${runs(150)}`],
+    ['one stopped, two open and neither read', w => { JOBS['one stopped'](w); opens(w, 140); opens(w, 150); listed(w, 140, 150); unread(w); }, 'old nobody', 2, `PR #140 - G1 interrupted, ${UNREAD} / PR #150 - ${UNREAD}`],
   ],
-  'taken: one of no named job has no lane of its own while a job at work may have made it': [
+  'standsFor: one of no named job has no lane of its own while a job at work may have made it': [
     ['none at work', w => { JOBS['two stopped'](w); opens(w, 140); listed(w, 140); }, '#250', 1, runs(140)],
     ['the one at work has its own, beside two stopped ones', w => { JOBS['two stopped'](w); build(w, 'page'); opens(w, 140); listed(w, 140); w.back(A, 'g1-page', head(140)); opens(w, 150); listed(w, 140, 150); }, 'page #250', 2, `${runs(150)} / ${runs(140)}`],
     ['two stopped, two open', w => { JOBS['two stopped'](w); opens(w, 140); opens(w, 150); listed(w, 140, 150); }, '#250 #250', 2, `${runs(140)} / ${runs(150)}`],
@@ -214,7 +225,7 @@ const CALLED = {
     ['a review of one opened by hand, beside a builder', w => { opens(w, 140); listed(w, 140); reviewing(w); build(w, 'page'); opens(w, 150); listed(w, 140, 150); }, ['slice main PR #140', 'slice page PR #150'], `PR #140 - G2 / ${on(150)}`],
     ['one opened by hand before it began, beside an accepted job', w => { accepted(w); opens(w, 140); listed(w, 140, 130); build(w, 'page'); opens(w, 150); listed(w, 140, 150, 130); }, ['PR #140', 'slice page PR #150'], on(150)],
     ['two opened by hand before it began', w => { opens(w, 140); opens(w, 151); listed(w, 140, 151); build(w, 'page'); opens(w, 150); listed(w, 140, 150, 151); }, ['PR #140', 'slice page PR #150'], on(150)],
-    ['one opened by hand, and when each was opened was not read', w => { opens(w, 140); listed(w, 140); build(w, 'page'); opens(w, 150); listed(w, 140, 150); unread(w); }, ['slice page PR #140'], on(140)],
+    ['one opened by hand, and when each was opened was not read', w => { opens(w, 140); listed(w, 140); build(w, 'page'); opens(w, 150); listed(w, 140, 150); unread(w); }, ['slice page PR #140', 'PR #150 (its checks were not read, so counted)'], on(140)],
   ],
   'slice: one of no named job is called the task\'s': [
     ['two stopped', w => { JOBS['two stopped'](w); opens(w, 140); listed(w, 140); }, ['PR #140'], runs(140)],
@@ -293,12 +304,12 @@ for (const [what, before] of [['with no builder', () => {}], ['that landed one b
   });
 }
 
-// The builder's task lists more open ones than it has builders, so it seeks none of them: the one another task tracks stays that task's (G2 of 1 January, 105 cells).
-for (const [what, more] of [['and a second one', () => {}], ['and a second one, where a stopped slice stands by', w => { build(w, 'side'); stop(w, 'side'); opens(w, 160); }]]) test(`row 490: a build at work, one that another task tracks ${what}: each holds its lane`, t => {
+// The builder stands for one of those open: never the one another task tracks where it can be another, and that one stays that task's (G2 of 1 January, 105 cells).
+for (const [what, lanes, more] of [['and a second one', 1, () => {}], ['and a second one, where a stopped slice stands by', 2, w => { build(w, 'side'); stop(w, 'side'); opens(w, 160); }]]) test(`row 490: a build at work, one that another task tracks ${what}: each holds its lane`, t => {
   const w = world(9);
   today(w); build(w, 'page'); more(w); opens(w, 140, [A, B]); opens(w, 150); listed(w, ...w.github.prs.keys()); w.pass(B, 140);
   w.change(A, doc => ({ ...doc, pr: { ...doc.pr, number: null, state: null, head: null, checks: { state: 'UNKNOWN', at_head: null, required_total: 0, required_passed: 0 } } })); // It tracks none of them.
-  everywhere(t, w, 1, 1);
+  everywhere(t, w, lanes, 1);
   assert.match(w.row(B)[1], /PR #140 - checks running/);
 });
 
@@ -320,19 +331,19 @@ for (const [what, act, lanes, line] of TIMES) test(`row 495: ${what}: counted ri
 const BACK = '; G2 returned, controller\'s step';
 const looked = (w, name, number) => { later(MINUTE)(w); w.gate(A, 'G2', `g2-${name}`, slice(name)); w.back(A, `g2-${name}`, head(number)); };
 const PLACES = {
-  'openBefore: where no open list was read, no time rules a job out': [
+  'openSince: where no open list was read, no time rules a job out': [
     ['the stopped one\'s, and a builder began since', w => { build(w, 'old'); opens(w, 140); listed(w, 140); stop(w, 'old'); build(w, 'page'); unread(w); }, 'page', 1, on(140)],
     ['two at work', w => { build(w, 'side'); opens(w, 140); listed(w, 140); build(w, 'page'); unread(w); }, '#250', 2, `${NEW} / ${NEW}`],
-    ['a second one that was read', w => { build(w, 'old'); opens(w, 140); listed(w, 140); stop(w, 'old'); build(w, 'page'); opens(w, 150); listed(w, 140, 150); w.change(A, doc => { delete doc.private.open_prs.find(({ pr }) => pr === 140).opened; return doc; }); }, '#250 #250', 1, NEW],
+    ['a second one that was read', w => { build(w, 'old'); opens(w, 140); listed(w, 140); stop(w, 'old'); build(w, 'page'); opens(w, 150); listed(w, 140, 150); w.change(A, doc => { delete doc.private.open_prs.find(({ pr }) => pr === 140).opened; return doc; }); }, '#250 #250', 2, `${NEW} / ${runs(150)}`],
     ['no list at all', w => { build(w, 'old'); opens(w, 140); listed(w, 140); stop(w, 'old'); build(w, 'page'); w.change(A, doc => { delete doc.private.open_prs; return doc; }); }, 'page', 1, null],
   ],
-  'taken: one that a builder at work may have made has no lane of its own, and every other keeps one': [
+  'standsFor: one that a builder at work may have made has no lane of its own, and every other keeps one': [
     ['opened before the builder began', w => { build(w, 'old'); build(w, 'older'); opens(w, 140); listed(w, 140); ends(w, 'old', 'older'); build(w, 'page'); }, '#250', 2, `${NEW} / ${runs(140)}`],
     ['a plan at work, no builder', w => { JOBS['two stopped'](w); plan(w, 'plan'); opens(w, 140); listed(w, 140); }, '#250', 2, `${PLAN} / ${runs(140)}`],
     ['a second one open that a return names', w => { JOBS['two stopped'](w); build(w, 'page'); opens(w, 140); listed(w, 140); w.back(A, 'g1-page', head(140)); opens(w, 150); listed(w, 150, 140); }, 'page #250', 2, `${runs(150)} / ${runs(140)}`],
     ['two stopped, not read', w => { JOBS['two stopped'](w); opens(w, 140); listed(w, 140); unread(w); }, '#250', 1, `PR #140 - ${UNREAD}`],
   ],
-  'on: a gate that is surely at work on one that is taken is still shown there': [
+  'on: a gate that is surely at work on one that a builder may have made is still shown there': [
     ['its review, beside a builder', w => { opens(w, 140); listed(w, 140); reviewing(w); build(w, 'page'); opens(w, 150); listed(w, 140, 150); }, 'nobody page', 2, `PR #140 - G2 / ${on(150)}`],
     ['its review, and it was opened since a builder began', w => { build(w, 'side'); build(w, 'page'); opens(w, 140); listed(w, 140); reviewing(w); }, '#250', 3, `PR #140 - G2 / ${NEW} / ${NEW}`],
     ['two open, the review on the tracked one', w => { build(w, 'side'); build(w, 'page'); opens(w, 140); opens(w, 150); listed(w, 140, 150); reviewing(w); }, '#250 #250', 3, `PR #140 - G2 / ${NEW} / ${NEW}`],
@@ -346,7 +357,7 @@ const PLACES = {
   ],
   'read: a review with no build of its own, back at a head no pass has recorded, read the tracked one where no other job claims it': [
     ['one review', w => { opens(w, 140); listed(w, 140); looked(w, 'look', 998); }, 'nobody', 1, `${runs(140)}${BACK}`],
-    ['two reviews, in slices', w => { opens(w, 140); listed(w, 140); looked(w, 'look', 998); looked(w, 'glance', 999); }, 'nobody', 1, `${runs(140)}${BACK}`],
+    ['two reviews, in slices', w => { opens(w, 140); listed(w, 140); looked(w, 'look', 998); looked(w, 'glance', 999); }, 'nobody', 2, `new build - G2 returned / ${runs(140)}${BACK}`],
     ['the tracked one is another job\'s', w => { accepted(w); looked(w, 'look', 998); }, 'nobody', 1, null],
     ['and nothing was read', w => { opens(w, 140); listed(w, 140); looked(w, 'look', 998); unread(w); }, 'nobody', 1, `PR #140 - ${UNREAD}${BACK}`],
   ],

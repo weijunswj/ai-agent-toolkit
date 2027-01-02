@@ -27,7 +27,7 @@ const sorted = (list, ...keys) => [...list].sort((a, b) => keys.reduce((said, ke
 // same one. Each open pull request that moves by itself and is a task's work is one more: the record names it, a task tracks it, or one of the jobs, at work or not, can have made it; one a page only
 // lists adds none. Less those that a job that moves stands for, one each and as many as can be: the one the record names for it, else one that its builder can have made. So where the record cannot tell who made
 // what, the lanes are the fewest pieces that can be moving. A job whose chat is closed, or that waits for the owner, moves none and stands for none.
-// THE NAMES (#cycles). A job's lane is shown with a pull request only where the record names it or it can be no other's, and once: of two gates on one, the other has no number. A pull request no job stands for is shown with
+// THE NAMES (#cycles). A job's lane is shown with a pull request only where the record names it or it can be no other's, and once: of two on one, that of the gate at work, and the other has no number. A pull request no job stands for is shown with
 // no gate, under the job named for it, else the task that tracks it, else the task whose job can have made it; of equal ones an unblocked task goes first, then the one that lists no open pull request of its own beside it, then the lower
 // number, then the assignment. Those that do not move are shown the same way and hold no lane. One that is counted in the lane of a job that may have made it, or whose checks are done while such a job moves (`within`), is on no row.
 // What moves a piece (owner, INT-TK1808-31; #1808 row 395), as `moves` says, else null:
@@ -83,8 +83,8 @@ class LaneCycles {
     const trains = new Map([...grouped([...pulls].filter(([, { aboard }]) => aboard), ([, { aboard }]) => aboard.pr)].map(([train, members]) => [train, { train, numbers: members.map(([number]) => number), moves: members.map(([, pull]) => pull.aboard.moves ?? (pull.landing ? 'landing' : null)).find(Boolean) ?? null }]));
     const pieces = [...[...pulls].map(([number, { moves }]) => ({ train: null, numbers: [number], moves })), ...[...trains.values()].filter(({ train }) => !pulls.get(train)?.moves && !movers.some(job => job.on === train))].filter(({ moves }) => moves);
     const given = new Map(), give = (piece, asked) => movers.some(job => !asked.has(job) && piece.numbers.some(job.standsFor) && asked.add(job) && (!given.has(job) || give(given.get(job), asked)) && given.set(job, piece));
-    const last = ({ numbers }) => [job => job.on, job => numbers.find(number => job.standsFor(number) && job.makes(number)?.name), job => job.jobs.trackedOpen].map(of => !movers.some(job => numbers.includes(of(job)))).join();
-    const over = sorted(pieces, last, ({ numbers }) => numbers[0]).filter(piece => !give(piece, new Set()));
+    const last = ({ numbers }) => [job => job.on, job => numbers.find(number => job.standsFor(number) && job.makes(number)?.name), job => job.jobs.trackedOpen].map(of => !movers.some(job => numbers.includes(of(job)))).join(), theirs = ({ numbers }) => jobs.some(job => numbers.includes(job.jobs.trackedOpen));
+    const over = sorted(pieces, last, theirs, ({ numbers }) => numbers[0]).filter(piece => !give(piece, new Set()));
     return { lanes: movers.length + over.length, movers, pulls, over, trains };
   }
 
@@ -99,7 +99,7 @@ class LaneCycles {
   #cycles(parent, docs, board, { signs = true } = {}) {
     const jobs = this.#jobs(parent, docs, board), { movers, pulls, over, trains } = LaneCycles.#count(jobs, board), left = new Set(over.flatMap(({ numbers }) => numbers));
     const claim = job => job.on ?? [...pulls.keys()].find(number => !left.has(number) && job.standsFor(number) && job.makes(number)?.name) ?? null;
-    const shown = new Map([...grouped(movers.filter(job => job.gate.role !== 'G0'), claim)].filter(([number]) => pulls.has(number)).map(([number, of]) => [number, sorted(of, job => job.blocked, job => tie(job, number), job => job.id)[0]]));
+    const shown = new Map([...grouped(movers.filter(job => job.gate.role !== 'G0'), claim)].filter(([number]) => pulls.has(number)).map(([number, of]) => [number, sorted(of, job => job.role === null, job => job.blocked, job => tie(job, number), job => job.id)[0]]));
     const another = job => [...job.open].some(number => !jobs.some(({ outcome, open }) => outcome !== job.outcome && open.has(number)));
     const owners = new Map([...pulls.keys()].map(number => [number, shown.get(number) ?? sorted(jobs.filter(job => tie(job, number) >= 0), job => tie(job, number), job => job.blocked, another, job => job.outcome.issue, job => job.id)[0]]));
     // A train's lane is on the first of its members by queue number, the row it is offered on; each other member shares it.

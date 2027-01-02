@@ -101,3 +101,94 @@ for (const [name, [right, act]] of Object.entries(WORLDS)) test(`rows 479, 490 a
   if (at) { stop(w, at.job ?? null, chat.issue); assert.equal(w.cycles().length, right - (chat.frees === false ? 0 : 1), 'freed'); }
   assert.equal(w.start(FREE, 'G0', 'g0-room').error, null);
 });
+
+// Break list: each place of the count that leaves a job or a pull request out, takes two as one or calls a lane held, by a plain input, a second job or pull request
+// beside it, a second one open and a read that failed. Of these 45 inputs main answered 12 wrong and the head before the count was parted from the names 3. [what, how many pieces move, steps, what the line of #250 names where that is asked].
+const listed = (w, ...numbers) => w.pass(A, numbers[0], numbers.slice(1));
+const allUnread = w => w.change(A, doc => ({ ...doc, private: { ...doc.private, open_prs: doc.private.open_prs.map(({ opened, ...entry }) => ({ ...entry, checks: 'UNREAD', pushed: null })) } }));
+const green = (w, ...numbers) => { for (const number of numbers) w.checking.delete(number); };
+// Slice `slice` only reviewed `number`: its PASS was taken in.
+const judged = (w, slice, number) => { review(w, slice); w.reviewedWell.add(number); w.verdict(number, 'PASS'); w.ok(`return --issue ${A} --consume ${w.back(A, `g2-${slice}`, head(number))} --verdict ACCEPT`); };
+const aboard = (w, trains, checks = 'RUNNING') => { const numbers = Object.keys(trains).map(Number); w.pass(A, numbers[0], numbers.slice(1), new Map(numbers.map(number => [number, { train: { pr: trains[number], checks, owner: false, pushed: w.now() } }]))); };
+const stopped = (w, ...slices) => { for (const slice of slices) stop(w, slice); };
+const returned = w => { build(w, 'a'); opens(w, 140); listed(w, 140); w.back(A, 'g1-a', head(140)); };
+const fixing = w => { later(w); w.built(A, 140); w.reviewed(A, 140, 'FAIL'); go(w, A, 'G1', 'g1-fix', { fix: 140, over: true }); w.checking.add(140); listed(w, 140); };
+const NEW = 'new build - G1', on = number => `PR #${number} - G1`, runs = number => `PR #${number} - checks running`;
+const PLACES = {
+  'canHaveMade: a builder whose own is known stands for no other': [
+    ['one a page only lists beside it', 1, w => { returned(w); opens(w, 150); listed(w, 140, 150); }],
+    ['a second builder, who may have made the other', 2, w => { returned(w); build(w, 'b'); opens(w, 150); listed(w, 140, 150); }],
+    ['the task tracks the other one', 2, w => { returned(w); opens(w, 150); listed(w, 150, 140); }, `${runs(150)} / ${runs(140)}`],
+    ['nothing was read', 1, w => { returned(w); opens(w, 150); listed(w, 140, 150); allUnread(w); }],
+  ],
+  'canHaveMade: nor for one opened before it began': [
+    ['opened by hand, and tracked', 2, w => { opens(w, 140); listed(w, 140); build(w, 'a'); }, `${NEW} / ${runs(140)}`],
+    ['two builders after it', 3, w => { opens(w, 140); listed(w, 140); build(w, 'a'); build(w, 'b'); }, `${NEW} / ${NEW} / ${runs(140)}`],
+    ['and its own beside it', 2, w => { opens(w, 140); listed(w, 140); build(w, 'a'); opens(w, 150); listed(w, 140, 150); }, `${on(150)} / ${runs(140)}`],
+    ['the time was not read: it may be his', 1, w => { opens(w, 140); listed(w, 140); build(w, 'a'); unread(w, 140); }],
+  ],
+  'canHaveMade: nor for one that another job has a return or a review on': [
+    ['a review of it was taken in, in a slice', 2, w => { build(w, 'a'); opens(w, 140); listed(w, 140); judged(w, 'r', 140); }, `${NEW} / ${runs(140)}`],
+    ['two builders beside that', 3, w => { build(w, 'a'); build(w, 'b'); opens(w, 140); listed(w, 140); judged(w, 'r', 140); }, `${NEW} / ${NEW} / ${runs(140)}`],
+    ['and a second one that he can have made', 2, w => { build(w, 'a'); opens(w, 140); listed(w, 140); judged(w, 'r', 140); opens(w, 150); listed(w, 140, 150); }, `${NEW} / ${runs(140)}`],
+    ['nothing was read', 2, w => { build(w, 'a'); opens(w, 140); listed(w, 140); judged(w, 'r', 140); allUnread(w); }],
+  ],
+  'works: one that a page only lists adds none': [
+    ['beside the tracked one, nobody at work', 1, w => { opens(w, 140); opens(w, 150); listed(w, 150, 140); }, runs(150)],
+    ['beside two at work, one of which opened another', 2, w => { opens(w, 140); build(w, 'a'); build(w, 'b'); opens(w, 150); listed(w, 150, 140); }, `${NEW} / ${NEW}`],
+    ['and a second one like it', 1, w => { opens(w, 140); opens(w, 150); opens(w, 160); listed(w, 160, 140, 150); }, runs(160)],
+    ['when it was opened was not read, so it may be one of the builder', 2, w => { opens(w, 140); build(w, 'a'); opens(w, 150); listed(w, 150, 140); unread(w, 140); }],
+  ],
+  'trains: a train is one piece, and none where a job that moves may have made one aboard': [
+    ['two aboard, nobody at work', 1, w => { build(w, 'a'); build(w, 'b'); opens(w, 140, [A], false); opens(w, 150, [A], false); stopped(w, 'a', 'b'); aboard(w, { 140: 170, 150: 170 }); }],
+    ['the same beside one that began later', 2, w => { build(w, 'a'); build(w, 'b'); opens(w, 140, [A], false); opens(w, 150, [A], false); stopped(w, 'a', 'b'); build(w, 'c'); aboard(w, { 140: 170, 150: 170 }); }],
+    ['two trains', 2, w => { build(w, 'a'); build(w, 'b'); opens(w, 140, [A], false); opens(w, 150, [A], false); stopped(w, 'a', 'b'); aboard(w, { 140: 170, 150: 180 }); }],
+    ['its checks were not read', 1, w => { build(w, 'a'); opens(w, 140, [A], false); stopped(w, 'a'); aboard(w, { 140: 170 }, 'UNREAD'); }],
+  ],
+  'standsFor: a job stands for the one the record names for it, and only that one': [
+    ['a fix round on one, and another it only lists', 1, w => { fixing(w); opens(w, 150); listed(w, 140, 150); }],
+    ['the other is tracked by another task', 2, w => { fixing(w); opens(w, 150, [A, B]); listed(w, 140, 150); w.pass(B, 150); }],
+    ['a stopped builder can have made the other', 2, w => { fixing(w); build(w, 'old'); opens(w, 150); stop(w, 'old'); listed(w, 140, 150); }],
+    ['nothing was read', 1, w => { fixing(w); allUnread(w); }],
+  ],
+  'moves: a job whose chat is closed, or that waits for the owner, does not move and stands for none': [
+    ['its chat is closed, and nothing is open', 0, w => { build(w, 'a'); shut(w, 'a'); }],
+    ['beside one at work', 1, w => { build(w, 'a'); shut(w, 'a'); build(w, 'b'); }, `${NEW}; G1 assigned, session closed`],
+    ['it can have made both that are open', 2, w => { build(w, 'a'); opens(w, 140); opens(w, 150); listed(w, 140, 150); shut(w, 'a'); }, `${runs(140)} / ${runs(150)}`],
+    ['and they were not read', 2, w => { build(w, 'a'); opens(w, 140); opens(w, 150); listed(w, 140, 150); shut(w, 'a'); allUnread(w); }],
+  ],
+  'shown: two gates on one are two lanes, and its number is on one of them': [
+    ['a fix round and a review of it', 2, w => { fixing(w); review(w, 'r'); }],
+    ['and a second review of it', 3, w => { fixing(w); review(w, 'r'); review(w, 's'); }],
+    ['and a builder beside them who opened another', 3, w => { fixing(w); review(w, 'r'); build(w, 'b'); opens(w, 150); listed(w, 140, 150); }],
+    ['nothing was read', 2, w => { fixing(w); review(w, 'r'); allUnread(w); }],
+  ],
+  'pull: of two tasks that list one, one page that says it moves, or that was not read, is enough': [
+    ['both pages say its checks are done', 0, w => { build(w, 'a'); opens(w, 140, [A, B], false); stop(w, 'a'); w.pass(B, 140); listed(w, 140); }],
+    ['one page was not read', 1, w => { build(w, 'a'); opens(w, 140, [A, B], false); stop(w, 'a'); w.pass(B, 140); listed(w, 140); allUnread(w); }],
+    ['the same beside one at work that began later', 2, w => { build(w, 'a'); opens(w, 140, [A, B], false); stop(w, 'a'); w.pass(B, 140); build(w, 'b'); listed(w, 140); w.change(A, doc => ({ ...doc, private: { ...doc.private, open_prs: doc.private.open_prs.map(entry => ({ ...entry, checks: 'UNREAD', pushed: null })) } })); }],
+    ['one of them says it runs', 1, w => { build(w, 'a'); opens(w, 140, [A, B]); stop(w, 'a'); listed(w, 140); green(w, 140); w.pass(B, 140); }],
+    ['neither page was read', 1, w => { build(w, 'a'); opens(w, 140, [A, B], false); stop(w, 'a'); w.pass(A, 140, [], new Map([[140, { checks: 'UNREAD', pushed: null }]])); w.pass(B, 140, [], new Map([[140, { checks: 'UNREAD', pushed: null }]])); }],
+  ],
+  'unreadHead: a job back at a head no pass has read moves': [
+    ['one build', 1, w => { build(w, 'a'); w.back(A, 'g1-a', head(998)); }],
+    ['two of them', 2, w => { build(w, 'a'); build(w, 'b'); w.back(A, 'g1-a', head(998)); w.back(A, 'g1-b', head(999)); }],
+    ['and one open since it began', 1, w => { build(w, 'a'); opens(w, 140); listed(w, 140); w.back(A, 'g1-a', head(998)); }],
+    ['which was not read', 1, w => { build(w, 'a'); opens(w, 140); listed(w, 140); w.back(A, 'g1-a', head(998)); allUnread(w); }],
+  ],
+  'within: one that waits and that a job at work may have made is not called waiting, and every other one is': [
+    ['one builder, its checks done', 1, w => { build(w, 'a'); opens(w, 140, [A], false); listed(w, 140); }, on(140)],
+    ['two builders', 2, w => { build(w, 'a'); build(w, 'b'); opens(w, 140, [A], false); listed(w, 140); }, `${NEW} / ${NEW}`],
+    ['and one opened by hand before they began', 2, w => { opens(w, 150, [A], false); listed(w, 150); build(w, 'a'); build(w, 'b'); opens(w, 140, [A], false); listed(w, 150, 140); }, `${NEW} / ${NEW} / PR #150 - waits for its review (no lane)`],
+    ['when they were opened was not read', 2, w => { build(w, 'a'); build(w, 'b'); opens(w, 140, [A], false); listed(w, 140); unread(w, 140); }, `${NEW} / ${NEW}`],
+  ],
+};
+for (const [place, inputs] of Object.entries(PLACES)) for (const [what, right, act, line = null] of inputs) test(`break list: ${place} | ${what}`, () => {
+  const w = new LaneWorld({ tasks: [A, B] });
+  w.github.clock = NOW; act(w);
+  const parent = w.parent(), docs = w.docs(), lanes = map => state.liveCycles(parent, map, w.board(map)), said = w.row(A)[1];
+  assert.equal(lanes(docs).length, right, said);
+  assert.equal(lanes(new Map([...docs].reverse().map(([issue, doc]) => [issue, turned(doc)]))).length, right, 'in the other order');
+  assert.equal(w.row(A)[0] + w.row(B)[0], right, `board: ${said}`);
+  if (line !== null) assert.equal(said, line);
+});
