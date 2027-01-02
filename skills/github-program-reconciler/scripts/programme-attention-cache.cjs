@@ -30,9 +30,9 @@
 // - the ready pull requests held on purpose (`held_landings`): each LAND_DUE or TRAIN_BOARD_DUE the
 //   controller disposed with its reason, as the PR number and the head it was disposed at, so the
 //   turn-end live landing read lists it no more at that head. Optional: an older cache holds none.
-// - the lanes the programme's tasks use (`lanes`: { in_use, picks }), for the free-lane half of the
-//   turn-end check (INT-TK421-1526): how many pull request cycles move now, one lane each (programme-state.cjs
-//   lanesInUse), and the next tasks to
+// - the lanes the programme's tasks use (`lanes`: { work, picks }), for the free-lane half of the
+//   turn-end check (INT-TK421-1526): the facts that say how many lanes are in use (programme-lane-cycles.cjs LaneCount), never
+//   the number, as each write and each landing step changes it for the others too, and the next tasks to
 //   start, in the pick order (freeLanePick), each as its task
 //   number, its open pull request's number or null and its place in that order (`group`), and the open tasks whose next step is a controller
 //   chore (`chores`: the first few by issue, each with its chore kind, and how many in all), and the open tasks their lanes
@@ -233,21 +233,31 @@ function landingOf({ landing }) {
   return { landing: { prs: landing.prs.map(({ issue, pr, why }) => ({ issue, pr, ...(why ? { why } : {}) })), apart: landing.apart.map(({ issue, pr, why }) => ({ issue, pr, why })) } };
 }
 
-// The lanes some cycles hold: one for each pull request, and one for each that has none yet; a member that `shares` its train's holds none of its own.
-const lanesHeld = cycles => { const moving = cycles.filter(({ shares }) => !shares); return moving.filter(({ pr }, at) => pr === null || moving.findIndex(other => other.pr === pr) === at).length; };
+// What THE COUNT asks of each unfinished task (programme-lane-cycles.cjs LaneCount): a well-formed entry of it, each a task once.
+const MOVES = [null, 'checks', 'unread'], prsOf = list => Array.isArray(list) && list.length <= PRS_LIMIT && list.every(positive);
+const isWork = entry => positive(entry?.issue) && prsOf(entry.named) && [undefined, 'waits', 'prs'].includes(entry.held) && [entry.jobs, entry.pulls].every(list => Array.isArray(list) && list.length <= PRS_LIMIT)
+  && entry.jobs.every(job => (job?.assignment === null || typeof job?.assignment === 'string') && (job.on === null || positive(job.on)) && prsOf(job.may))
+  && entry.pulls.every(pull => positive(pull?.pr) && [null, 'may', 'sure'].includes(pull.work) && MOVES.includes(pull.moves) && [pull.known, pull.landing].every(said => typeof said === 'boolean') && (pull.train === null || (positive(pull.train?.pr) && MOVES.includes(pull.train.moves))));
+// `work` with task `issue`'s entry as an accepted write left it (`own`: none once it is finished), or null where the facts do not say how many lanes that leaves: its own are not
+// known or hang on what its blockers are at; it began or ended while another task waits; or a pull request that it and another task have hangs on whose it is (`held`).
+function withWork(work, issue, own) {
+  if (!work || !own) return null;
+  const was = work.find(entry => entry.issue === issue), [now] = own, rest = work.filter(entry => entry.issue !== issue), waits = entry => entry?.held === 'waits';
+  const has = (entry, number) => Boolean(entry) && (entry.named.includes(number) || entry.pulls.some(({ pr, work: its }) => pr === number && its !== null)), hangsOn = (entry, others) => Boolean(entry?.held) && entry.pulls.some(({ pr }) => others.some(other => has(other, pr)));
+  if (waits(now) || hangsOn(now, rest) || rest.some(entry => (waits(entry) && !was !== !now) || hangsOn(entry, [was, now]))) return null;
+  return [...rest, ...own].sort((a, b) => a.issue - b.issue);
+}
 
-// The lanes in use, the next tasks for a free lane, the controller's chores, the held tasks and the builds: { in_use,
+// What the lanes in use are counted from, the next tasks for a free lane, the controller's chores, the held tasks and the builds: { work,
 // picks: [{ issue, pr, group, landing, more, owed }] (`more`, a lane for another slice, and `owed` only where true, `group` only for one that goes before new work, `landing` { prs, apart } for a landing, programme-queue-numbers.cjs; a task once, or once for each landing of its own), chores: { items: [{ issue, kind }], count }, held: [issue] or null, builds: [{ issue, pr, since, fix, others }] or null (`others`, the pull requests other builders made, left out for none),
-// blocked: [{ issue, pr, on: [issue] }] or null, working: [{ issue, session, queue, frees }] or null, cycles: [{ issue, pr, assignment, shares }] or null (what `in_use` counts, programme-lane-limit.cjs kept), prs: the open pull requests a task
-// knows, or null, patched: [{ issue, at }] (the tasks whose lanes an accepted write set since the documents were read) }, when well formed, else null. A cache an older Toolkit wrote has no `held`, `builds`, `blocked`, `cycles`, `prs` or
+// blocked: [{ issue, pr, on: [issue] }] or null, working: [{ issue, session, queue, frees }] or null, work: [{ issue, named, jobs, pulls, held }] or null (programme-lane-limit.cjs kept), prs: the open pull requests a task
+// knows, or null, patched: [{ issue, at }] (the tasks whose lanes an accepted write set since the documents were read) }, when well formed, else null. A cache an older Toolkit wrote has no `held`, `builds`, `blocked`, `work`, `prs` or
 // `working`, or no `queue` or `frees` on a working chat; that and null read as null (unknown, never none).
 function lanesOf(value) {
   const listed = key => (Object.hasOwn(value, key) && value[key] !== null ? value[key] : null);
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const [cycles, prs, patched] = [listed('cycles'), listed('prs'), listed('patched') ?? []], list = (entries, good, limit = BUILDER_LIMIT) => Array.isArray(entries) && entries.length <= limit && entries.every(good);
-  if ((cycles && !list(cycles, entry => positive(entry?.issue) && (entry.pr === null || positive(entry.pr)) && (entry.assignment === null || typeof entry.assignment === 'string'))) || (prs && !list(prs, positive, PRS_LIMIT)) || !list(patched, entry => positive(entry?.issue) && ISO(entry.at))) return null;
-  const inUse = cycles ? lanesHeld(cycles) : value.in_use;
-  if (!Number.isSafeInteger(inUse) || inUse < 0) return null;
+  const [work, prs, patched] = [listed('work'), listed('prs'), listed('patched') ?? []], list = (entries, good, limit = BUILDER_LIMIT) => Array.isArray(entries) && entries.length <= limit && entries.every(good);
+  if ((work && !(list(work, isWork, PRS_LIMIT) && new Set(work.map(({ issue }) => issue)).size === work.length)) || (prs && !list(prs, positive, PRS_LIMIT)) || !list(patched, entry => positive(entry?.issue) && ISO(entry.at))) return null;
   if (!Array.isArray(value.picks) || value.picks.length > LANE_PICKS) return null;
   const picks = [];
   for (const entry of value.picks) {
@@ -300,8 +310,7 @@ function lanesOf(value) {
       working.push({ issue: entry.issue, session: entry.session, queue: entry.queue ?? null, frees: entry.frees ?? null });
     }
   }
-  return { in_use: inUse, picks, chores: { items, count: chores.count }, held, builds, blocked, working,
-    cycles: cycles && cycles.map(({ issue, pr, assignment, shares }) => ({ issue, pr, assignment, ...(shares === true ? { shares } : {}) })), prs: prs && [...prs], patched: patched.map(({ issue, at }) => ({ issue, at })) };
+  return { work, picks, chores: { items, count: chores.count }, held, builds, blocked, working, prs: prs && [...prs], patched: patched.map(({ issue, at }) => ({ issue, at })) };
 }
 
 // The lanes part of a cache file as read: { lanes, lanes_unknown, lanes_as_of }, as ownerStepsPart.
@@ -322,10 +331,11 @@ const relanded = (picks, issue, lands) => require('./programme-queue-numbers.cjs
 function withPatched(lanes, before, asOf) {
   const patched = (before?.patched ?? []).filter(({ at }) => Date.parse(at) >= Date.parse(asOf)), late = new Set(patched.map(({ issue }) => issue));
   const own = key => (lanes[key] && before?.[key] ? [...lanes[key].filter(({ issue }) => !late.has(issue)), ...before[key].filter(({ issue }) => late.has(issue))].sort((a, b) => a.issue - b.issue) : lanes[key]);
-  const started = new Set((before?.cycles ?? []).filter(({ issue, assignment }) => assignment && late.has(issue)).map(({ issue }) => issue));
+  const work = [...late].reduce((all, issue) => withWork(all, issue, before.work && before.work.filter(entry => entry.issue === issue)), lanes.work);
+  const started = new Set((before?.work ?? []).filter(({ issue, jobs }) => late.has(issue) && jobs.some(({ assignment }) => assignment)).map(({ issue }) => issue));
   const landed = (before?.picks ?? []).flatMap(({ landing }) => landing?.prs.map(entry => ({ ...entry, alone: landing.prs.length === 1 })) ?? []);
   const picks = [...late].reduce((all, issue) => relanded(all, issue, landed.filter(entry => entry.issue === issue)), lanes.picks).flatMap(pick => (pick.landing || !started.has(pick.issue) ? [pick] : before.picks.filter(({ issue, landing }) => !landing && issue === pick.issue)));
-  return late.size ? { ...lanes, picks, cycles: own('cycles'), builds: own('builds'), working: own('working'), patched } : lanes;
+  return late.size ? { ...lanes, picks, work, builds: own('builds'), working: own('working'), patched } : lanes;
 }
 
 // The lanes keys to write, as ownerStepsKeys does for owner steps.
@@ -500,8 +510,8 @@ function patchBuilders(repository, issue, entries, deps = {}) {
 // buildTasks entries, one per slice at build, none when nothing builds), its chats with live work (`working`: each session hash with the slice whose interrupt frees a lane), the tasks
 // that block it (`blocked`: its blockedTasks entry, null when none does, left out to keep what is held; once the task itself is `finished` it blocks no other), and,
 // once it has a live gate (`started`), its pick is for another slice only and its finished pull requests keep theirs, each while the task still
-// `wants` it ({ more, lands, cycles, chores }; not known: it does), so the turn-end free lane check never names what was started this turn and still
-// offers the rest. A finished pull request it wants landed now (`lands`) is a landing at once. The lanes it holds by that document (`wants.cycles`) take the place of its earlier ones at once, a member of a train that shared its lane going on sharing it. A builds, blocked or working list the cache does not hold stays
+// `wants` it ({ more, lands, work, chores }; not known: it does), so the turn-end free lane check never names what was started this turn and still
+// offers the rest. A finished pull request it wants landed now (`lands`) is a landing at once. Its facts by that document (`wants.work`) take the place of its earlier ones at once (withWork). A builds, blocked or working list the cache does not hold stays
 // unknown, and nothing is written when it holds no readable lanes part: the next `attention` or refresh writes
 // a whole one. Never throws.
 function patchLanes(repository, issue, { builds: own = [], blocked = undefined, finished = false, started = false, wants = null, working = [] } = {}, deps = {}) {
@@ -519,11 +529,10 @@ function patchLanes(repository, issue, { builds: own = [], blocked = undefined, 
   const left = pick => (pick.issue !== issue || pick.landing ? [pick] : !wants || wants.more ? [{ issue, pr: pick.pr, more: true }] : []);
   // Nobody is at work on it any more, so its pick takes a lane again.
   const idle = pick => (pick.issue === issue && pick.more && wants && !wants.more ? [{ issue, pr: pick.pr }] : [pick]);
-  const shared = ({ pr }) => before.lanes.cycles.some(entry => entry.issue === issue && entry.pr === pr && entry.shares);
-  const cycles = wants && before.lanes.cycles ? patched(before.lanes.cycles, wants.cycles.map(entry => (entry.assignment === null && shared(entry) ? { ...entry, shares: true } : entry))) : before.lanes.cycles;
-  const at = (deps.now || (() => new Date().toISOString()))(), told = wants ? patched(before.lanes.patched, [{ issue, at }]) : before.lanes.patched;
+  const work = withWork(before.lanes.work, issue, wants?.work ?? null);
+  const at = (deps.now || (() => new Date().toISOString()))(), told = patched(before.lanes.patched, [{ issue, at }]);
   const { items, count } = before.lanes.chores, chores = wants?.chores && count === items.length ? patched(items, wants.chores).slice(0, CHORES_LIMIT) : null; // A list cut short waits for the next pass.
-  const lanes = lanesOf({ ...before.lanes, ...(chores ? { chores: { items: chores, count: chores.length } } : {}), cycles, patched: told, picks: wanted.flatMap(started ? left : idle), builds, blocked: waits, working: atWork });
+  const lanes = lanesOf({ ...before.lanes, ...(chores ? { chores: { items: chores, count: chores.length } } : {}), work, patched: told, picks: wanted.flatMap(started ? left : idle), builds, blocked: waits, working: atWork });
   if (!lanes) return false;
   if (JSON.stringify(lanes) === JSON.stringify(before.lanes)) return true;
   try {

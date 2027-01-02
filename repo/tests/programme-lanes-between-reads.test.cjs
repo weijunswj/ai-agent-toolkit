@@ -72,3 +72,40 @@ for (const [name, [right, make, write]] of Object.entries(WRITES)) {
     assert.deepEqual({ counted: counted(w), ...said(t, w, right) }, { counted: right, ...ALL(right) });
   });
 }
+
+// What one task's own document does not say, as it hangs on another task: the turn end then says nothing of a free lane, never a guess, and the next whole read mends it.
+const ended = (w, slice, issue = A) => { stop(w, slice, issue); later(w); };
+// 140 is the landing of #250, whose builder can have made it and whose review passed it, while #260 tracks it: as long as no builder of #260 returned on it.
+const lent = w => {
+  build(w, 'a'); opens(w, 140, [A, B], false); w.pass(B, 140); build(w, null, B); opens(w, 141, [A], false); w.pass(A, 141, [140]);
+  build(w, 'c'); w.back(A, 'g1-c', head(141)); ended(w, 'c');
+  go(w, A, 'G2', 'g2-r', { slice: 'r' }); w.reviewedWell.add(140); w.verdict(140, 'PASS'); w.ok(`return --issue ${A} --consume ${w.back(A, 'g2-r', head(140))} --verdict ACCEPT`); ended(w, 'a');
+  S.pushed(A, 140, { checks: 'GREEN' })(w); w.pass(A, 141, [140]); w.pass(B, 140);
+};
+const waitsOn = issue => S.patched(A, { blockers: [`task #${issue}: its page`] });
+const UNKNOWN = {
+  'the task that a returned build waits on is done': [0, 1, w => { w.built(A, 140); waitsOn(B)(w); }, w => S.patched(B, { lifecycle: 'DONE', completed_at: w.now() })(w)],
+  'a returned build comes to wait on another task, which may be done': [1, 0, w => w.built(A, 140), waitsOn(B)],
+  'another task\'s builder returns on a pull request that lands here, and is stopped': [2, 0, lent, w => { w.back(B, `g1-${B}`, head(140, 2)); later(w); stop(w, null, B); }],
+};
+for (const [name, [was, right, make, write]] of Object.entries(UNKNOWN)) {
+  test(`row 493: ${name}: not known till the next whole read`, t => {
+    const w = world(); make(w); later(w); w.cached();
+    assert.deepEqual([counted(w), offers(t, w, was + 1)], [was, 1], 'before the write');
+    later(w); write(w);
+    assert.deepEqual([counted(w), offers(t, w, 1), offers(t, w, 9)], [right, 0, 0], 'after it');
+    later(w); w.cached();
+    assert.deepEqual([counted(w), offers(t, w, right + 1), right === 0 || offers(t, w, right) === 0], [right, 1, true], 'after the whole read');
+  });
+}
+test('row 493: the file an older Toolkit kept, with a number in place of the facts, says nothing of a free lane till the next whole read', t => {
+  const w = world(); build(w, 'a'); w.cached();
+  const file = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs').cacheFile('acme/app', { attentionDir: w.attentionDir }), kept = JSON.parse(require('node:fs').readFileSync(file, 'utf8')), { work, ...older } = kept.lanes;
+  assert.equal(work.length, 3);
+  require('node:fs').writeFileSync(file, JSON.stringify({ ...kept, lanes: { ...older, in_use: 1, cycles: [{ issue: A, pr: null, assignment: 'g1-a' }] } }));
+  assert.equal(offers(t, w, 9), 0);
+  later(w); stop(w, 'a');
+  assert.equal(offers(t, w, 9), 0, 'nor after a write on it');
+  w.cached();
+  assert.deepEqual(offers(t, w, 1), 1);
+});

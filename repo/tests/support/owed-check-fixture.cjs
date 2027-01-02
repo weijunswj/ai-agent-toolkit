@@ -23,6 +23,7 @@ const PARENT = '00000000-0000-4000-8000-0000000000b2';
 const SELF = 'local_00000000-0000-4000-8000-000000000001';
 const CHILD = n => `local_00000000-0000-4000-9000-${String(n).padStart(12, '0')}`;
 const notesAnswers = require('./controller-notes-answers.cjs');
+const { laneFacts } = require('./lane-work.cjs');
 const NOW = Date.parse('2026-11-23T12:00:00Z');
 const HOUR = 3600000;
 const iso = ms => new Date(ms).toISOString();
@@ -129,7 +130,7 @@ function fixture(t, { governed = true } = {}) {
     // The cache as today's programme.cjs writes it: open net findings, the owner steps (none unless given),
     // the owed agent UATs and the builders.
     net(entries, ownerSteps = [], { asOf = NOW, heldLandings = [] } = {}) {
-      cache.writeCache(fx.repository, { complete: true, ownerSteps, agentUats: fx.agentUats, builders: fx.builders, waits: fx.waits, rowWaits: fx.rowWaits, lanes: fx.lanes, heldLandings,
+      cache.writeCache(fx.repository, { complete: true, ownerSteps, agentUats: fx.agentUats, builders: fx.builders, waits: fx.waits, rowWaits: fx.rowWaits, lanes: laneFacts(fx.lanes), heldLandings,
         net: entries.map((entry, index) => ({ id: entry.id || `00000000000${index}`.slice(-12), issue: 7, kind: null, due: null, ...entry })) }, { home, now: () => iso(asOf) });
       return fx;
     },

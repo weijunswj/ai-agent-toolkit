@@ -9,6 +9,7 @@ const test = require('node:test');
 const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { ownPrs, readyReport } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
 const { LaneWorld, REPOSITORY, head } = require('./support/lane-world.cjs');
+const { laneFacts } = require('./support/lane-work.cjs');
 
 const world = () => new LaneWorld({ tasks: [250, 260, 270, 300] });
 // #260 built #690, which names other tasks too, and those track it.
@@ -173,7 +174,7 @@ function shared2(w) { w.pr(690, [250, 260]); w.back(260, 'g1-690', head(690)); w
 function named(picks, { working = [], governed = [] } = {}) {
   const cache = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
   const { freeSlots } = require('../scripts/toolkit-owed-landing-items.cjs');
-  const lanesPart = cache.lanesOf({ in_use: 1, picks: picks.map(entry => ({ pr: null, ...entry })), chores: { items: [], count: 0 }, held: [], builds: [], working: working.map(issue => ({ issue, session: 'a'.repeat(32), queue: 9 })), blocked: [] });
+  const lanesPart = cache.lanesOf(laneFacts({ in_use: 1, picks: picks.map(entry => ({ pr: null, ...entry })), chores: { items: [], count: 0 }, held: [], builds: [], working: working.map(issue => ({ issue, session: 'a'.repeat(32), queue: 9 })), blocked: [] }));
   const { items } = freeSlots({ cache: { lanes: lanesPart, net: [] }, landing: { read: true, open: [], ownerWait: [] }, governed, liveLanes: () => 9, report: () => readyReport({}) });
   return /free \(.*?\): (.*) \(a task that waits/.exec(items[0].text)[1];
 }

@@ -78,10 +78,6 @@ class LandingMarks {
     return [...marks].sort((a, b) => b.prs.length - a.prs.length || (b.until ?? b.at) - (a.until ?? a.at)).filter((mark, at, all) => !all.slice(0, at).some(other => shares(other.prs, mark.prs)));
   }
 
-  // The lanes that the steps which stand take beside the cycles that hold one, one a landing: none where `holds(prs)` says a cycle of it has one.
-  static lanes(steps, holds) {
-    return LandingMarks.landings(steps).filter(({ prs }) => !holds(prs)).map(({ prs, at, until }) => ({ issue: null, slice: null, role: null, assignment: null, pr: prs[0], prs, head: null, quiet: false, moves: 'step', at, until }));
-  }
   // The refused landings of the pull requests no task has (`known`: those one has).
   static line(waits, known) {
     return waits.map(({ prs, at }) => ({ issue: null, slice: null, pr: null, prs: prs.filter(pr => !known.has(pr)), all: prs, head: null, moves: 'line', at })).filter(({ prs }) => prs.length);

@@ -542,6 +542,7 @@ test('show --queue lists the pull request cycles running against this computer\'
 const attentionCache = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-attention-cache.cjs'));
 const landingRoute = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/landing-route.cjs'));
 const { freeSlots } = require(path.join(ROOT, 'repo/scripts/toolkit-owed-landing-items.cjs'));
+const { inUse, laneFacts } = require('./support/lane-work.cjs');
 // The tasks the free lanes line names, in its order: "fill in the order lanes are taken: #a, then #b (...".
 const slotsNamed = text => [.../are taken: (.*?) \(a task that waits/.exec(text)[1].matchAll(/#(\d+)/g)].map(match => Number(match[1]));
 for (const [queued, held] of [[16, 2], [17, 2], [18, 1], [25, 2], [9, 18], [30, 30]]) test(`with ${queued} queued tasks and ${held} started ones behind them, the turn-end cache keeps the picks and the free lanes line names them`, () => {
@@ -557,7 +558,7 @@ for (const [queued, held] of [[16, 2], [17, 2], [18, 1], [25, 2], [9, 18], [30, 
   const first = (from, count) => Array.from({ length: count }, (_, i) => from + i);
   assert.deepEqual(named(line(cap)), first(2, cap), 'one per free lane, lowest number first');
   // A started task nobody is on takes no lane, so no lane is in use, and a lane cap lets the lowest numbers start.
-  assert.equal(cache.lanes.in_use, 0);
+  assert.equal(inUse(cache.lanes), 0);
   assert.deepEqual(named(line(3)), first(2, 3), 'one per free lane');
 });
 
@@ -570,7 +571,7 @@ test('red-first (#1808 row 181): a free lane goes by the queue number alone', ()
   const { error, dir } = f.command(['attention'], { writer: null });
   assert.equal(error, undefined, error?.message);
   const cache = attentionCache.readCache(f.binding.repository, { attentionDir: path.join(dir, 'attention'), now: () => new Date(epoch).toISOString() });
-  assert.equal(cache.lanes.in_use, 0, cache.lanes_unknown);
+  assert.equal(inUse(cache.lanes), 0, cache.lanes_unknown);
   const named = (live, lanes = cache.lanes) => {
     const text = freeSlots({ repository: f.binding.repository, cache: { ...cache, lanes }, landing: { read: true, open: [] }, cover: null, liveLanes: () => live,
       report: () => landingRoute.readyReport({}) }).items[0]?.text;
@@ -579,7 +580,7 @@ test('red-first (#1808 row 181): a free lane goes by the queue number alone', ()
   assert.deepEqual(named(1), [2], 'the one free lane goes to the top of the queue');
   assert.deepEqual(named(3), [2, 3, 4]);
   assert.deepEqual(named(9), [2, 3, 4, 5, 6, 7, 8, 9, 10], 'with every lane free the numbers decide');
-  assert.deepEqual(named(1, { ...cache.lanes, in_use: 1 }), [], 'no free lane, no start');
+  assert.deepEqual(named(1, laneFacts({ ...cache.lanes, in_use: 1 })), [], 'no free lane, no start');
   const { parent, children, facts } = boardOf(f);
   assert.deepEqual([1, 2, 0, Infinity].map(lanesFree => state.explainQueue(parent, children, facts, { lanesFree }).next), [2, 2, null, 2]);
   assert.equal(state.freeLanePick(parent, children, facts), 2);
@@ -622,7 +623,7 @@ test('red-first (#1808 row 181): a task at work stays in its place for another s
   const { error, dir } = f.command(['attention'], { writer: null });
   assert.equal(error, undefined, error?.message);
   const cache = attentionCache.readCache(f.binding.repository, { attentionDir: path.join(dir, 'attention'), now: () => new Date(epoch).toISOString() });
-  assert.deepEqual([cache.lanes.picks.map(entry => entry.issue), cache.lanes.working.map(entry => entry.issue), cache.lanes.in_use], [[2, 3, 4], [2], 1], cache.lanes_unknown);
+  assert.deepEqual([cache.lanes.picks.map(entry => entry.issue), cache.lanes.working.map(entry => entry.issue), inUse(cache.lanes)], [[2, 3, 4], [2], 1], cache.lanes_unknown);
   const text = freeSlots({ repository: f.binding.repository, cache, landing: { read: true, open: [] }, cover: null, liveLanes: () => 3,
     report: () => landingRoute.readyReport({}) }).items[0]?.text;
   assert.match(text, /2 lanes free \(1 in use, cap 3\): fill in the order lanes are taken: #2 \(another conflict-free slice beside its open work, as many as it has\), then #3, then #4 \(a task that waits/);

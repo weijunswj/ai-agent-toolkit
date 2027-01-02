@@ -533,7 +533,9 @@ function freeLanes({ root, repository, cache, landing, deps, cover, governed = [
     out.notes.push({ kind: 'cache:lanes', text: lanesNotHeld(cache?.lanes_unknown) });
     return out;
   }
-  const now = lanesNow({ cache, landing, cover, live, governed, here }), free = now.open - now.starts.length;
+  const now = lanesNow({ cache, landing, cover, live, governed, here });
+  if (!now) return out;
+  const free = now.open - now.starts.length;
   const inUse = lanesText(now, live, 'lane');
   out.full = free <= 0 ? `every lane is in use (${inUse})` : null;
   // A pick whose start already waits for the owner's next message is not asked for again (#2069 S2).

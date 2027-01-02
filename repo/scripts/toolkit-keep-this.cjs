@@ -62,19 +62,20 @@ function listed(items) {
 const gateOf = assignment => { const match = /^g([0-2])/i.exec(String(assignment)); return match ? `G${match[1]}` : null; };
 
 class KeepThis {
-  #governance; #cache; #settings; #store; #commands; #exists; #nowMs;
+  #governance; #cache; #settings; #store; #commands; #exists; #marks; #nowMs;
 
   // governance: { root(cwd), repository(root), state(root) }; cache: the attention-cache module's readers
   // (cacheFile, readCache, readGateSessions, readTakeover, gateSessionHash, STALE_MS, ageText); settings: { liveLanes };
   // store: { handoverUrl(root, issue) }; commands: { controller(), handover(issue) }; exists(file);
-  // nowMs(). Every one only reads.
-  constructor({ governance, cache, settings, store, commands, exists, nowMs = () => Date.now() }) {
+  // marks(repository): the landing steps under way here (LandingMarks read); nowMs(). Every one only reads.
+  constructor({ governance, cache, settings, store, commands, exists, marks, nowMs = () => Date.now() }) {
     this.#governance = governance;
     this.#cache = cache;
     this.#settings = settings;
     this.#store = store;
     this.#commands = commands;
     this.#exists = exists;
+    this.#marks = marks;
     this.#nowMs = nowMs;
   }
 
@@ -122,6 +123,7 @@ class KeepThis {
       },
       // Anything at the path (a folder included) is a record that is there but cannot be read.
       exists: file => { try { fs.lstatSync(file); return true; } catch { return false; } },
+      marks: repository => new (require(path.join(scripts, 'programme-landing-marks.cjs')).LandingMarks)(registryOptions, repository, Date.now).read(),
     });
   }
 
@@ -162,7 +164,7 @@ class KeepThis {
       items.push({ rank: 1, order: 10, text: job.line });
       items.push({ rank: 9, order: 90, text: `- Read live: ${this.#commands.handover(job.issue)} (this task's handover, from its programme state).` });
     } else if (cache && ownerChat()) {
-      items.push(...this.#controller({ repository, state, cache }));
+      items.push(...this.#controller({ repository, state, cache, records }));
       if (items.length) items.push({ rank: 9, order: 90, text: `- Read live: ${this.#commands.controller()} (lanes, owner steps and landings) and ${this.#commands.attention()} (findings).` });
     }
     const steps = job ? null : require('./toolkit-owed-check-takeover.cjs').keptLine(claims(), this.#cache.readTakeover(repository), ownerChat, this.#commands.steps());
@@ -205,13 +207,15 @@ class KeepThis {
     return { issue, at: record ? record.at : null, line: `${parts.join(', ')}.` };
   }
 
-  #controller({ repository, state, cache }) {
+  #controller({ repository, state, cache, records }) {
     const items = [];
     const lanes = cache.lanes;
     if (lanes) {
       let live = null;
       try { live = this.#settings.liveLanes({ repositoryId: state.repository_id, repository }); } catch { live = null; }
-      const parts = [`${lanes.in_use} in use${positive(live) ? ` of ${live} live` : ''}`];
+      // Counted as the turn end counts them (lanesNow): not known where a fact is missing or a landing note does not read. Gate records that do not read are said below.
+      const marks = this.#marks(repository), now = marks.unread ? null : require('./toolkit-owed-landing-items.cjs').lanesNow({ cache, landing: {}, live: 0, here: { marks, recorded: records } });
+      const parts = [now ? `${now.inUse} in use${positive(live) ? ` of ${live} live` : ''}` : 'how many are in use is not known here'];
       if (Array.isArray(lanes.held) && lanes.held.length) parts.push(`started tasks with rows left ${listed(lanes.held.map(issue => `#${issue}`))}`);
       if (lanes.picks.length) parts.push(`next picks ${listed(lanes.picks.map(pick => `#${pick.issue}${positive(pick.pr) ? ` (${pick.group === 0 ? 'land ' : ''}PR #${pick.pr})` : ''}`))}`);
       items.push({ rank: 4, order: 20, text: `- Lanes: ${parts.join('; ')}.` });

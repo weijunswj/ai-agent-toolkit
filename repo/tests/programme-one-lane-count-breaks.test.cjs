@@ -75,7 +75,7 @@ const PLACES = {
     'a review waits on another pull request than the one its task works on': [3, [gate(B, 'G1')], end([start(B, 'G2', 'Job: PR 999')]), '1 free: 250', '2 free: 250 260 270'],
     'two wait, and one of them was started since': [4, [], end([start(E), start(D)], gate(E)), '2 free: 250 260', '4 free: 250 260 270'],
     'its fix round waits beside its running build': [3, [gate(B, 'G1')], end([start(B, 'G1'), start(E)]), '1 free: 250', '2 free: 250 270'],
-    'the lanes one by one do not read': [3, [], end([start(E)], edited(kept => { kept.lanes.cycles = 'x'; })), UNCHECKED, '3 free: 250 260 270'],
+    'the facts they are counted from do not read': [3, [], end([start(E)], edited(kept => { kept.lanes.work = 'x'; })), UNCHECKED, '3 free: 250 260 270'],
   },
   'toolkit-owed-landing-items.cjs unseen: a start recorded here that the picture shows, or that ended, adds no lane': {
     'its picture is from before it': [2, [], end([], behind(record(A))), '1 free: 260', '2 free: 250 260'],

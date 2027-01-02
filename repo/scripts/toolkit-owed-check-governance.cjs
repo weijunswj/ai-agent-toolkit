@@ -57,7 +57,7 @@ function governancePause({ cache, governed, liveLanes, paused = [], landing = {}
   try { live = liveLanes(); } catch { live = null; }
   if (!Number.isInteger(live)) return [];
   const { lanesNow, lanesText } = require('./toolkit-owed-landing-items.cjs'), now = lanesNow({ cache, landing, cover, live, here });
-  if (now.open > 0) return [];
+  if (!now || now.open > 0) return [];
   const task = governed[0];
   const item = (which, step) => [{ key: `govpause:${task}:${which}`, section: 'govpause', daily: true, live: true,
     text: `every lane is in use (${lanesText(now, live, 'lane')}) while governance waits on #${task}: ${step}` }];

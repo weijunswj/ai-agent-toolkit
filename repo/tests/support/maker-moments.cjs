@@ -120,7 +120,7 @@ class Readers {
   // The turn end's count by the file as it stands.
   turnEnd() {
     const read = cache.readCache(REPOSITORY, this.#deps);
-    return read.lanes ? lanesNow({ cache: read, landing: {}, live: 9, here: { marks: this.#marks.read(), recorded: [] } }).inUse : 'not known';
+    return (read.lanes && lanesNow({ cache: read, landing: {}, live: 9, here: { marks: this.#marks.read(), recorded: [] } })?.inUse) ?? 'not known';
   }
 }
 

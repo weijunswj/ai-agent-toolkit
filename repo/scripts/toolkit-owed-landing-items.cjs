@@ -94,25 +94,31 @@ function reviewCapItems(landing) {
 }
 
 // The lanes now and what wants one, as a start counts them (programme-lane-limit.cjs), for everything a turn end says of free lanes. The attention
-// cache (`cache.lanes`, which holds some) has the cycles and the picks of the last pass, each task's own as the last accepted write left them; this
-// adds what only this computer knows now: the landing steps here (`here.marks`, LandingMarks read), a start recorded here (`here.recorded`)
-// that the cache does not show yet, and the starts that wait for the owner's next message (`cover`), each of which takes one free lane whatever
-// its task. `live` is the lane cap. Returns { inUse, open, free, starts, begun, picks, lands, stands }: `begun` are the tasks such a start is for, never named to start again, `open` lanes hold nothing, `free` are those left for new
+// cache (`cache.lanes`, which holds some) has the facts and the picks of the last pass, each task's own as the last accepted write left them; this
+// counts them (LaneCount) together with what only this computer knows now: the landing steps here (`here.marks`, LandingMarks read), a start recorded here
+// (`here.recorded`) that the cache does not show yet, and the starts that wait for the owner's next message (`cover`), each of which takes one free lane whatever
+// its task, unless it is on a pull request that moves or that a job stands for. `live` is the lane cap. Null where a fact is missing, so how many are in use is not known. Returns { inUse, open, free, starts, begun, picks, lands, stands }: `begun` are the tasks such a start is for, never named to start again, `open` lanes hold nothing, `free` are those left for new
 // work once each landing that can go on and each start that waits has one, and `stands` names the free lanes, the waiting starts and the tasks governance waits on (`governed`), for a recorded wait.
 // The failure it prevents: a start, a landing step and a refused start each took a lane that the turn end went on calling free (1 Jan 2027).
 function lanesNow({ cache, landing, cover, live, governed = [], here: { marks = { steps: [], waits: [] }, recorded = [] } = {} }) {
-  const { LandingMarks } = require('../../skills/github-program-reconciler/scripts/programme-landing-marks.cjs');
-  const { lanes, lanes_as_of: asOf } = cache, cycles = lanes.cycles ?? [];
-  const holds = prs => cycles.some(({ pr }) => prs.includes(pr));
-  // Without the cycles one by one (an older Toolkit's cache) nothing says which of these the count holds already.
-  const steps = lanes.cycles ? LandingMarks.lanes(marks.steps, holds) : [];
+  const { LandingMarks } = require('../../skills/github-program-reconciler/scripts/programme-landing-marks.cjs'), { LaneCount } = require('../../skills/github-program-reconciler/scripts/programme-lane-cycles.cjs');
+  const { lanes, lanes_as_of: asOf } = cache;
+  if (!lanes.work) return null;
+  const count = new LaneCount(lanes.work), lanesOf = steps => count.of(steps).lanes;
   const seen = issue => Math.max(...[asOf, ...(lanes.patched ?? []).filter(entry => entry.issue === issue).map(({ at }) => at)].map(at => Date.parse(at ?? 0)));
-  const known = ({ assignment, task, prs = [] }) => cycles.some(cycle => (assignment && cycle.assignment === assignment) || (/^g2/i.test(assignment ?? '') && !prs.length && cycle.issue === task)) || holds(prs) || steps.some(step => step.prs.some(pr => prs.includes(pr)));
-  const unseen = lanes.cycles ? (recorded ?? []).filter(({ issue, assignment, closed, at }) => !closed && Date.parse(at) > seen(issue) && !known({ assignment, task: issue, prs: assignmentPrs(assignment) })) : [];
-  const starts = cover?.lanes(start => known(start) || unseen.some(({ assignment }) => assignment === start.assignment)) ?? [];
-  const inUse = lanes.in_use + steps.length + unseen.length, open = live - inUse;
+  // Each start is counted after those before it, as one more piece on the pull requests it names, a review that names none on its task's.
+  const under = LandingMarks.landings(marks.steps), before = lanesOf(under);
+  const known = ({ assignment, task, prs = [] }) => {
+    const own = lanes.work.find(({ issue }) => issue === task), bare = /^g2/i.test(assignment ?? '') && !prs.length, held = lanesOf(under);
+    if (lanes.work.some(({ jobs }) => jobs.some(job => assignment && job.assignment === assignment)) || (bare && own?.jobs.length)) return true;
+    under.push({ prs: bare ? own?.pulls.filter(({ work }) => work).map(({ pr }) => pr) ?? [] : prs });
+    return lanesOf(under) === held;
+  };
+  const unseen = (recorded ?? []).filter(({ issue, assignment, closed, at }) => !closed && Date.parse(at) > seen(issue) && !known({ assignment, task: issue, prs: assignmentPrs(assignment) }));
+  const inUse = before + unseen.length, open = live - inUse;
+  const starts = cover?.lanes(start => unseen.some(({ assignment }) => assignment === start.assignment) || known(start)) ?? [];
   const line = lanes.prs ? LandingMarks.line(marks.waits, new Set(lanes.prs)) : [];
-  const picks = picksWithout(LandingMarks.inLine(lanes.picks, line, steps.flatMap(({ prs }) => prs)), landing.ownerWait || []), lands = picks.filter(({ group }) => group === LANDING);
+  const picks = picksWithout(LandingMarks.inLine(lanes.picks, line, marks.steps.flatMap(({ prs }) => prs)), landing.ownerWait || []), lands = picks.filter(({ group }) => group === LANDING);
   const aside = new Set((cache.held_landings || []).map(({ pr, head }) => `${pr}:${head}`)), kept = ({ pr: number }) => !(landing.open || []).some(pr => pr.number === number && (pr.draft || aside.has(`${number}:${pr.head_sha}`)));
   // A start on a pull request that wants to land is that landing's next step, so the two take one lane.
   const wanted = lands.filter(pick => (pick.landing?.prs ?? [pick]).some(kept)), onIts = ({ prs }) => wanted.some(pick => (pick.landing?.prs ?? [pick]).some(({ pr }) => prs.includes(pr)));
@@ -155,7 +161,9 @@ function freeSlots({ cache, landing, report, liveLanes, cover, governed = [], he
   const startable = nextBuilds({ cache, landing, held: out.held }).filter(entry => !governed.includes(entry.issue));
   let live = null;
   try { live = liveLanes(); } catch { live = null; }
-  const now = lanesNow({ cache, landing, cover, live: live ?? 0, governed, here }), { open, free, inUse } = now;
+  const now = lanesNow({ cache, landing, cover, live: live ?? 0, governed, here });
+  if (!now) return out;
+  const { open, free, inUse } = now;
   const lands = now.lands.filter(entry => !governed.includes(entry.issue));
   const said = new Set((landing.items || []).map(item => item.pr)), repairs = lands.filter(entry => !entry.landing.prs.every(({ pr }) => said.has(pr)));
   if (!ahead.length && !startable.length && !repairs.length) return out;

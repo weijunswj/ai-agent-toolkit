@@ -17,6 +17,7 @@ const test = require('node:test');
 const { removeTempFolder } = require('./support/remove-temp-folder.cjs');
 
 const support = require('./toolkit-governed-fixture-support.cjs');
+const { atWork } = require('./support/lane-work.cjs');
 const hostile = require('./support/hostile-inputs.cjs');
 const hook = require('../scripts/toolkit-governance-hook.cjs');
 const realGate = require('../scripts/toolkit-governance-gate.cjs');
@@ -67,7 +68,7 @@ const CONTROLLER_CACHE = {
   agentUats: [{ issue: 1704, at_head: sha('c'), pr: 1854 }],
   waits: [],
   builders: [],
-  lanes: { in_use: 3, picks: [{ issue: 1705, pr: null }, { issue: 1706, pr: 1855 }], chores: { items: [{ issue: 1707, kind: 'merge' }], count: 2 }, held: [1708, 1709] },
+  lanes: { work: atWork(3), picks: [{ issue: 1705, pr: null }, { issue: 1706, pr: 1855 }], chores: { items: [{ issue: 1707, kind: 'merge' }], count: 2 }, held: [1708, 1709] },
 };
 
 // One session start through the real hook, with the gate's own governance text stubbed to GOV.
@@ -245,7 +246,7 @@ process.stdout.write(JSON.stringify({ calls, gate, controller, plain }));
   const out = JSON.parse(result.stdout);
   assert.deepEqual(out.calls, [], 'no write, process or network call');
   assert.ok(out.gate.includes('- This chat: G1 on #1698 (assignment g1-1698-s1), PR #1860'), out.gate);
-  assert.ok(out.controller.includes('- Lanes: 3 in use of 4 live;'), out.controller);
+  assert.ok(out.controller.includes('- Lanes: 4 in use of 4 live;'), `the three of the last whole read, and the gate recorded here since: ${out.controller}`);
   assert.equal(out.plain, NOTHING, 'a folder outside any repository');
 });
 
@@ -303,7 +304,7 @@ test('T9 free text in a record never reaches the block', () => {
     // The same text in any other cache field or a gate record's assignment makes that record unreadable.
     fs.writeFileSync(file, JSON.stringify({ schema: attention.CACHE_SCHEMA, repository: REPOSITORY, as_of: new Date().toISOString(), complete: true, net: [], held_landings: [],
       owner_steps: [{ issue: 1701, kind: text, pr: null, at_head: null, needs: null }], owner_steps_as_of: new Date().toISOString(),
-      lanes: { in_use: 1, picks: [], chores: { items: [{ issue: 2, kind: text }], count: 1 } }, lanes_as_of: new Date().toISOString() }));
+      lanes: { work: atWork(1), picks: [], chores: { items: [{ issue: 2, kind: text }], count: 1 } }, lanes_as_of: new Date().toISOString() }));
     const gateFile = path.join(file.replace(/\.json$/, '.gates'), `${'0'.repeat(32)}.json`);
     fs.mkdirSync(path.dirname(gateFile), { recursive: true });
     fs.writeFileSync(gateFile, JSON.stringify({ schema: 'toolkit.programme-gate-session.v1', issue: 1698, assignment: text, sessions: [attention.gateSessionHash(SELF)], closed: false, at: new Date().toISOString() }));
@@ -344,7 +345,7 @@ test('T11 Codex: a compacted chat gets the block after its governance lines, wit
   // module holds harness words a shared module may not load), so its lanes line has no cap figure.
   const controller = codexStart(fx, 'compact');
   assert.ok(controller.startsWith(`${GOV}\n${HEADER}`), controller);
-  assert.ok(controller.includes('\n- Lanes: 3 in use; started tasks with rows left #1708, #1709; next picks #1705, #1706 (PR #1855).'), controller);
+  assert.ok(controller.includes('\n- Lanes: 4 in use; started tasks with rows left #1708, #1709; next picks #1705, #1706 (PR #1855).'), controller);
   assert.ok(controller.includes('\n- Waiting on the owner: #1701 decision,'), controller);
   // A Codex gate chat, found by Codex's own session id: its job, no controller lists.
   const gate = codexStart(fx, 'compact', { session: 'codex-gate-1', env: { TOOLKIT_GATE_ROLE: 'G1' } });

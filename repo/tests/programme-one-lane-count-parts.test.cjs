@@ -11,6 +11,7 @@ const { TASKS: [A, B, , D, E], MINUTE, head, world, finished, train, midPass, st
 const { LaneChat } = require('./support/lane-turn-end.cjs');
 const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { NOW } = require('./support/owed-check-fixture.cjs');
+const { inUse } = require('./support/lane-work.cjs');
 const { MINUTE: ROW_MINUTE, TASK, load, row } = require('./support/row-checks-fixture.cjs');
 const { shared, shown } = require('./support/row-waits-fixture.cjs');
 
@@ -65,8 +66,8 @@ test('row 479: a start on a pull request whose landing step is under way takes n
 
 test('row 473: a member of a train goes on sharing its lane after its task is saved', t => {
   const w = at(3, finished(A, 140), finished(B, 150), train(900, [140, 150]), w => { for (const [issue, number] of [[A, 140], [B, 150]]) w.pass(issue, number, [], new Map([[number, { train: { pr: 900, checks: 'RUNNING', owner: false, pushed: w.now() } }]])); });
-  assert.equal(w.kept().lanes.in_use, 1);
-  for (const issue of [A, B]) { w.github.clock += MINUTE; w.ok(`gate-session --issue ${issue} --assignment g2-${issue === A ? 140 : 150} --host codex-app --host-session chat-${issue}`); assert.equal(w.kept().lanes.in_use, 1, `#${issue} saved`); }
+  assert.equal(inUse(w.kept().lanes), 1);
+  for (const issue of [A, B]) { w.github.clock += MINUTE; w.ok(`gate-session --issue ${issue} --assignment g2-${issue === A ? 140 : 150} --host codex-app --host-session chat-${issue}`); assert.equal(inUse(w.kept().lanes), 1, `#${issue} saved`); }
 });
 
 test('row 479: a recorded wait ends once governance waits on a task', () => {

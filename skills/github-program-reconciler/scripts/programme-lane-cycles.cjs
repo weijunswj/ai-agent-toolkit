@@ -1,5 +1,6 @@
 'use strict';
 
+const { isDeepStrictEqual } = require('node:util');
 const { MAIN, isSha, sliceText, taskPrHeads } = require('./programme-jobs.cjs');
 const { QUIET_HOURS } = require('./programme-quiet.cjs');
 const { checksMove, openPrFact } = require('./programme-open-prs.cjs');
@@ -22,9 +23,10 @@ const tie = (job, number) => (job.open.has(number) ? TIES.findIndex(test => test
 // `list` by the first of `keys` that tells two apart, never by their places.
 const sorted = (list, ...keys) => [...list].sort((a, b) => keys.reduce((said, key) => said || (key(a) > key(b)) - (key(a) < key(b)), 0));
 
-// THE COUNT, asked of facts alone, one entry a task (LaneCycles #work): { issue, named, jobs, pulls }. `named` are the pull requests a return, a review or a fix round of it is on. `jobs` are those of its jobs that move, each { assignment, on, may }:
+// THE COUNT, asked of facts alone, one entry an unfinished task (LaneCycles work): { issue, named, jobs, pulls, held }. `named` are the pull requests a return, a review or a fix round of it is on. `jobs` are those of its jobs that move, each { assignment, on, may }:
 // the gate at work or null, the pull request the record names for it or null, and those its builder can have made by the task's document alone. `pulls` are the open ones it lists, each { pr, work, known, moves, train, landing }: `work` is 'sure' where the task's record
-// makes it its work, 'may' where only one of its jobs can have made it, else null; the rest is what it does by itself as the task read it.
+// makes it its work, 'may' where only one of its jobs can have made it, else null; the rest is what it does by itself as the task read it. `held`, left out for none, is why another task's write can change the rest of its entry: 'waits' on
+// what holds the task, or 'prs', whose its pull requests are.
 // So what one task's record says of another's pull request is asked anew each time, and no answer is kept that another task's write makes old.
 class LaneCount {
   #work;
@@ -107,8 +109,14 @@ class LaneCycles {
     return count.of([...steps, { prs }]).lanes === count.of(steps).lanes;
   }
 
-  // What THE COUNT asks of each task (LaneCount).
-  work(parent, docs, board) { return LaneCycles.#work(this.#jobs(parent, docs, board), board.now); }
+  // What THE COUNT asks of each task (LaneCount). With `holds` each entry says what of it hangs on other tasks (`held`): it is asked again as if nothing held its task, as if all its blockers did, and as if its pull requests were another's.
+  work(parent, docs, board, { holds = false } = {}) {
+    const of = facts => LaneCycles.#work(this.#jobs(parent, docs, facts), board.now), work = of(board);
+    if (!holds) return work;
+    const as = (unblocked, others) => of({ ...board, unblocked: new Set(unblocked), finished: new Set(), tracked: { get: () => others }, makers: () => ({ of: () => [], elsewhere: () => others[0] ?? null }) });
+    const all = parent.outcomes.map(({ issue }) => issue), [free, blocked, lent] = [as(all, []), as([], []), as(all, [NaN])];
+    return work.map((entry, at) => { const held = !isDeepStrictEqual(free[at], blocked[at]) ? 'waits' : !isDeepStrictEqual(free[at], lent[at]) ? 'prs' : null; return held ? { ...entry, held } : entry; });
+  }
 
   // Every cycle of each task: Map<issue, cycles>, so the board and a refused start never disagree. A task not in it has none.
   byTask(parent, docs, board) { return grouped(this.#cycles(parent, docs, board, { signs: false }).filter(cycle => !cycle.within), cycle => cycle.issue); }

@@ -503,7 +503,7 @@ test('E3: refresh and attention write this computer\'s cache, and a cloud surfac
   assert.ok(cache.HOLDERS.includes(written.parent_holder), 'who holds the parent, as a kind only');
   assert.deepEqual([written.owner_steps, written.owner_steps_unknown], [[], null], 'no task waits on the owner: an empty list that was read, not an unread one');
   // The lanes in use and the free-lane picks (INT-TK421-1526): numbers only, read with the owner steps.
-  assert.deepEqual([written.lanes?.in_use, Array.isArray(written.lanes?.picks), written.lanes_unknown], [0, true, null]);
+  assert.deepEqual([require('./support/lane-work.cjs').inUse(written.lanes), Array.isArray(written.lanes?.picks), written.lanes_unknown], [0, true, null]);
   const block = fx.github.issues.get(421).body;
   assert.match(block, /AI-AGENT-TOOLKIT:programme-state:BEGIN CURRENT[^]*\*\*Attention: 1 new, 0 acknowledged\*\*[^]*END CURRENT/);
 });
