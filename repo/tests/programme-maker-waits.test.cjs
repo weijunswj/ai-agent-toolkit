@@ -1,7 +1,7 @@
 'use strict';
 
 // A job and the pull request it works on are one piece whichever page lists that, and after a write the turn end's file says the right number or that it does not know (#1808 rows 476, 479, 490 and 493). Asked of the worlds of programme-maker-moments.test.cjs
-// with what those leave out: a task that waits for a task or for a pull request, a landing that a wait ends, and a job on a pull request that its own page does not list, as no pass has put it there yet or as one took it off again. Each at the same
+// with what those leave out: a task that waits for a task or for a pull request, a landing that a wait ends, and a job on a pull request that its own page does not list, as no pass has put it there yet or as one took it off again; a landing on the one that both tasks have; and one that has landed by its own task's page while the other page, read earlier, still shows it open. Each at the same
 // moments, and after a note, a wait lifted and a task ended. A seventh of them here; `MAKER_WAITS=<1 to 6>` asks another seventh.
 // The failures it prevents: a pull request counted beside the job that fixes it, so a start below the limit was refused; and a number worked out from guesses about other tasks, which offered a lane that the start refused.
 
