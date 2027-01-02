@@ -24,7 +24,7 @@ Object.assign(FILES, {
   [TABLE]: swap(swap(FILES[TABLE], 'readers: KINDS.flatMap(', `readers: KINDS.filter(([kind]) => ${JSON.stringify(KINDS)}.includes(kind)).flatMap(`), /^ {2}cases: .*$/m.exec(FILES[TABLE])[0], `  cases: { '${MOVES}': ['MOVES', 'STAYS'] },`),
 });
 // The stop of a closing behind a move, taken out; and a change that takes nothing out.
-const NO_STOP = { [CLOSURE]: swap(FILES[CLOSURE], 'if (!repository && (command.movesTarget || namesMove(call.text)))', 'if (false)') };
+const NO_STOP = { [CLOSURE]: swap(FILES[CLOSURE], 'if (!repository && (command.movesTarget || [call.text, call.joinedWords, ...call.beside].some(namesMove)))', 'if (false)') };
 const NOTHING = { 'repo/scripts/toolkit-train-bump.cjs': `${FILES['repo/scripts/toolkit-train-bump.cjs']}// changed\n` };
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'compare-any-folder-')); test.after(() => removeTempFolder(home));
