@@ -223,15 +223,20 @@ function headingKind(line) {
 // A heading over what waits on the owner, in other words than "Needs you" ("Waiting on you", "Your steps", "What I need from
 // you"). One of these is all it says, but for a few words in front, a time behind, and what stands in brackets or behind a
 // mark; "My next steps", "What you get" and "Done for you" are none.
-const COUNTED = String.raw`(?:(?:still|now|next|also|one|two|three|four|five|six|a|few|more|other|open|own|first|last|\d+) )*`;
+const COUNTED = String.raw`(?:(?:still|now|next|also|one|two|three|four|five|six|a|few|more|other|open|own|owner|first|last|final|(?:PR )?#?\d+) )*`;
 const THINGS = '(?:steps?|turn|move|tasks?|actions?|action items?|to[- ]?dos?|part|jobs?|tests?|checks?|things?|items?|calls?|decisions?)';
+// A few words in front that do not take it back, what stands still, and who it stands still for.
+const WHAT = '(?:(?!(?:nothing|nobody|none|no|never|not|when|if|until|why|how)\\b)[\\p{L}\\d]+ ){0,5}?';
+const [STILL, HELD] = ['(?:waits?|waiting|pending|blocked|stuck|on hold|awaiting)', '(?:held|paused|parked|stopped)'];
+const OWNER = '(?:you|the owner|your \\p{L}+)';
 const FOR_OWNER = [
-  String.raw`(?:(?!(?:nothing|nobody|none|no|when|if|until|why|how)\b)[\p{L}\d]+ ){0,5}?(?:waits?|waiting|pending|blocked|stuck|on hold|awaiting)(?: (?:on|for))? (?:you|the owner|your \p{L}+)`,
+  String.raw`${WHAT}(?:${STILL}(?: (?:on|for))?|${HELD} for) ${OWNER}`, String.raw`(?:${WHAT}(?:${STILL}|${HELD})|nothing \p{L}+) (?:until|till|unless) ${OWNER}(?: \S+){0,4}`,
+  String.raw`${WHAT}only (?:you|the owner) can(?! see\b)(?: \p{L}+){1,4}`, String.raw`(?:your )?action (?:needed|required)`,
   String.raw`${COUNTED}your ${COUNTED}(?!decisions?\b)${THINGS}`, String.raw`(?:the )?owner(?:'s)? ${COUNTED}${THINGS}`,
-  String.raw`(?:what(?: is|'s) )?${COUNTED}(?:${THINGS} )?(?:still |left |needed |owed |open )*(?:for|from|on|by|to) (?:you|the owner)(?: to do)?`,
-  String.raw`${COUNTED}needs? (?:you|your \p{L}+|the owner)`, String.raw`(?:what |${THINGS} )?(?:I|we) ${COUNTED}need (?:from you|of you|you to(?: do)?)`,
+  String.raw`(?:what(?: is|'s) )?${COUNTED}(?:${THINGS} )?(?:still |left |needed |owed |open |to be \p{L}+ )*(?:for|from|on|by|to) (?:you|the owner|your (?:side|plate|desk|end))(?: to (?!(?:know|see|read)\b)\p{L}+)?`,
+  String.raw`${WHAT}needs? ${OWNER}`, String.raw`(?:what |${THINGS} )?(?:I|we) ${COUNTED}need (?:from you|of you|you to(?: do)?)`,
   String.raw`(?:what |${THINGS} )?you ${COUNTED}(?:need to|have to|must|should|can|do)(?: do)?`, String.raw`where (?:you are|your \p{L}+ is) (?:still )?needed`,
-  '(?:please )?do (?:this|these)(?: please)?', 'over to you', 'up to you', 'yours',
+  '(?:please )?do (?:this|these)(?: please)?', 'over to you', 'up to you', '(?:still )?yours',
 ].map(shape => new RegExp(`^${shape}(?: (?:now|today|tonight|later|first|next|right now|from before|please|when you(?:'re| are) back))*$`, 'iu'));
 const HEADING_MAX = 120;
 function isForOwner(line) {

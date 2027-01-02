@@ -163,7 +163,7 @@ function otherLists(message) {
   const lines = linesOf(replyLines(message));
   const isHead = ({ line, code }) => {
     // One blank for each run of them, which the two patterns below would read over and over.
-    const text = line.replace(BULLET, '').trim().replace(/[ \t]{2,}/g, ' ');
+    const text = line.replace(BULLET, '').replace(/^[\s\p{Extended_Pictographic}\u200d\ufe0f]+/u, '').trimEnd().replace(/[ \t]{2,}/g, ' ');
     return !code && (ATX_HEADING.test(text) || ALL_BOLD.test(text) || COLON_END.test(unmarked(text))) && !NEEDS_YOU.test(text) && isForOwner(text);
   };
   const starts = lines.flatMap((entry, at) => (isHead(entry) ? [at] : []));

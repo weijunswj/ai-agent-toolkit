@@ -208,8 +208,12 @@ const READ = 'is not read as the heading of a Needs you list';
 // [heading, whether it stands over what waits on the owner].
 const HEADINGS = [
   ...['**Waiting on you:**', 'Still waiting on you:', '**\u23f3 Waiting on you**', '## Waiting on you', 'Two things are still waiting on you:', '**What waits for you:**', '## Merges waiting on you', '**Waiting for the owner:**', '**Your steps:**', '**Your next steps**', '## Your steps (2)', '**Your two tests**', '**Your turn:**', '**Still needs you:**', '**Needs your OK, best first**',
-    '**For you:**', '## Next for you', '**Left for you, in order**', '**Three things for you:**', '**Owner steps:**', '**What I need from you:**', '**What you need to do:**', '**Over to you:**', '**Waiting on your answer:**', '**Awaiting you:**', '**What is left for you:**', '**Things I need you to do:**', '**Please do these:**', '## Where your input is still needed'].map(heading => [heading, true]),
-  ...['**What I did for you:**', '**Waiting on the builder:**', '**What you said:**', '**My next steps:**', '**Waiting on CI:**', '**What you get:**', '**Done for you:**', '**Nothing is waiting on you:**', '**Your answers:**', '**Your decisions today**', '**For you to know:**', '**Since your last message:**', "**What you'll see:**", '**Reminders when something waits on you**', "**While you're away:**"].map(heading => [heading, false]),
+    '**For you:**', '## Next for you', '**Left for you, in order**', '**Three things for you:**', '**Owner steps:**', '**What I need from you:**', '**What you need to do:**', '**Over to you:**', '**Waiting on your answer:**', '**Awaiting you:**', '**What is left for you:**', '**Things I need you to do:**', '**Please do these:**', '## Where your input is still needed',
+    // That the owner has to act, or that something stands still until they do (found by the first review of PR 2531).
+    '**Two steps need you:**', '**Only you can do these:**', '**Things only you can do**', '**Open on your side:**', '## On your side', '**Still on your plate:**', '**Blocked until you act:**', '**Nothing moves until you answer:**', '**Paused until your OK:**', '**Held for you:**', '**The release needs your OK:**',
+    '\u{1F449} **Waiting on you**', '\u2b50 **Your steps**', '**Still yours:**', '**For you to handle**', '**To be done by you:**', '## Action required', '**Held until you say "go on"**', '**Your final #9 check:**'].map(heading => [heading, true]),
+  ...['**What I did for you:**', '**Waiting on the builder:**', '**What you said:**', '**My next steps:**', '**Waiting on CI:**', '**What you get:**', '**Done for you:**', '**Nothing is waiting on you:**', '**Your answers:**', '**Your decisions today**', '**For you to know:**', '**Since your last message:**', "**What you'll see:**", '**Reminders when something waits on you**', "**While you're away:**",
+    '**Nothing needs you:**', '**No step needs you:**', '**What no longer needs you:**', '**Why it waits on you:**', '**What only you can see:**', '**Changed on your side:**', '**Running until you return:**', '**What stopped your test:**', '**Blocked until CI ends:**', '**Your side of the story**', '\u2705 **Done for you**', '\u{1F449} **My next steps**', '**What the builder needs:**', '**How your steps work:**', '**Your list is empty:**'].map(heading => [heading, false]),
 ];
 test('red-first (row 323): a list for the owner under another heading is named, each heading alike, and one that is not theirs is not', t => {
   const fx = controller(t);
@@ -432,6 +436,21 @@ const BREAKS = {
     ['"once" with something to wait for', () => word(landed('The title shows on a phone once the lid is shut.')), 'named'],
     ['"once" behind a count', () => word(landed('The title loads once and shows on a phone once you pay.')), 'named'],
     ['right: "once" as a count', () => word(landed('The title loads once and shows on a phone.')), 'silent', 'named'],
+  ],
+  'a heading that takes its words back is none (WHAT, FOR_OWNER)': [
+    ['plain: a standstill with no person in it', t => heard(t, '**Blocked until CI ends:**\n- PR 9.'), ''],
+    ['a second heading behind one that is none', t => heard(t, '**Nothing needs you:**\n- The build runs.\n\n**Two things need you:**\n- Sign the form.'), READ, ''],
+    ['a second one open: what only they can do, behind a count', t => heard(t, '### Two things only you can do (soon)\n- Sign the form.\n- Order a lamp.'), READ, ''],
+    ['"never" and "until" in another order', t => heard(t, '**Stopped until you say so:**\n- The backup.'), READ, ''],
+    ['right: what they see', t => heard(t, '**What only you can see:**\n- The lamp.'), ''],
+    ['right: it runs until they come', t => heard(t, '**Running until you are back:**\n- The build.'), ''],
+  ],
+  'a picture in front of a heading is no word of it (otherLists)': [
+    ['plain: with a colon', t => heard(t, '\u{1F449} **Your steps:**\n- Sign the form.'), READ, ''],
+    ['two of them, and a second list', t => heard(t, '\u2705 **Done:**\n- The lamp.\n\n\u{1F6D1}\u{1F449} **Waiting on you**\n- Sign the form.'), READ, ''],
+    ['a second one open: in front of a plain heading', t => heard(t, '\u{1F449} Your steps:\n1. Sign the form.'), READ, ''],
+    ['a sign of more than one letter', t => heard(t, '\u26a0\ufe0f **Your steps**\n- Sign the form.'), READ, ''],
+    ['right: bold words in a sentence', t => heard(t, '\u{1F449} **Your steps** are short.\n- The build runs.'), ''],
   ],
   'a line on another pull request stays with its work (staysOnWork, THEY_LANDED)': [
     ['plain: something that waits, in brackets', () => word(beside('- PR 9 is open (the form is unsigned).')), 'named', 'silent'],
