@@ -119,7 +119,7 @@ function expressionWords([program, ...words]) {
   }
   return [];
 }
-function readsStdin([given = '', ...rest]) {
+function readsStdin([given = '', ...rest], brought = false) {
   // Bash drops a backslash before a letter or a dot (`\. /dev/stdin`, `so\urce`).
   const dropped = given.replace(/\\/g, ''); const shell = /^(?:\.|source)$/.test(dropped) ? dropped : given; const words = [shell, ...rest];
   if (shell === '-' && words.length === 1) return true;
@@ -127,8 +127,8 @@ function readsStdin([given = '', ...rest]) {
   if (/^(?:\.|source)$/.test(shell)) return words.some(inputFile);
   if (!SHELLS.test(shell) && !shell.startsWith('-')) return false;
   const name = lastPart(shell).replace(/\.exe$/, '');
-  // Asked a third time as if each option of iex but its command took a value, so a value taken for a text hides no input.
-  if (ONLY_POWERSHELL.test(name)) return [words.slice(1), expressionWords(words), words.slice(1).filter((_, at, all) => !/^-(?![-c])/i.test(all[at - 1] || ''))].some(said => said.every(readsInput));
+  // Where input is brought, asked a third time as if each option of iex but its command took a value, so a value taken for a text hides none of it.
+  if (ONLY_POWERSHELL.test(name)) return [words.slice(1), expressionWords(words), ...(brought ? [words.slice(1).filter((_, at, all) => !/^-(?![-c])/i.test(all[at - 1] || ''))] : [])].some(said => said.every(readsInput));
   if (name === 'cmd' && !words.slice(1).some(word => ASKED.script.test(word))) return true;
   const posix = POSIX_NAME.test(name);
   for (let at = shell.startsWith('-') ? 0 : 1; at < words.length; at += 1) {
@@ -231,7 +231,7 @@ class HandedTexts {
     // Each command of a shell's script is asked these two by itself, whatever the words around it said: whether it reads its input, and
     // whether a value stands in its place. Only the two ways out below stand in front of them, each for its one case. Named
     // failure: where the first was asked of the outer words alone, every word of those that was misread let a text go.
-    if (readsStdin(given ? own : bare)) { if (inBash && ONLY_POWERSHELL.test(name)) return this.splits; const seen = startsText(call.plain); if (seen) this.#add(call.plain); return !seen; }
+    if (readsStdin(given ? own : bare, this.#isBroughtTo(words))) { if (inBash && ONLY_POWERSHELL.test(name)) return this.splits; const seen = startsText(call.plain); if (seen) this.#add(call.plain); return !seen; }
     // A value alone is printed in PowerShell, and run behind &, a dot or a program that starts another, or where env splits a text.
     const printed = (powershell && !isWrapped(said, words) && !this.splits) || (psLike && /^["']?\$_\b/.test(first) && (this.block ??= /(?:^|[\s|;])(?:%|\?|foreach(?:-object)?|where(?:-object)?)\s*\{/i.test(this.#text)));
     if (first === '$' && (second !== ']]' || this.#isBroughtTo([]))) return true;
@@ -250,7 +250,7 @@ class HandedTexts {
   #scriptUnseen(words, live, { group, psLike, powershell, behind }) {
     const shell = programOf(words[0]);
     if (ONLY_POWERSHELL.test(shell) && this.#inBash && psLike === false) return false;
-    const given = plainWords(words).slice(1).filter(word => !HEREDOC.test(word)); if (this.#isBroughtTo(words) && readsStdin([words[0], ...given])) return true;
+    const given = plainWords(words).slice(1).filter(word => !HEREDOC.test(word)); if (this.#isBroughtTo(words) && readsStdin([words[0], ...given], true)) return true;
     if (behind && !POSIX_NAME.test(shell) && this.#isBroughtTo(words) && given.some(word => SHELLS.test(word) || /\||\$input\b/i.test(word))) return true;
     if (shell === 'eval' || ONLY_POWERSHELL.test(shell)) {
       const own = expressionWords(words); const lead = words.length - own.length; const plain = expressionWords([shell, ...given]).length;
