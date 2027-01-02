@@ -234,10 +234,10 @@ function landingOf({ landing }) {
 }
 
 // What THE COUNT asks of each unfinished task (programme-lane-cycles.cjs LaneCount): a well-formed entry of it, each a task once.
-const MOVES = [null, 'checks', 'unread'], prsOf = list => Array.isArray(list) && list.length <= PRS_LIMIT && list.every(positive);
-const isWork = entry => positive(entry?.issue) && prsOf(entry.named) && [undefined, 'waits', 'prs'].includes(entry.held) && [entry.jobs, entry.pulls].every(list => Array.isArray(list) && list.length <= PRS_LIMIT)
-  && entry.jobs.every(job => (job?.assignment === null || typeof job?.assignment === 'string') && (job.on === null || positive(job.on)) && prsOf(job.may))
-  && entry.pulls.every(pull => positive(pull?.pr) && MOVES.includes(pull.moves) && [pull.work, pull.known, pull.landing].every(said => typeof said === 'boolean') && (pull.train === null || (positive(pull.train?.pr) && MOVES.includes(pull.train.moves))));
+const MOVES = [null, 'checks', 'unread'], prsOf = list => Array.isArray(list) && list.length <= PRS_LIMIT && list.every(positive), saidOf = list => Array.isArray(list) && list.length <= PRS_LIMIT && list.every(said => positive(said) || SHA40.test(said));
+const isWork = entry => positive(entry?.issue) && saidOf(entry.named) && [undefined, 'waits', 'prs'].includes(entry.held) && [entry.jobs, entry.pulls].every(list => Array.isArray(list) && list.length <= PRS_LIMIT)
+  && entry.jobs.every(job => (job?.assignment === null || typeof job?.assignment === 'string') && saidOf(job.on) && prsOf(job.may))
+  && entry.pulls.every(pull => positive(pull?.pr) && saidOf(pull.heads) && MOVES.includes(pull.moves) && [pull.work, pull.known, pull.landing].every(said => typeof said === 'boolean') && (pull.train === null || (positive(pull.train?.pr) && MOVES.includes(pull.train.moves))));
 // `work` with task `issue`'s entry as an accepted write left it (`own`: none once it is finished), or null where the facts do not say how many lanes that leaves: its own are not
 // known or hang on what its blockers are at; it began or ended while another task waits; or a pull request that it and another task have hangs on whose it is (`held`).
 function withWork(work, issue, own) {

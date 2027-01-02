@@ -180,9 +180,9 @@ class TaskJobs {
   }
 
   // What job `name`'s gates worked on, by the roles its records still name (programme-lane-cycles.cjs): { built, reviewed,
-  // unsure, build }. `built` holds the pull requests its builders returned on and its fix round's, `reviewed` those its
-  // reviewers returned on (never a planner's), `unsure` those of a return whose role no record says. `build` is its newest
-  // build, or null: { pr, head, seeking }, with `pr` the open pull request it works on or null, `head` the newest head it
+  // unsure, unread, build }. `built` holds the pull requests its builders returned on and its fix round's, `reviewed` those its
+  // reviewers returned on (never a planner's), `unsure` those of a return whose role no record says, and `unread` its returns at a head that no pass has read for this task, [{ role, head }]. `build` is its newest
+  // build, or null: { named, pr, head, seeking }, with `named` the pull request its record names for it or null, `pr` the same while it is open, `head` the newest head it
   // returned at while no pass has said whose that is, else null, `seeking` true while its pull request is not known, `loose` too where
   // its work was not accepted either, so an open one may be its, given out at `since`, and `live` while its job's gate is no plan and has not ended; `line` is that builder and those whose work it goes on with, newest first. A builder goes on with the pull request the ones
   // before it in its job returned on until a review of that is accepted or a plan comes between: a failed, replaced or interrupted review,
@@ -207,8 +207,8 @@ class TaskJobs {
     const seeking = pr === null && (named === null || head !== null || (current && AT_WORK.includes(gate.state)));
     const over = (gate?.state === 'RETIRED' && gate.role !== 'G0') || (!current && (ended < 0 || ends.slice(ended).some(entry => entry.role !== 'G0' && entry.ended === 'ACCEPTED')));
     const since = time(listOf(this.#doc?.private?.gate_sessions).find(entry => entry.assignment === line.at(-1))?.at);
-    return { built: new Set([fix?.pr, ...on('G1')].filter(isNumber)), reviewed: new Set(on('G2')), unsure: new Set(on(null)),
-      build: id === null ? null : { line, pr, head, seeking, loose: seeking && !over, live: gate?.role !== 'G0' && !ENDED.includes(gate?.state), since } };
+    return { built: new Set([fix?.pr, ...on('G1')].filter(isNumber)), reviewed: new Set(on('G2')), unsure: new Set(on(null)), unread: returns.filter(entry => entry.role !== 'G0' && entry.pr === null && isSha(entry.head)),
+      build: id === null ? null : { line, named, pr, head, seeking, loose: seeking && !over, live: gate?.role !== 'G0' && !ENDED.includes(gate?.state), since } };
   }
 
   // Whether the build at work in job `name` fixes pull request `number`: a fix round on it, or one a review there did not pass.

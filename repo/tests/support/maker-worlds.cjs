@@ -45,10 +45,12 @@ const SECOND = {
   'works since before': { lists: true, jobs: [job('work', -3)] }, 'works since before, lower': { lists: true, lower: true, jobs: [job('work', -3)] }, 'works since after': { lists: true, jobs: [job('work', 50)] },
   'stopped since before': { lists: true, tracks: true, jobs: [job('stopped', -3)] }, 'two at work': { lists: true, tracks: true, jobs: [job('work', -3), job('work', -2)] }, 'a review at work': { lists: true, tracks: true, jobs: [job('reads', -3)] },
 };
-// The second task with a job on the one that stands on the first one's page (`its`), and whether its own page lists that: `never`, no pass has put it there yet, or `dropped`, a pass took it off again after a return there.
+// The second task with a job on the one that stands on the first one's page (`its`), and whether its own page lists that: `never`, no pass has put it there yet, or `dropped`, a pass took it off again after a return there. A return on one never listed names only its head, which the first one's page knows, and it moves till a pass of its own task reads that, whatever its task waits for.
 const ITS = {
   'fixes it': { lists: true, its: true, jobs: [job('fix', -3)] }, 'returned on it': { lists: true, tracks: true, its: true, jobs: [job('returned', -3)] },
   'fixes it, never listed': { page: 'never', its: true, jobs: [job('fix', -3)] }, 'fixes it, never listed, lower': { page: 'never', its: true, lower: true, jobs: [job('fix', -3)] },
+  'returned on it, never listed': { page: 'never', its: true, jobs: [job('returned', -3)] }, 'its review at work, never listed': { page: 'never', its: true, jobs: [job('checked', -3)] },
+  'stopped after a return on it, never listed': { page: 'never', its: true, jobs: [job('left', -3)] },
   'returned on it, dropped': { page: 'dropped', its: true, jobs: [job('returned', -3)] },
   'its review at work, dropped': { page: 'dropped', its: true, jobs: [job('checked', -3)] }, 'stopped after a return on it, dropped': { page: 'dropped', its: true, jobs: [job('left', -3)] },
 };
@@ -186,7 +188,7 @@ const blockerOf = world => ({ other: `task #${world.wait.first ? secondOf(world)
 // The jobs of `world` as facts, told by when they began: whether each moves, is a builder with none known, what it is known for (`own`: its pull request, open), what it `reads`, which were opened since it began, and `between`, whether what moves it is only that its next chat is still to start, which a wait of its task ends.
 function buildsOf(world) {
   const second = theSecond(world), pull = number => world.pulls[number - 140];
-  const fact = (id, kind, more) => ({ id, kind, between: kind === 'returned', works: Boolean(KINDS[kind].works), loose: Boolean(KINDS[kind].loose), lands: Boolean(KINDS[kind].lands), own: null, runs: false, ...more, reading: KINDS[kind].reads ? more.reading : null });
+  const fact = (id, kind, more) => ({ id, kind, between: kind === 'returned' && !(typeof id === 'string' && second.page === 'never'), works: Boolean(KINDS[kind].works), loose: Boolean(KINDS[kind].loose), lands: Boolean(KINDS[kind].lands), own: null, runs: false, ...more, reading: KINDS[kind].reads ? more.reading : null });
   return [...world.kinds.map((kind, at) => fact(at, kind, { own: KINDS[kind].own === 'OPEN' ? ownOf(at) : null, runs: KINDS[kind].runs, began: number => at < pull(number).slot, lists: () => true, reading: world.tracks >= 140 ? world.tracks : null })),
     ...second.jobs.map(({ kind, since }, at) => fact(`b${at}`, kind, { own: second.its ? world.on : null, began: number => since < openedAt(pull(number).slot, number - 140), lists: number => world.on === number, reading: world.on }))];
 }
@@ -256,8 +258,8 @@ function* waiting() {
   const waits = [null, ...[true, false].flatMap(first => Object.keys(WAITS).map(on => ({ first, on })))];
   let turn = 0;
   for (const kinds of sets) for (const second of seconds) for (const wait of waits) {
-    // Whose the shared one is must be plain, so a wait on it stands only beside a job that is on it.
-    if (!(wait || ITS[second]?.page) || (wait?.on === 'shared' && !(ITS[second] && (wait.first || !ITS[second].page)))) continue;
+    // Whose the shared one is must be plain, so a wait on it stands only beside a job whose record names its number: whether a wait holds its task is not asked by a head that only another page knows.
+    if (!(wait || ITS[second]?.page) || (wait?.on === 'shared' && !(ITS[second] && !(ITS[second].page === 'never' && ITS[second].jobs[0].kind !== 'fix') && (wait.first || !ITS[second].page)))) continue;
     turn += 1;
     const open = 1 + turn % 2, pulls = Array.from({ length: open }, (_, nth) => ({ slot: (turn + nth) % (kinds.length + 1), moves: (turn + nth) % 3 !== 0, look: (turn + nth) % 4, unread: turn % 7 === 0 }));
     yield { kinds, pulls, tracks: [140, null, ...kinds.flatMap((kind, at) => (KINDS[kind].own === 'OPEN' ? [ownOf(at)] : []))][turn % 3] ?? null, second, on: 140, unread: turn % 7 === 0 ? 'all' : null, wait };

@@ -6,7 +6,7 @@
 
 // Far above every issue number a test uses, so no such job is taken for one of its tasks'.
 const FIRST = 900001;
-const atWork = count => Array.from({ length: count }, (_, at) => ({ issue: FIRST + at, named: [], jobs: [{ assignment: null, on: null, may: [] }], pulls: [] }));
+const atWork = count => Array.from({ length: count }, (_, at) => ({ issue: FIRST + at, named: [], jobs: [{ assignment: null, on: [], may: [] }], pulls: [] }));
 function laneFacts(lanes) {
   if (!lanes || !('in_use' in lanes)) return lanes;
   const { in_use: count, ...rest } = lanes;
