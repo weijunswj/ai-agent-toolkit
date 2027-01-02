@@ -10,8 +10,7 @@
 //
 // In a repository that carries the personal-data guard, the same commits are also asked for personal data, by Toolkit's
 // own copy of the guard's scanner (never the repository's) and with the answer the guard gives in CI (personalFindings).
-// Left to CI: branch names, pull request text, the messages of tags sent with --tags or --follow-tags, a light tag of a
-// file, a nested repository's folder name, a merge `git pull` makes in the same command, and an ignored file added by force.
+// Left to CI: branch names, pull request text, tag messages and the rest that repo/docs/TOOLKIT-LOCAL-BRIDGE.md lists.
 //
 // What is sent: for a push, the commits of each pushed source (the refspec's local side, else HEAD)
 // that the target remote does not already have (its remote-tracking refs; every remote's when no
@@ -50,8 +49,7 @@ const { spawnSync } = require('node:child_process');
 const BUDGET_MS = 30000;
 const MAX_LISTED = 10;
 const MAX_PENDING_FILE_BYTES = 1024 * 1024;
-// The most of one file the personal-data guard's own reads hold in CI.
-const MAX_READ_BYTES = 1024 * 1024 * 1024;
+const MAX_READ_BYTES = 1024 * 1024 * 1024; // of one file, as the personal-data guard's own reads in CI
 const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
 const REV_OPTIONS = new Set(['--branches', '--tags']);
 
@@ -319,24 +317,28 @@ function workingBytes(full, place) {
   return stat?.isFile() ? fs.readFileSync(full) : null;
 }
 
-// A message as the push reader gives it ([{ text } or { file }]), or null when any of it is not read.
-function messageText(parts) {
-  const texts = (parts || [{}]).map(({ text, file }) => text ?? ((file && workingText(path.dirname(file), path.basename(file))) || null));
-  return texts.includes(null) ? null : texts.join('\n');
+// A message as the push reader gives it: [{ text }, { file } or { kept }], or why it is not read, which refuses.
+function messageText(message, git, root) {
+  const unread = (cause) => { throw new CheckSkipped(`the message of the commit in this command could not be read before it runs, because ${cause}; nothing of the command has run yet, so run it as two: first the commit on its own, then the push`); };
+  const read = (file) => workingText(path.dirname(file), path.basename(file)) || unread('its file is not there, or is no text of up to 1 MB');
+  return typeof message === 'string' ? unread(message) : message.map(({ text, file, kept }) => {
+    if (kept === 'HEAD') return git.text(['log', '-1', '--no-show-signature', '--encoding=UTF-8', '--format=%B']);
+    if (!kept) return text ?? read(file);
+    const files = lines(git.text(['rev-parse', '--git-path', 'MERGE_MSG', '--git-path', 'SQUASH_MSG'])).map((name) => path.resolve(root, name)).filter((name) => fs.existsSync(name));
+    return files.length ? files.map(read).join('\n') : unread('git keeps no message for it');
+  }).join('\n');
 }
 
 // Whether a hook in this folder may change a commit's message: any of its two but the guard's own, which only reads it.
 function changesMessages(folder) {
-  const { HOOK_MARKER } = require('../../skills/secure-ci-cd/scripts/install-personal-data-guard.cjs');
-  return isFolder(folder) && fs.readdirSync(folder).some((name) => /^(?:prepare-)?commit-msg(?:\.exe|\.pre-personal-data-guard)?$/.test(name) && !workingText(folder, name).includes(HOOK_MARKER));
+  return isFolder(folder) && fs.readdirSync(folder).some((name) => /^(?:prepare-)?commit-msg(?:\.exe|\.pre-personal-data-guard)?$/.test(name) && !workingText(folder, name).includes(require('../../skills/secure-ci-cd/scripts/install-personal-data-guard.cjs').HOOK_MARKER));
 }
 
 const GUARD_CONFIG = '.github/personal-data-guard.json';
 const PENDING = 'not committed yet: ';
 
 // What the repository's guard would refuse in the commits being sent (`sources` but `not`) and in what a commit earlier in
-// the command could add (`earlier`): { items, newer, hooked }, `newer` when settings are of a shape only CI knows and `hooked`
-// when a hook of the repository may change a message after it was read here. Each
+// the command could add (`earlier`): { items, newer, hooked }, `newer` when settings are of a shape only CI knows, `hooked` when a hook may change a message later. Each
 // source is read with the settings committed on it, held to the base's as in CI; with none on either, as in a first push that
 // goes in parts, with HEAD's. No text is read after `deadline`.
 function personalFindings({ root, sources, not, bases, earlier }, scanner, deadline, spawn) {
@@ -372,20 +374,18 @@ function personalFindings({ root, sources, not, bases, earlier }, scanner, deadl
   const text = !earlier.commit ? '' : own ? texts.get(own).toString('utf8') : workingText(root, GUARD_CONFIG);
   if (text) {
     scan(text, (guard, { scope }) => {
-      const messages = earlier.messages.map(messageText);
-      if (scope.commit_messages && messages.includes(null)) throw new CheckSkipped('the message of the commit in this command could not be read before it runs; run the commit on its own first, then the push');
-      guard.scanMessage(`${PENDING}commit message`, messages.join('\n'), scanner.authorAddress);
+      if (scope.commit_messages) guard.scanMessage(`${PENDING}commit message`, earlier.messages.map((message) => messageText(message, git, root)).join('\n'), scanner.authorAddress);
       result.hooked = changesMessages(path.resolve(root, lines(git.text(['rev-parse', '--git-path', 'hooks']))[0]));
       guard.scanStaged(PENDING);
       const changed = git.diffTree(['diff-files', '-z', '--raw', '--no-abbrev']).filter(({ status }) => status !== 'D');
+      const untracked = (folder, paths) => runGit(folder, ['--icase-pathspecs', 'ls-files', '--others', '--exclude-standard', '--full-name', '-z', '--', ...paths], deadline, spawn);
       // What no `git add` names stops nothing; where git cannot tell, every new file counts.
-      const every = { folder: root, paths: ['.'] };
-      const newFiles = (add) => {
-        if (!add.paths) return newFiles(every);
-        const listed = add.paths.length ? runGit(add.folder, ['--icase-pathspecs', 'ls-files', '--others', '--exclude-standard', '--full-name', '-z', '--', ...add.paths], deadline, spawn) : { status: 0, stdout: '' };
-        return listed.status === 0 || add === every ? listed.stdout.split('\0').filter(Boolean) : newFiles(every);
+      const taken = ({ folder, paths }) => {
+        if (paths && !paths.length) return [];
+        const named = paths && untracked(folder, paths);
+        return (named?.status === 0 ? named : untracked(root, ['.'])).stdout.split('\0').filter(Boolean);
       };
-      const added = [...new Set(earlier.adds.flatMap(newFiles))].map((file) => ({ path: file }));
+      const added = [...new Set(earlier.adds.flatMap(taken))].map((file) => ({ path: file }));
       const before = git.blobsOf(changed.map((change) => ({ ...change, newSha: '' })));
       for (const { path: file, oldSha } of [...changed, ...added]) {
         const bytes = workingBytes(path.join(root, file), guard.placeForPath(file, PENDING));
@@ -472,7 +472,6 @@ function checkOutgoing(target, {
     }
     const out = lines(probe.stdout);
     let root = path.resolve(out[0]);
-    let moved = false;
     if (target.folderConfirmed === false) {
       const found = unconfirmedFolder(root, target, sources, deadline, spawn);
       if (found.refusal) return { refusal: found.refusal };
@@ -487,13 +486,12 @@ function checkOutgoing(target, {
         }
         return results.find((result) => result.unchecked) || results.find((result) => result.note) || {};
       }
-      moved = !samePath(root, found.root);
       root = found.root;
     }
     // Earlier git commands in the same shell command, in this repository: a commit Toolkit cannot
     // foresee refuses the push; a plain commit adds what it could commit to what is checked. A step
     // whose folder Codex did not name counts as this repository's, and a message file it names from there is not read.
-    const preceding = (target.preceding || []).map((entry) => (entry.folderConfirmed === false ? { ...entry, folder: root, paths: null, message: moved && entry.message?.some(({ loose }) => loose) ? null : entry.message } : entry));
+    const preceding = (target.preceding || []).map((entry) => (entry.folderConfirmed === false ? { ...entry, folder: root, paths: null, message: Array.isArray(entry.message) && entry.message.some(({ loose }) => loose) && !samePath(path.resolve(out[0]), root) ? 'the folder it runs in is not certain' : entry.message } : entry));
     const earlier = preceding.length ? precedingIn(root, preceding, deadline, spawn) : {};
     const action = target.pullRequest ? 'pull request' : 'push';
     if (earlier.unforeseen) {
@@ -539,8 +537,7 @@ function checkOutgoing(target, {
       personal = personalFindings({ root, sources, not, bases: candidates, earlier }, scanner(), deadline, spawn);
     } catch (error) { if (!secrets.length) return { unchecked: `personal data: ${why(error)}` }; }
     if (secrets.length || personal.items.length) return { refusal: refusalText(secrets, personal.items, action, Boolean(earlier.commit)) };
-    const hooked = personal.hooked ? 'A hook of this repository may change the message of the commit in this command after Toolkit read it for personal data, so only the check on GitHub judges the message as it ends up.' : '';
-    return personal.newer ? { note: `Toolkit did not check this ${action} for personal data: ${GUARD_CONFIG} is of a newer shape than this Toolkit knows, so only the check on GitHub judges it. Look through the commits yourself, and run \`setup toolkit\` to update Toolkit.` } : hooked ? { note: hooked } : {};
+    return personal.newer ? { note: `Toolkit did not check this ${action} for personal data: ${GUARD_CONFIG} is of a newer shape than this Toolkit knows, so only the check on GitHub judges it. Look through the commits yourself, and run \`setup toolkit\` to update Toolkit.` } : personal.hooked ? { note: 'A hook of this repository may change the message of the commit in this command after Toolkit read it for personal data, so only the check on GitHub judges the message as it ends up.' } : {};
   } catch (error) {
     return { unchecked: why(error) };
   }

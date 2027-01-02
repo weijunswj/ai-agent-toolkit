@@ -1,7 +1,8 @@
 'use strict';
 
 // The message of a commit in the same command as the push: it counts as read only where its text stands in the line, in a
-// here-document, or in a file of the commit's own folder that no earlier step may have changed. Everything else is
+// here-document, in a file of the commit's own folder that no earlier step may have changed, or where git keeps it for
+// `--no-edit`. Everything else is
 // refused with the way through, so no message goes out unread and untold.
 
 const assert = require('node:assert/strict');
@@ -14,7 +15,7 @@ const { HOOK_MARKER } = require('../../skills/secure-ci-cd/scripts/install-perso
 const { EMAIL, commit, dir, git, refusal, repository, write } = require('./support/personal-data-push-fixtures.cjs');
 
 const READ = /not committed yet: commit message:\d+: an email address \(PDG-EMAIL\)/;
-const UNREAD = /\(personal data: the message of the commit in this command could not be read before it runs; run the commit on its own first, then the push\)/;
+const UNREAD = /\(personal data: the message of the commit in this command could not be read before it runs, because [^;]+; nothing of the command has run yet, so run it as two: first the commit on its own, then the push\)/;
 const ASKS = `Change\n\nAsk ${EMAIL}\n`;
 const PUSH = 'git push origin feature';
 const slashes = (folder) => folder.replace(/\\/g, '/');
@@ -47,9 +48,9 @@ test('a message file is looked for in the folder the commit runs in, in each she
   assert.equal(refusal(`cd sub && git commit --allow-empty -F ../msg.txt && ${PUSH}`, repo, { shell: 'posix' }), '');
 });
 
-// What each commit of a line takes its message from: its texts and the names of its files, or null where it is not read.
+// What each commit of a line takes its message from: its texts and the names of its files, or why it is not read.
 const messages = (command, folder, shell) => [...new Set(outgoingChanges(command, folder, { shell }).flatMap(({ preceding = [] }) => preceding.filter(({ sub }) => sub === 'commit')
-  .map(({ message }) => JSON.stringify(message ? message.map(({ text, file }) => text ?? path.relative(folder, file).replace(/\\/g, '/')) : null))))].map((entry) => JSON.parse(entry));
+  .map(({ message }) => JSON.stringify(typeof message === 'string' ? message : message.map(({ text, file, kept }) => text ?? (kept ? { kept } : path.relative(folder, file).replace(/\\/g, '/')))))))].map((entry) => JSON.parse(entry));
 const document = (start, body = 'Clean.') => `${start}\n${body}\nEOF`;
 
 test('a message counts as read only in the closed set of forms; in any other it does not', () => {
@@ -61,14 +62,17 @@ test('a message counts as read only in the closed set of forms; in any other it 
       ['git commit -q --allow-empty --message="One" -- a.md', ['One']],
       ['git commit -mOne --author "A <a@example.com>" --date now a.md', ['One']],
       ['git commit -m ""', ['']],
+      ["git commit -m 'Costs $5'", ['Costs $5']],
       ['git -c user.name=A commit --amend -F msg.txt', ['msg.txt']],
-      [`git add -A && git diff --cached --stat | tail -1 && git status --short && mkdir -p x && git commit -F msg.txt 2>&1 | tail -2`, ['msg.txt']],
+      [`git add -A && git diff --cached --stat | tail -1 && git status --short && git commit -F msg.txt 2>&1 | tail -2`, ['msg.txt']],
       ['git checkout -b feature && git commit --file=msg.txt', ['msg.txt']],
       [document("git commit -F - <<'EOF'"), ['Clean.\n']],
+      ['git add -A && git commit -a --amend --no-edit', [{ kept: 'HEAD' }]],
+      ['git add -A && git commit --no-edit', [{ kept: 'MERGE_MSG' }]],
       [`git commit -m "$(${document("cat <<'EOF'", 'One\n\nTwo')}\n)"`, ['One\n\nTwo\n']],
       [document("cat > msg.txt <<'EOF'") + '\ngit add -A && git commit -F msg.txt', ['Clean.\n']],
       [`rm -f msg.txt; node make.js; ${document("cat <<'EOF' > ./msg.txt")}\ngit commit -F msg.txt`, ['Clean.\n']],
-      [document("mkdir -p x && cat > x/msg.txt <<'EOF' && git commit -F x/msg.txt"), ['Clean.\n']],
+      [document("mkdir -p x; cat > x/msg.txt <<'EOF' && git commit -F x/msg.txt"), ['Clean.\n']],
     ],
     powershell: [
       ["git commit -m 'One'", ['One']],
@@ -76,34 +80,45 @@ test('a message counts as read only in the closed set of forms; in any other it 
       ["Get-Content a.md | Select-Object -First 1; git commit -F '.\\msg.txt'", ['msg.txt']],
     ],
   };
+  const PUT = 'a program or a variable puts text in it when the command runs';
+  const HANDED = 'another program or a file hands it over when the command runs';
+  const WRITTEN = 'an earlier step of this command may write its file';
+  const NOWHERE = 'it stands nowhere in the command';
+  const OPTION = 'it has an option or a word Toolkit does not read';
+  const CHANGED = 'an earlier step of this command may change the message git keeps';
+  const PLACE = 'the name or the folder of its file is not certain';
   const unread = {
     posix: [
       // From another commit, a template, the editor, or git itself.
-      'git commit', 'git commit -a --allow-empty', 'git commit -C HEAD', 'git commit -c HEAD', 'git commit --reuse-message=HEAD', 'git commit --fixup=HEAD', 'git commit --squash HEAD -m One', 'git commit -t msg.txt',
-      'git commit -m One -e', 'git commit -m One --edit', 'git commit -sm One', 'git commit -m One --trailer a:b', 'git commit --mess=One', 'git commit -F',
+      [NOWHERE, ['git commit', 'git commit -a --allow-empty', 'git commit --amend', 'git commit --amend -- --no-edit']],
+      [OPTION, ['git commit -C HEAD', 'git commit -c HEAD', 'git commit --reuse-message=HEAD', 'git commit --fixup=HEAD', 'git commit --squash HEAD -m One', 'git commit -t msg.txt', 'git commit -m One -e', 'git commit --no-edit --edit', 'git commit -sm One', 'git commit -m One --trailer a:b', 'git commit --mess=One', 'git commit "$A" -m One']],
+      ['its option names no message', ['git commit -F']],
       // Put in when the line runs.
-      'git commit -m "$(cat msg.txt)"', 'git commit -m "One $(date)"', 'M=One; git commit -m "$M"', 'M=$(cat msg.txt); git commit -m "$M"', 'git commit -m "$HOME"', 'git commit -m ~', 'git commit -m $M One', 'git commit "$A" -m One',
-      `git commit -m "$(${document("cat <<'EOF' | tr a b")}\n)"`, `git commit -m "$(${document("cat <<'EOF'")}\ncat msg.txt)"`,
-      `git commit -m "$(${document("cat <<'EOF'")}\ncat msg.txt\n${document("cat <<'EOF'")}\n)"`, `git commit -m "$(${document("cat msg.txt - <<'EOF'")}\n)"`,
+      [PUT, ['git commit -m "$(cat msg.txt)"', 'git commit -m "One $(date)"', 'M=One; git commit -m "$M"', 'M=$(cat msg.txt); git commit -m "$M"', 'git commit -m "$HOME"', 'git commit -m $M One', 'M=One; git commit -m "It\'s $M, isn\'t it"', 'git commit -m ~', `git commit -m "$(${document("cat <<'EOF' | tr a b")}\n)"`, `git commit -m "$(${document("cat <<'EOF'")}\ncat msg.txt)"`,
+        `git commit -m "$(${document("cat <<'EOF'")}\ncat msg.txt\n${document("cat <<'EOF'")}\n)"`, `git commit -m "$(${document("cat msg.txt - <<'EOF'")}\n)"`]],
       // On standard input from somewhere else.
-      'git commit -F - < msg.txt', 'cat msg.txt | git commit -F -', 'echo One | git commit -F -', 'git commit -F -', document("git commit -F - <<'EOF' < msg.txt"), document("cat msg.txt | git commit -F - 3<<'EOF'"),
+      [HANDED, ['git commit -F - < msg.txt', 'cat msg.txt | git commit -F -', 'echo One | git commit -F -', 'git commit -F -', document("git commit -F - <<'EOF' < msg.txt"), document("cat msg.txt | git commit -F - 3<<'EOF'"), `${document("cat <<'EOF'")}\ngit commit -F -`]],
       // A file whose name is not certain, or that an earlier step may have written, moved or removed.
-      'F=$(ls); git commit -F "$F"', 'echo One > msg.txt && git commit -F msg.txt', 'printf One >> msg.txt; git commit -F msg.txt', 'cp a.txt msg.txt && git commit -F msg.txt', 'mv a.txt msg.txt && git commit -F msg.txt',
-      'rm msg.txt; git commit -F msg.txt', 'sed -i s/a/b/ msg.txt && git commit -F msg.txt', 'echo One | tee msg.txt && git commit -F msg.txt', 'node make.js && git commit -F msg.txt', './make && git commit -F msg.txt', 'X=$(node make.js); git commit -F msg.txt',
-      'git checkout main -- msg.txt && git commit -F msg.txt', 'git stash && git commit -F msg.txt', 'git log --output=msg.txt && git commit -F msg.txt', 'git -C . reset --hard && git commit -F msg.txt',
-      // A here-document that may not be what the file holds in the end, or is another command's.
-      `${document("cat >> msg.txt <<'EOF'")}\ngit commit -F msg.txt`, `${document("test -f x && cat > msg.txt <<'EOF'")}\ngit commit -F msg.txt`, `${document("cat > msg.txt <<'EOF'")}\nnode make.js\ngit commit -F msg.txt`,
-      `${document("cat a.txt - > msg.txt <<'EOF'")}\ngit commit -F msg.txt`, `${document("cat > other.txt <<'EOF'")}\ngit commit -F msg.txt`, `${document("cat <<'EOF'")}\ngit commit -F -`,
+      [PLACE, ['F=$(ls); git commit -F "$F"']],
+      [WRITTEN, ['echo One > msg.txt && git commit -F msg.txt', 'printf One >> msg.txt; git commit -F msg.txt', 'cp a.txt msg.txt && git commit -F msg.txt', 'mv a.txt msg.txt && git commit -F msg.txt', 'rm msg.txt; git commit -F msg.txt', 'sed -i s/a/b/ msg.txt && git commit -F msg.txt',
+        'echo One | tee msg.txt && git commit -F msg.txt', 'node make.js && git commit -F msg.txt', './make && git commit -F msg.txt', 'npm test && git commit -F msg.txt', 'X=$(node make.js); git commit -F msg.txt', 'git checkout main -- msg.txt && git commit -F msg.txt', 'git stash && git commit -F msg.txt',
+        'git log --output=msg.txt && git commit -F msg.txt', 'git -C . reset --hard && git commit -F msg.txt',
+        // A here-document that may not be what the file holds in the end, or is another command's.
+        `${document("cat >> msg.txt <<'EOF'")}\ngit commit -F msg.txt`, `${document("test -f x && cat > msg.txt <<'EOF'")}\ngit commit -F msg.txt`, `${document("cat > msg.txt <<'EOF'")}\nnode make.js\ngit commit -F msg.txt`, `${document("cat a.txt - > msg.txt <<'EOF'")}\ngit commit -F msg.txt`, `${document("cat > other.txt <<'EOF'")}\ngit commit -F msg.txt`]],
+      // What git keeps, after a step that may change it.
+      [CHANGED, ['git commit -m One && git commit --amend --no-edit', 'git checkout main && git commit --amend --no-edit', 'git reset --soft HEAD~1; git commit --no-edit', 'echo One > .git/MERGE_MSG; git commit --no-edit', 'node make.js && git commit --no-edit']],
     ],
     powershell: [
-      '$m = Get-Content msg.txt; git commit -m $m', 'git commit -m "$env:USERNAME"', "'One' > msg.txt; git commit -F msg.txt", "'One' | Set-Content msg.txt; git commit -F msg.txt", 'Copy-Item a.txt msg.txt; git commit -F msg.txt', 'Get-Content msg.txt | git commit -F -', "git commit -m 'a\"b'",
+      [PUT, ['$m = Get-Content msg.txt; git commit -m $m', 'git commit -m "$env:USERNAME"', "git commit -m 'a\"b'"]],
+      [WRITTEN, ["'One' > msg.txt; git commit -F msg.txt", "'One' | Set-Content msg.txt; git commit -F msg.txt", 'Copy-Item a.txt msg.txt; git commit -F msg.txt']],
+      [HANDED, ['Get-Content msg.txt | git commit -F -']],
     ],
   };
   for (const [shell, rows] of Object.entries(read)) for (const [line, expected] of rows) assert.deepEqual(messages(`${line}\n${PUSH}`, folder, shell), [expected], `${shell}: ${line}`);
-  for (const [shell, rows] of Object.entries(unread)) for (const line of rows) assert.deepEqual(messages(`${line}\n${PUSH}`, folder, shell), [null], `${shell}: ${line}`);
-  assert.deepEqual(messages(`cd "$D"; git commit -F msg.txt; git -C "${slashes(folder)}" push origin feature`, folder, 'posix'), [null], 'a folder that is not certain');
+  for (const [shell, groups] of Object.entries(unread)) for (const [why, lines] of groups) for (const line of lines) assert.equal(messages(`${line}\n${PUSH}`, folder, shell).at(-1), why, `${shell}: ${line}`);
+  assert.deepEqual(messages(`cd "$D"; git commit -F msg.txt; git -C "${slashes(folder)}" push origin feature`, folder, 'posix'), [PLACE], 'a folder that is not certain');
   // Each commit is asked for itself: one that is read does not stand for one that is not.
-  assert.deepEqual(messages(`git commit -m One && git commit -C HEAD && ${PUSH}`, folder, 'posix'), [['One'], null]);
+  assert.deepEqual(messages(`git commit -m One && git commit -C HEAD && ${PUSH}`, folder, 'posix'), [['One'], OPTION]);
 });
 
 test('a message that is not read holds the push in each form an agent may use, and the two commands go', () => {
@@ -128,6 +143,36 @@ test('a message that is not read holds the push in each form an agent may use, a
   // What is not the commit's message does not count as one: a pull request's own text, a commit in another repository.
   const other = slashes(repository(''));
   assert.equal(refusal(`git -C "${other}" commit --allow-empty -C HEAD && echo "Ask ${EMAIL}" && git commit --allow-empty -m "Change" && ${PUSH}`, repo, { shell: 'posix' }), '');
+});
+
+test('a message git keeps is read: that of a merge being ended, and of the commit an amend takes the place of', () => {
+  const merging = (name, text, files = { MERGE_MSG: text }) => {
+    const repo = repository();
+    git(repo, ['checkout', '-q', '-b', name, 'main']);
+    commit(repo, { 'side.md': 'Plain.\n' });
+    git(repo, ['checkout', '-q', 'feature']);
+    git(repo, ['merge', '-q', '--no-ff', '--no-commit', name]);
+    write(path.join(repo, '.git'), files);
+    return repo;
+  };
+  const ends = `git add -A && git commit --no-edit && ${PUSH}`;
+  assert.equal(refusal(ends, merging('plain', "Merge branch 'plain'\n")), '');
+  assert.match(refusal(ends, merging('caught', `Merge branch 'caught'\n\n${ASKS}`)), READ);
+  assert.match(refusal(ends, merging('squashed', '', { MERGE_MSG: 'Merge\n', SQUASH_MSG: ASKS })), READ, 'git puts a squash message in front');
+  assert.match(refusal(ends, merging('long', 'Plain words.\n'.repeat(100000))), /because its file is not there, or is no text of up to 1 MB; nothing of the command has run yet/);
+  const none = repository();
+  assert.match(refusal(ends, none), /because git keeps no message for it; nothing of the command has run yet/);
+  // An amend keeps HEAD's message, which goes out again even where the commit itself is not sent: the remote has it here.
+  for (const [text, expected] of [['Change', null], [ASKS, READ]]) {
+    const repo = repository();
+    commit(repo, { 'a.md': 'Plain.\n' }, text);
+    git(repo, ['update-ref', 'refs/remotes/origin/feature', 'HEAD']);
+    write(repo, { 'a.md': 'Plain words.\n' });
+    assert.equal(refusal(PUSH, repo), '', 'nothing of its own to send');
+    answers(refusal(`git commit -a --amend --no-edit && ${PUSH}`, repo), expected, text);
+    const other = path.join(dir, 'elsewhere');
+    answers(refusal(`git -C "${slashes(repo)}" commit -a --amend --no-edit && git -C "${slashes(repo)}" push origin feature`, fs.mkdirSync(other, { recursive: true }) ?? other, { shell: 'posix' }), expected, 'from another folder');
+  }
 });
 
 test('where a hook of the repository may change the message, the push goes on and the agent is told that CI judges it', () => {

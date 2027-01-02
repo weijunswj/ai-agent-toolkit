@@ -50,7 +50,7 @@ test('settings are newer only when they hold something this guard does not know'
 test('the message of a commit in the same command is read whole; only the address it commits as is left out', () => {
   const repo = repository();
   write(repo, { 'a.md': 'Plain.\n', '.git/asks.txt': `Change\n\nAsk ${EMAIL}\n`, '.git/plain.txt': 'Change\n', '.git/long.txt': 'Plain words.\n'.repeat(90000) });
-  const unread = /\(personal data: the message of the commit in this command could not be read before it runs; run the commit on its own first, then the push\)/;
+  const unread = /\(personal data: the message of the commit in this command could not be read before it runs, because [^;]+; nothing of the command has run yet, so run it as two: first the commit on its own, then the push\)/;
   const message = /not committed yet: commit message:\d+: an email address/;
   for (const [name, steps, expected] of [
     ['the setting\'s name inside a message', `git commit -m "Set user.email=${EMAIL} there"`, message],
