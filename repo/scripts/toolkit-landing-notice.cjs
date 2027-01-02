@@ -23,7 +23,7 @@
 // what asks let every order through that was on no list of it ("Call the bank now about the old card.", row 350). Here a
 // wording that is on no list is named: one more reply, never a lost step.
 
-const { headingKind, isOwnWords, instructs, mayAsk, minds, opens, orders, staysOnWork, unmarked } = require('./toolkit-own-words.cjs');
+const { headingKind, isLeft, isOwnWords, instructs, mayAsk, minds, opens, orders, staysOnWork, unmarked } = require('./toolkit-own-words.cjs');
 
 // ---- the shape ----
 
@@ -31,7 +31,7 @@ const { headingKind, isOwnWords, instructs, mayAsk, minds, opens, orders, staysO
 const LANDED = /^\W*(?:also )?(?:(?:task )?auto-merge\b[^.]{0,40}\blanded\b|(?:(?:merge )?trains?|PRs?|pull requests?)\b(?:[^.]|\.(?=\S)){0,160}\b(?:landed|merged)\b|(?:landed|merged)\b)/i;
 // Every word a way back needs; with any other word in it the words are about something else ("Undo the setting first").
 const BACK = /^\W*(?:(?:to|you can|you['\u2019]d|it can be|and|can be|(?:just )?(?:tell|ask) me to)\s+)*(?:undo(?:ne)?|revert(?:ing|ed)?)\b/i;
-const BACK_WORDS = /\b(?:to|you(?:['\u2019]d)?|can|be|undo(?:es|ne)?|revert(?:s|ing|ed)?|the|that|this|it|its|them|both|each|either|all|by|with|an?|new|one|merges?|commits?|landing|trains?|PRs?(?! ?#?\d)|pull requests?|on|in|through|via|main|or|of|and|set|back|version|release|patch|own|just|tell|ask|me)\b|https?:\/\/\S+|(?:#|\bPRs? #?)\d+\b|\b[0-9a-f]{7,40}\b/gi;
+const BACK_WORDS = /\b(?:to|you(?:['\u2019]d)?|can|be|undo(?:es|ne)?|revert(?:s|ing|ed)?|the|that|this|it|its|them|both|each|either|all|by|with|an?|new|one|merges?|commits?|landing|trains?|PRs?(?! ?#?\d)|pull requests?|on|in|through|via|main|or|of|and|set|back|version|release|patch|own|(?:just )?(?:tell|ask) me to (?=undo|revert))\b|https?:\/\/\S+|(?:#|\bPRs? #?)\d+\b|\b[0-9a-f]{7,40}\b/gi;
 const isBack = words => (BACK.test(words) || /^\W*(?:and\s+)?reverting\b.*\bundoes\b/i.test(words)) && !/[\p{L}\p{N}]/u.test(words.replace(BACK_WORDS, ' '));
 const linkless = text => unmarked(text).replace(/\s+/g, ' ').replace(/\]\([^()\s]*\)/g, ']').replace(/\[([^[\]]*)\]/g, '$1');
 const sentencesOf = text => text.split(/(?<=[.!?][)\]]?)\s+/);
@@ -49,7 +49,8 @@ const hasBack = sentence => withoutBack(sentence) !== sentence;
 // ---- what is harmless ----
 
 const HASH = '`?[0-9a-f]{7,40}`?(?![\\w-])';
-const HARMLESS = [
+// What a number or a name stands for, and the ways out that Toolkit prints. Whatever stands beside it stays and is read.
+const NAMES = [
   // The other ways out that Toolkit's own notice names (toolkit-cloud-workflows-land.cjs), word for word.
   [/;? to hold this repository on one Toolkit commit, set its TOOLKIT_REF variable; to stop automatic landings, merge an Off switch \(refresh governance\)/g, ''],
   [new RegExp(String.raw`^Auto-merge notice: (?=PR #?\d+ landed(?: \(merge ${HASH}\))?\W*$)`), ''],
@@ -58,19 +59,26 @@ const HARMLESS = [
   [/\bToolkit(?: version)? \d+\.\d+\.\d+/g, 'Toolkit'],
   [new RegExp(String.raw`(\bPRs (?:\(#\d+\) )?(?:(?:merged|landed)\b[^.,;:()]{0,80}? )?(?:as|at)(?: merge)?(?: commit)?) ${HASH}`, 'g'), '$1 X'],
   [new RegExp(String.raw`\(merge(?: commit)? ${HASH}\)`, 'g'), ''],
-  // What Toolkit does by itself on every computer: an older copy updates, and all run the version asked for.
+  // An older copy of Toolkit updates by itself, so its duty is no one's.
   [/\b(?:older (?:Toolkit )?copies|(?:an?|any|every) computer (?:on|with) an older (?:Toolkit|copy)) (?:must|ha(?:s|ve) to|needs? to|(?:is|are) (?:asked|told) to) (?:update|refresh)(?=\W*$|[;)]|,\s+(?:and|but|so|then|which)\b| first\b| before (?:it|they)\b)/gi, 'older copies update'],
-  [/\bevery(?: governed)? computer(?= (?:runs at least|reads the programme records|to run Toolkit|for (?:at least )?Toolkit)\b)/g, 'every copy'],
+];
+// What is said of a thing that is not the owner's, which `without` takes out. 'names' marks words that it reads first.
+const HARMLESS = [
+  // All computers run the version asked for.
+  [/\bevery(?: governed)? computer (runs at least|reads the programme records|to run Toolkit|for (?:at least )?Toolkit)\b/g, 'every copy $1'],
   [/\bToolkit(?: or newer)? on every computer\b/g, 'Toolkit'],
   // A merge that needed no tap, and where a change shows, while nobody is asked to look there (LOOKS).
   [/\blet it through without a card(?=[.,;]|$)/gi, 'let it through'],
   // The names of a few checks in brackets, and the work that one of them waits for.
-  [/\b((?:two|three|four|five|its|these|both)(?: \p{L}+){0,2} (?:checks|tests|jobs)) \((?![^()]*\b(?:you|your|then|first|please)\b)[^(),;:.!?\d]{1,80}\)(?= (?:now|run|pass|are|still)\b)/giu, '$1'],
-  [/\b(?:a|the|each|every|any) (?:job|check|build|test|run) (?:that )?it waits for\b/gi, 'its job'],
+  [/\b(?:when )?(?:a|the|each|every|any) (?:job|check|build|test|run) (?:that )?it waits for\b/gi, 'its job'],
+  [/(?<=\b(?:two|three|four|five|its|these|both)(?: \p{L}+){0,2} (?:checks|tests|jobs)) \([^(),;:.!?\d]{1,80}\)(?= (?:now )?(?:run|pass)\b)/giu, '', 'names'],
   // What staff or users do with a thing, behind its name ("a line that staff copy or reset").
   [/\b(?:that|which) (?:staff|users?|clients|people|someone|somebody) (?:\p{L}+(?: (?:back|in|out|up|on|off|away))?, ){0,4}\p{L}+(?: (?:back|in|out|up|on|off|away))? or \p{L}+(?= (?:keeps?|gets?|stays?|now|is|are|shows?)\b)/giu, ''],
+  // That the owner will see nothing of it, and a thing that is shown with nothing to do with it.
+  [/(?:\byou won['\u2019]t (?:see|notice) any (?:change|difference)|^(?:the )?live(?: app| site)? (?:(?:is|stays) (?:unchanged|as it (?:was|is))|has(?:n['\u2019]t| not) changed))(?=\W*$)/i, 'nothing changes'],
+  [/^You now see(?= (?:the|an?|one|two|three|its|each|every|all)\b(?!.*\b(?:is|are|has|have|which|that|how|to \p{L}+)\b))/u, 'It shows'],
 ];
-const ON_A_SCREEN = /\bon (?:a|any) (?:small )?(?:phone|computer|tablet)\b/gi;
+const ON_A_SCREEN = [/\bon (?:a|any) (?:small )?(?:phone|computer|tablet)\b/gi, 'on a screen'];
 const LOOKS = /\b(?:test|try|check|look|sign|ready)\b/i;
 // The change itself: what is no longer so, and what came instead.
 const CHANGE = [[/\bno longer\b(?! than\b)/gi, 'now'], [/\s*\binstead\b(?: of\b)?/gi, '']];
@@ -80,12 +88,7 @@ const piecesOf = sentence => sentence.split(/[,;:()]\s*|\s+(?:and|or|but|then|so
 const GOES_ON = /^\W*(?:(?:after|before|with|without|through|under|for|in|on|at|from|by|when|where|which|who|until|once|if|while|not|instead of|than|even|X)\b|PRs\b|Toolkit\b)/iu;
 const isPart = piece => !instructs(piece) && !orders(piece) && (opens(piece) || GOES_ON.test(piece));
 
-// That the owner will see nothing of it, which holds only where nothing is waited for: "If you do not sign in again, you won't
-// see any change." tells them what to do.
-const UNSEEN = /(?:\byou won['\u2019]t (?:see|notice) any (?:change|difference)|^(?:the )?live(?: app| site)? (?:(?:is|stays) (?:unchanged|as it (?:was|is))|has(?:n['\u2019]t| not) changed))(?=\W*$)/i;
-// What they see of it, told as what the app shows.
-const SEEN = /^You now see\b/;
-const WAITS = /\b(?:until|till|if|when|once|before|after|unless|as soon as|as long as|while|without|assuming|provided|providing|pending(?=,| an? | the )|on condition|in case|barring|due(?! to))\b/i;
+const WAITS = /\b(?:until|till|if|when|once(?! (?:per|and|or|more|again)\b|[,.;:)]|$)|before|after|unless|as soon as|as long as|while|without|assuming|provided|providing|pending(?=,| an? | the )|on condition|in case|barring|due(?! to))\b/i;
 // A wait that holds all of its sentence, and a day or a time (with those of `minds`).
 const HOLDS = /\b(?:until|till|unless|as soon as|as long as|pending(?=,| an? | the )|on condition|in case)\b/i;
 const MONTH = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)';
@@ -93,16 +96,27 @@ const MONTH = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|jul
 const COUNT = '(?:an?|one|two|three|four|five|six|seven|eight|nine|ten|twelve|a few|a couple of|\\d+)';
 const DAY = new RegExp(String.raw`\b(?:\d{1,2}(?:st|nd|rd|th)? ${MONTH}|${MONTH} \d{1,2}|(?:in|from|by|since|of|after|before|during)(?: (?:early|mid|late|the (?:start|middle|end) of))?[ -]${MONTH}|(?<!\b(?:as|like) )\d{4}-\d\d-\d\d|\d{1,2}/\d{1,2}/\d{2,4}|\d{1,2}\.\d{1,2}\.\d{4}|\d{1,2}:\d\d|to(?:day|night)|tomorrow|noon|midnight|\d{1,2} ?[ap]m|(?:next|this|the end of the) (?:week|month|year)|this (?:morning|afternoon|evening)|weekends?|(?:mon|tues|wednes|thurs|fri|satur|sun)days?|(?:on|by|from|after|before|next|this|every) (?:mon|tues?|wed|thu(?:rs?)?|fri|sat|sun)|christmas|easter|new year|(?:on|by|from|after|before) the \d{1,2}(?:st|nd|rd|th)|(?<!\binstead of )(?:in|within|after) ${COUNT} (?:hours?|days?|weeks?|fortnights?|months?|years?))\b`, 'i');
 
+// A text without one harmless phrase. It goes only where the rest of the text, as written, holds no duty, nothing still to do, no
+// day and no wait; a step there is found by isPart. Names in brackets go only where they are names: no step, no sentence and
+// no word on the owner, and not each of them a word of a step ("click budget" beside another name is one). The failures this
+// prevents: "The new build must be installed on a phone." and "These checks (buy a lamp) now run." went silent with the phrase
+// that showed the ask (#1808 row 331), as did "If you do not sign in again, you won't see any change." (row 353).
+const holds = words => minds(words) || isLeft(words) || DAY.test(words) || WAITS.test(words);
+const areNames = words => !holds(words) && !WITH_THEM.test(words) && !piecesOf(words).some(piece => orders(piece) || (/\S\s+\S/.test(piece) && opens(piece))) && !piecesOf(words).every(piece => instructs(piece));
+const without = (text, [span, word, names]) => {
+  const gone = text.match(span);
+  return !gone || holds(text.replace(span, ' ')) || (names && !gone.every(areNames)) ? text : text.replace(span, word);
+};
+const plainOf = text => HARMLESS.reduce(without, NAMES.reduce((left, [span, word]) => left.replace(span, word), text));
+
 // A sentence of a notice with what is harmless in it taken out. One with a part that is no statement stays as it is, and so
 // does a change with a duty or a day in it, and one that something is waited for in. The failures this prevents: "The lamp no
 // longer works, order bulbs.", "The old link no longer works after Friday." and "Until the app is restarted, you won't see any
 // change." were named for "no longer" and "you won't see" alone, and went silent with them (#1808 row 353).
 function withoutHarmless(sentence) {
   const left = withoutBack(sentence);
-  let plain = left;
-  for (const [span, word] of HARMLESS) plain = plain.replace(span, word);
-  if (!LOOKS.test(plain)) plain = plain.replace(ON_A_SCREEN, 'on a screen');
-  if (!WAITS.test(plain)) plain = plain.replace(UNSEEN, 'nothing changes').replace(SEEN, 'It shows');
+  let plain = plainOf(left);
+  if (!LOOKS.test(plain)) plain = without(plain, ON_A_SCREEN);
   let told = plain;
   for (const [span, word] of CHANGE) told = told.replace(span, word);
   if (HOLDS.test(told) || (told !== plain && (minds(told) || DAY.test(plain)))) return left;
@@ -134,7 +148,7 @@ const THEY_LANDED = /\b(?:(?:landed|merged) (?:on|with|by) your (?:\p{L}+ )?(?:t
 // Whether what a line says from there on ("PR 9 is open, and the invoice is due on 3 January.") asks the owner, gives a day, waits for
 // something that is no work, or goes on with something that is none. What PR 9 changed, behind "PR 9 merged:", is its own.
 function speaksOfMore(text, landed) {
-  const plain = HARMLESS.reduce((left, [span, word]) => left.replace(span, word), text).replace(THEY_LANDED, '');
+  const plain = plainOf(text).replace(THEY_LANDED, '');
   if (DAY.test(plain) || WITH_THEM.test(plain)) return true;
   const parts = piecesOf(sentencesOf(plain)[0]);
   if (parts.some(part => part.split(HELD_FOR).slice(1).some(wait => !staysOnWork(wait)))) return true;

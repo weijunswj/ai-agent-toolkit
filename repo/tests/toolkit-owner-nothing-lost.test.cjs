@@ -134,6 +134,14 @@ const PLACES = {
     [landed('Bus stops no longer jump on the map.'), 'silent', 'silent'], [landed('Compass marks no longer turn.'), 'silent', 'silent'], [landed('Regress runs no longer count.'), 'silent', 'silent'], [landed('Focus no longer jumps to the top.'), 'silent', 'silent'],
     [landed('Business cards show the title instead of the number.'), 'silent', 'silent'], [landed('Progress is shown as a bar instead of a number.'), 'silent', 'silent'], [landed('Lists no longer jump.'), 'silent', 'silent'],
   ],
+  'a harmless phrase beside or around an ask (row 331)': [
+    // The ten steps that the first review of PR 2531 found silent, and others of their kinds.
+    ...['The new build must be installed on a phone.', 'The release has to be opened once on a phone.', 'Toolkit must be set up on a computer by hand.', 'The plan must be read on a computer.', 'Two checks (open the page and tap Save) are left.', 'Both tests (restart the app and sign in) are open.', 'Two jobs (pay the bill and water the plants) are open.', 'You now see the bill to pay.', 'You now see one thing left to do.',
+      'The list on a phone waits until the form is in.', 'The list shows on a phone, and two lamps are left.', 'The lid is still to be closed, and the list shows on a phone.', 'The list shows on a phone after you pay.', 'The list, which ends tomorrow, shows on a phone.', 'Its two checks (buy a lamp) now run.', 'Its two checks (buy bulbs) now run.', 'Both tests (the form needs a signature) pass.', 'Its two checks (the form is yours) now pass.', 'Its two checks (pay by Friday) now pass.',
+      'You now see two boxes to tick.', 'You now see which lamp is broken.', 'You now see it after a restart.', 'You now see one line: pay it.', 'The hold let it through without a card, and the form is still to be signed.', 'It asks every computer for Toolkit 3.1.0 by hand.'].map(text => [landed(text), 'named', 'named']),
+    ['**PR 9 landed:** the page is faster. Undo it and tell me.', 'named', 'named'], ['**Landed:** PR 8. Revert it and ask me.', 'named', 'named'], ['**Landed:** PR 8. To undo it, tell me to revert PR 8 and tell me the code.', 'named', 'named'], ['**Landed:** PR 8. Tell me and undo it.', 'named', 'named'],
+    ...['Its two checks (click budget and `lint`) now run once per commit.', 'You now see the title of each task.', 'The title shows on a phone.', 'Its two checks (lamps and night) now pass.'].map(text => [landed(text), 'silent', 'named']), ['**Landed:** PR 8. Just tell me to undo it.', 'silent', 'named'],
+  ],
   'a line that starts with a pull request (row 353)': [
     [beside('- PR 9 is open: the last tap is yours.'), 'named', 'silent'], [beside('- PR 9 is open, and the last tap is yours.'), 'named', 'silent'], [beside('- PR 9 is on hold: the invoice is due on 3 January.'), 'named', 'silent'],
     [beside('- PR 9: the last tap is yours.'), 'named', 'silent'], [beside('- [PR 9](https://example.com/9) is open: the hall is dark.'), 'named', 'silent'], [beside('- PRs 8 and 9 are open: the hall is dark.'), 'named', 'silent'],
@@ -167,7 +175,7 @@ const PLACES = {
   ],
 };
 for (const [place, replies] of Object.entries(PLACES)) test(`red-first: ${place}`, () => {
-  assert.deepEqual(replies.filter(([reply, right]) => word(reply) !== right), []);
+  assert.deepEqual(replies.filter(([reply, right]) => word(reply) !== right).map(([reply]) => reply), []);
 });
 
 test('red-first (rows 353, 354): the turn end itself names the ask and lets the heading pass', t => {
@@ -184,6 +192,7 @@ test('red-first (rows 331, 364): the turn end lets the notice of PR 2528 pass, a
   for (const [reply, right] of [
     [notice, 'passes'], ['PR 8 landed by itself: the lamp is steadier. To undo it, tell me to revert PR 8.', 'passes'], ['PR 8 landed: the lamp is steadier. Live is unchanged; to undo it, revert merge commit `0123abc`.', 'passes'],
     [`${notice}\n- PR 9 is open.`, 'passes'], [`${notice}\n- PR 9 is merged after your tap.`, 'STEP_UNCLEAR'], [`${notice}\n- PR 9 is open, and the invoice is due on 3 January.`, 'STEP_UNCLEAR'],
+    ...['The new build must be installed on a phone.', 'Two checks (open the page and tap Save) are left.', 'You now see the bill to pay.'].map(step => [notice.replace('themselves.', `themselves. ${step}`), 'STEP_UNCLEAR']), ['**PR 8 landed:** the page is faster. Undo it and tell me.', 'STEP_UNCLEAR'],
     [notice.replace('themselves.', 'themselves. Sign in again.'), 'STEP_UNCLEAR'], ["PR 8 landed: the lamp is steadier. It isn't live until Wednesday's update. To undo it, revert that merge.", 'STEP_UNCLEAR'],
   ]) assert.equal(outcomeOf(fx.end(`${needs(SIGN.replace('**Sign', '**N1: Sign'))}\n\n${reply}`)), right, reply);
 });
@@ -398,6 +407,31 @@ const BREAKS = {
     ['what staff do, and an order', () => word(landed('A lamp that staff move or copy keeps its place, so sign the form.')), 'named'],
     ['what they see is a wait', () => word(landed('You now see it once you restart the app.')), 'named'],
     ['"tell me" for something else', () => word('**Landed:** PR 8. Tell me to revert the setting on the phone.'), 'named'],
+  ],
+  'a phrase goes where nothing beside it is asked (without, holds)': [
+    ['plain: a duty far in front', () => word(landed('The lid must be shut, or the list no longer shows on a phone.')), 'named'],
+    ['a second ask behind two phrases', () => word(landed('The title shows on a phone and on a tablet, so order the card.')), 'named'],
+    ['a second one open: in the next sentence', () => word(landed('The title shows on a phone. Two lamps are left at the shop, call them.')), 'named'],
+    ['a wait behind the phrase', () => word(landed('The title shows on a phone when the router is reset.')), 'named'],
+    ['a day in front', () => word(landed('From 3 January the title shows on a phone.')), 'named'],
+    ['accepted gap: a thing with no duty, step, day or wait is told of anything', () => word(landed('The title shows on a phone, and the bill is unpaid.')), 'silent', 'named'],
+    ['right: only the phrase', () => word(landed('The title is larger on a small phone.')), 'silent', 'named'],
+  ],
+  'names in brackets are no steps (areNames)': [
+    ['plain: an order with an article', () => word(landed('Both lamp checks (shut the lid) now pass.')), 'named'],
+    ['a second ask behind a name', () => word(landed('Both lamp checks (pay the bill and lint) now pass.')), 'named'],
+    ['a second one open: the next bracket', () => word(landed('Both lamp checks (lint) now pass, and its two tests (shut the lid) pass.')), 'named'],
+    ['every part reads as a step', () => word(landed('Both lamp checks (pay and sign) now pass.')), 'named'],
+    ['a sentence of its own', () => word(landed('Both lamp checks (it waits for the bank) now pass.')), 'named'],
+    ['accepted gap: words that nobody can tell from the name of a check', () => word(landed('Both lamp checks (ring Alice) now pass.')), 'silent', 'named'],
+  ],
+  'an older copy updates by itself, and once may be a count (NAMES, WAITS)': [
+    ['plain: a duty beside it', () => word(landed('Older copies must update first, and the lid must be shut.')), 'named'],
+    ['a second ask behind it', () => word(landed('Older copies must update before they can write, so ring Alice.')), 'named'],
+    ['a second one open: two duties of copies, one by hand', () => word(landed('Older copies must update first, and older copies must update by hand.')), 'named'],
+    ['"once" with something to wait for', () => word(landed('The title shows on a phone once the lid is shut.')), 'named'],
+    ['"once" behind a count', () => word(landed('The title loads once and shows on a phone once you pay.')), 'named'],
+    ['right: "once" as a count', () => word(landed('The title loads once and shows on a phone.')), 'silent', 'named'],
   ],
   'a line on another pull request stays with its work (staysOnWork, THEY_LANDED)': [
     ['plain: something that waits, in brackets', () => word(beside('- PR 9 is open (the form is unsigned).')), 'named', 'silent'],

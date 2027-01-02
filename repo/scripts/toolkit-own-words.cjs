@@ -206,7 +206,9 @@ function isOwnWords(line, { asked = false, after = false, landed = false } = {})
 
 // ---- headings ----
 
-const FOR_THEM = /\b(?:by|for|from|on|to) you\b|\byours?\b|\byou (?:can|must|need|have|should|do)\b|\bto (?:be|do|read|sign|pay|check|finish|fix|test|review|merge|run|close)\b|\bnot (?:yet )?(?:done|finished|closed)\b|\byou\W*$|\b(?:undone|left|owed|need(?:ed|s)?|asks?)\b/i;
+// What is still to be done, whoever does it.
+const LEFT = /\bto (?:be|do|read|sign|pay|check|finish|fix|test|review|merge|run|close)\b|\bnot (?:yet )?(?:done|finished|closed)\b|\b(?:undone|left|owed)\b/i;
+const FOR_THEM = new RegExp(String.raw`\b(?:by|for|from|on|to) you\b|\byours?\b|\byou (?:can|must|need|have|should|do)\b|\byou\W*$|\b(?:need(?:ed|s)?|asks?)\b|${LEFT.source}`, 'i');
 // Work that a heading alone says is the controller's; "Tasks:" and "Checks:" may be anybody's.
 const OVER_WORK = /\b(?:PRs?|pull requests|builds|builders?|reviews|reviewers?|lanes|slots|sessions|chats|trains?|CI)\b|(?<!\w)#\d+/i;
 // What another heading stands over: 'question', 'mine' (the controller's own doings, "My next steps:"), 'report' ("Running
@@ -271,7 +273,8 @@ const staysOnWork = text => goesOn(text) || (OUTCOME.test(text) && !NAMES_THING.
 const orders = text => ORDERS.test(text);
 const opens = text => OPENS.test(text);
 const minds = text => DUTY.test(text);
+const isLeft = text => LEFT.test(text);
 // Whether a sentence is a plain statement, with nothing in it for the owner to do, answer or know by heart.
 const tellsOnly = sentence => !sentence.includes('?') && isStatement(sentence.replace(/[.!]\W*$/, ''));
 
-module.exports = Object.freeze({ headingKind, instructs, isAfterList, isBlank, isForOwner, isOwnWords, mayAsk, minds, opens, orders, questionsOf, staysOnWork, tellsOnly, unmarked });
+module.exports = Object.freeze({ headingKind, instructs, isAfterList, isBlank, isForOwner, isLeft, isOwnWords, mayAsk, minds, opens, orders, questionsOf, staysOnWork, tellsOnly, unmarked });
