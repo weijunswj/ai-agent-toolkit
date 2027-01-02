@@ -39,7 +39,7 @@
 const path = require('node:path');
 const { isDeepStrictEqual } = require('node:util');
 const { NumberedFiles } = require('./toolkit-numbered-files.cjs');
-const { needsYouLists, partsOf, unreadHeadings } = require('./toolkit-needs-you-list.cjs');
+const { needsYouLists, otherLists, partsOf, unreadHeadings } = require('./toolkit-needs-you-list.cjs');
 const merges = require('./toolkit-needs-you-merge.cjs');
 const { isBlank, isOwnWords, tellsOnly } = require('./toolkit-own-words.cjs');
 const { ownerFormat } = require('./toolkit-owner-format.cjs');
@@ -156,6 +156,9 @@ function keptElsewhere({ parts, title, bare }, starts) {
   return POINTS_AT_BOX.test(bare.slice(title.length).replace(/^[\s:.]+/, '')) || questionsIn(list).some(ask => ask.whole || ask.choose) || starts.has(parts);
 }
 
+// What an item says when nothing is asked ("Nothing right now.").
+const NO_STEP = /^\W*(?:nothing|none|nobody|no (?:steps?|actions?|one))\b(?!.*\b(?:but|except|besides|other than|else|more)\b)[^.;:]*\W*$/i;
+
 // The items of a reply's Needs you list that no other check keeps, each with `as`, how it is one of `held`, the owner
 // steps programme state holds for `repository` (heldAs); and the steps among them.
 function itemsIn(reply, held, repository) {
@@ -255,7 +258,8 @@ class OwnerSteps {
   // be kept ({ step, why }); `taken`, those held aside that no stop has named yet, `summed`, those that are a merge
   // with its summary, and `aged`, the old ones on the list that none has; `replaced`, words that went for new or fewer
   // ones and that no stop has named yet ({ number, words }); `untold`, the steps all these are of (told); `thinner`, merges it shows with less than was kept; `blanks`, a merge's item that still has some ({ title, blanks });
-  // and what of the reply may be the owner's and is in no step: `aside`, lines after a list, and `headings`, those not read as its heading.
+  // and what of the reply may be the owner's and is in no step: `aside`, lines after a list, `headings`, those over a list
+  // that is not read.
   atTurnEnd({ reply, held = [], needsYou = false }) {
     const failed = this.settle(held);
     // With what programme state holds not known, a copy of it is the owner's to see.
@@ -306,7 +310,7 @@ class OwnerSteps {
       dropped: needsYou ? missing.filter(entry => known.has(entry.number)) : [],
       summed: all.elsewhere.filter(merges.isMerge),
       aside: needsYouLists(reply).flatMap(found => found.aside),
-      headings: unreadHeadings(reply),
+      headings: [...new Set([...unreadHeadings(reply), ...otherLists(reply).filter(({ list }) => itemsIn(list, null, this.#repository).some(item => !NO_STEP.test(item.bare))).map(({ heading }) => heading)])],
     };
   }
 

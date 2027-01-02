@@ -1,7 +1,7 @@
 'use strict';
 
 // What the owner must do or know is never lost or shortened in silence, and a right reply is never sent back (#1808 rows
-// 331, 332, 346 to 350 and 353 to 355, December 2026). Through the real turn-end check of a controller's chat, with replies made up
+// 321 to 323, 331, 332, 346 to 350, 353 to 355 and 364, December 2026 and January 2027). Through the real turn-end check of a controller's chat, with replies made up
 // in the shape of real ones.
 //
 // `right` is the answer, written before the run; `main` is what main gave before this change (bc3b85a), where it differs.
@@ -18,6 +18,7 @@ const { needsYouLists } = require(path.join(ROOT, 'repo/scripts/toolkit-needs-yo
 const { OwnerSteps, lineOf } = require(path.join(ROOT, 'repo/scripts/toolkit-owner-steps.cjs'));
 const merges = require(path.join(ROOT, 'repo/scripts/toolkit-needs-you-merge.cjs'));
 const { heldAs } = require(path.join(ROOT, 'repo/scripts/toolkit-owner-held-steps.cjs'));
+const { NOW, SESSION, iso } = require(path.join(ROOT, 'repo/tests/support/owed-check-fixture.cjs'));
 const { controller } = require(path.join(ROOT, 'repo/tests/support/owner-lists-fixture.cjs'));
 const { gapsIn } = require('./support/merge-item.cjs');
 
@@ -169,6 +170,27 @@ test('red-first (rows 353, 354): the turn end itself names the ask and lets the 
   ]) assert.equal(outcomeOf(fx.end(`${needs(SIGN.replace('**Sign', '**N1: Sign'))}\n\n${reply}`)), right, reply);
 });
 
+// ---- rows 321 to 323: what the owner is asked outside the list ----
+
+const box = (ask, ...labels) => ({ type: 'assistant', sessionId: SESSION, timestamp: iso(NOW), message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_box', name: 'mcp__ccd_turn__wrap_up', input: { ask, actions: labels.map(label => ({ label })), recap: 'x' } }] } });
+// What the stop of a chat says of a reply, or ''. `asked` is the app's box before it.
+const stopOf = (fx, reply, asked = null) => fx.end(reply, {}, asked).output?.reason ?? '';
+const COLOUR = '**Question: Which colour?**\n   - **A. Red (my pick):** it stands out.\n   - **B. Blue:** it is calm.';
+const READ = 'is not read as the heading of a Needs you list';
+
+// [heading, whether it stands over what waits on the owner].
+const HEADINGS = [
+  ...['**Waiting on you:**', 'Still waiting on you:', '**\u23f3 Waiting on you**', '## Waiting on you', 'Two things are still waiting on you:', '**What waits for you:**', '## Merges waiting on you', '**Waiting for the owner:**', '**Your steps:**', '**Your next steps**', '## Your steps (2)', '**Your two tests**', '**Your turn:**', '**Still needs you:**', '**Needs your OK, best first**',
+    '**For you:**', '## Next for you', '**Left for you, in order**', '**Three things for you:**', '**Owner steps:**', '**What I need from you:**', '**What you need to do:**', '**Over to you:**', '**Waiting on your answer:**', '**Awaiting you:**', '**What is left for you:**', '**Things I need you to do:**', '**Please do these:**', '## Where your input is still needed'].map(heading => [heading, true]),
+  ...['**What I did for you:**', '**Waiting on the builder:**', '**What you said:**', '**My next steps:**', '**Waiting on CI:**', '**What you get:**', '**Done for you:**', '**Nothing is waiting on you:**', '**Your answers:**', '**Your decisions today**', '**For you to know:**', '**Since your last message:**', "**What you'll see:**", '**Reminders when something waits on you**', "**While you're away:**"].map(heading => [heading, false]),
+];
+test('red-first (row 323): a list for the owner under another heading is named, each heading alike, and one that is not theirs is not', t => {
+  const fx = controller(t);
+  for (const [heading, theirs] of HEADINGS) for (const list of ['1. **Sign in to the store:** open store.example.com.', '- Sign in to the store.\n- Order a lamp.']) {
+    assert.equal(stopOf(fx, `The build is done.\n\n${heading}\n${list}`).includes(READ), theirs, `${heading} ${list}`);
+  }
+});
+
 // A word is read once from its first letter, whatever its letters are: an accented one is no mark in front of it.
 test('red-first (row 355): one word of 60,000 letters is read in time', () => {
   for (const letters of ['a', 'ab', 'ass', 'ing', '\u00e9']) for (const shape of [text => text, landed, text => under(HEAD, text)]) {
@@ -272,10 +294,39 @@ function heldWith(title, change = text => text) {
 
 // ---- the break list ----
 
+// Which of the three faults of rows 321 to 323 the stop of a new chat tells, or ''.
+const ASKS = 'no list holds what you ask behind the last step', BOXLESS = 'points at a button or a card, and this turn shows none', POINTER = '**Pick the colour:** tap a button below.';
+const heard = (t, reply, asked) => { const said = stopOf(controller(t), reply, asked); return [READ, ASKS, BOXLESS].filter(fault => said.includes(fault)).join(' + '); };
+const behind = words => `${needs(SIGN)}\n\n${words}`;
+
 // Each place in this change that lets something through, leaves it out, marks it done or takes two things as the same,
 // with new inputs that meet its condition as written and must still be named, shown or kept apart: plain, a second ask
 // behind it, a second one open, its read failed. The right answer came first: [what, run, right, main where it differs].
 const BREAKS = {
+  'a heading is not read as one over what waits on the owner (isForOwner)': [
+    ['plain: another word for it', t => heard(t, '**Blocked on you:**\n- Sign the form.'), READ, ''],
+    ['a second heading behind a quiet one', t => heard(t, '**What you get:**\n- A lamp.\n\n**Your jobs:**\n- Sign the form.'), READ, ''],
+    ['a second one open: with a count and a remark', t => heard(t, '### 2 things for you (no rush)\n1. Sign the form.\n2. Order a lamp.'), READ, ''],
+    ['its words are cut off by a mark', t => heard(t, '**Waiting on you \u2013 before noon:**\n- Sign the form.'), READ, ''],
+    ['right: over what somebody else waits for', t => heard(t, '**Waiting on the shop:**\n- The lamp.'), ''],
+  ],
+  'a list under such a heading is none (otherLists)': [
+    ['plain: two lines of words between', t => heard(t, '**Waiting on you:**\n\nBoth are short.\n\nTake your time.\n\n1. Sign the form.'), READ, ''],
+    ['a second list behind the one a Needs you list holds', t => heard(t, `**Waiting on you:**\n1. ${SIGN}\n\n**What changed:** the lamp.\n\n**Your steps:**\n1. Order a lamp.`), READ, ''],
+    ['right: one right under a Needs you list is kept as its next step', t => { const fx = controller(t); fx.end(`${needs(SIGN)}\n\n**Your steps:**\n1. Order a lamp.`); return listed(fx).some(line => /Order a lamp/.test(line)); }, true],
+    ['a second one open: under an item that is the heading', t => heard(t, '- **Waiting on you:**\n  - Sign the form.\n- **Done:** the lamp.'), READ, ''],
+    ['the first item holds nothing, the next one does', t => heard(t, '**Waiting on you:**\n- Nothing for the lamp.\n- Sign the form.'), READ, ''],
+    ['right: the heading stands between Needs you and its items', t => heard(t, `**Needs you:**\n\n**Your steps:**\n1. ${SIGN}`), ''],
+    ['right: the list of the next bullet is another one', t => heard(t, '- **Waiting on you:**\n- **Done:** the lamp.'), ''],
+  ],
+  'an item there asks nothing (NO_STEP, keptElsewhere)': [
+    ['plain: nothing but one thing', t => heard(t, '**Waiting on you:**\n- Nothing except the signature.'), READ, ''],
+    ['a second ask behind it', t => heard(t, '**Waiting on you:**\n- Nothing today; sign the form on your way out.'), READ, ''],
+    ['a second one open, behind a question that is kept', t => heard(t, `**Waiting on you:**\n1. ${COLOUR}\n2. Sign the form.`), READ, ''],
+    ['a question with no choices', t => heard(t, '**Waiting on you:**\n- Shall I order the lamp?'), READ, ''],
+    ['right: nothing at all', t => heard(t, '**Waiting on you:**\n- Nothing right now.'), ''],
+    ['right: a question that is kept', t => heard(t, `**Waiting on you:**\n1. ${COLOUR}`), ''],
+  ],
   'the lines of a notice are passed over (noticeAt)': [
     ['plain: an order in the line under it', () => word(`${landed('It is faster.')}\nRing Alice about it.`), 'named'],
     ['a thing with no order in it', () => word(`${landed('It is faster.')}\nThe hall is dark.`), 'named'],

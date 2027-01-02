@@ -216,6 +216,24 @@ function headingKind(line) {
   if (/\b(?:I|my|we|our|(?:next|new|other) controller)\b/i.test(words)) return 'mine';
   return HEADS.test(words) || OVER_WORK.test(words) ? 'report' : 'plain';
 }
+// A heading over what waits on the owner, in other words than "Needs you" ("Waiting on you", "Your steps", "What I need from
+// you"). One of these is all it says, but for a few words in front, a time behind, and what stands in brackets or behind a
+// mark; "My next steps", "What you get" and "Done for you" are none.
+const COUNTED = String.raw`(?:(?:still|now|next|also|one|two|three|four|five|six|a|few|more|other|open|own|first|last|\d+) )*`;
+const THINGS = '(?:steps?|turn|move|tasks?|actions?|action items?|to[- ]?dos?|part|jobs?|tests?|checks?|things?|items?|calls?|decisions?)';
+const FOR_OWNER = [
+  String.raw`(?:(?!(?:nothing|nobody|none|no|when|if|until|why|how)\b)[\p{L}\d]+ ){0,5}?(?:waits?|waiting|pending|blocked|stuck|on hold|awaiting)(?: (?:on|for))? (?:you|the owner|your \p{L}+)`,
+  String.raw`${COUNTED}your ${COUNTED}(?!decisions?\b)${THINGS}`, String.raw`(?:the )?owner(?:'s)? ${COUNTED}${THINGS}`,
+  String.raw`(?:what(?: is|'s) )?${COUNTED}(?:${THINGS} )?(?:still |left |needed |owed |open )*(?:for|from|on|by|to) (?:you|the owner)(?: to do)?`,
+  String.raw`${COUNTED}needs? (?:you|your \p{L}+|the owner)`, String.raw`(?:what |${THINGS} )?(?:I|we) ${COUNTED}need (?:from you|of you|you to(?: do)?)`,
+  String.raw`(?:what |${THINGS} )?you ${COUNTED}(?:need to|have to|must|should|can|do)(?: do)?`, String.raw`where (?:you are|your \p{L}+ is) (?:still )?needed`,
+  '(?:please )?do (?:this|these)(?: please)?', 'over to you', 'up to you', 'yours',
+].map(shape => new RegExp(`^${shape}(?: (?:now|today|tonight|later|first|next|right now|from before|please|when you(?:'re| are) back))*$`, 'iu'));
+const HEADING_MAX = 120;
+function isForOwner(line) {
+  const said = unmarked(line).slice(0, HEADING_MAX).replace(/[\u2018\u2019]/g, '\'').replace(/^[^\p{L}\p{N}]+/u, '').split(/[:([,;]|\s[-\u2013\u2014]\s/)[0].replace(/[^\p{L}\p{N}]+$/u, '').replace(/\s+/g, ' ');
+  return FOR_OWNER.some(shape => shape.test(said));
+}
 // Whether a line that is not clearly the controller's own may be for the owner under a heading of that kind. A heading of
 // the controller's own covers a line about its work; one that gives a value, needs something or is about anything else may
 // still be the owner's ("**On hold:** the signature on the contract").
@@ -249,4 +267,4 @@ const minds = text => DUTY.test(text);
 // Whether a sentence is a plain statement, with nothing in it for the owner to do, answer or know by heart.
 const tellsOnly = sentence => !sentence.includes('?') && isStatement(sentence.replace(/[.!]\W*$/, ''));
 
-module.exports = Object.freeze({ headingKind, instructs, isAfterList, isBlank, isOwnWords, mayAsk, minds, opens, orders, tellsOnly, unmarked });
+module.exports = Object.freeze({ headingKind, instructs, isAfterList, isBlank, isForOwner, isOwnWords, mayAsk, minds, opens, orders, tellsOnly, unmarked });
