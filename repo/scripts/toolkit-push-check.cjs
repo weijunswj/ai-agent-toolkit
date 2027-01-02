@@ -331,7 +331,8 @@ function messageText(message, git, root) {
 
 // Whether a hook in this folder may change a commit's message: any of its two but the guard's own, which only reads it.
 function changesMessages(folder) {
-  return isFolder(folder) && fs.readdirSync(folder).some((name) => /^(?:prepare-)?commit-msg(?:\.exe|\.pre-personal-data-guard)?$/.test(name) && !workingText(folder, name).includes(require('../../skills/secure-ci-cd/scripts/install-personal-data-guard.cjs').HOOK_MARKER));
+  const { HOOK_MARKER } = require('../../skills/secure-ci-cd/scripts/install-personal-data-guard.cjs');
+  return isFolder(folder) && fs.readdirSync(folder).some((name) => /^(?:prepare-)?commit-msg(?:\.exe|\.pre-personal-data-guard)?$/.test(name) && !workingText(folder, name).includes(HOOK_MARKER));
 }
 
 const GUARD_CONFIG = '.github/personal-data-guard.json';

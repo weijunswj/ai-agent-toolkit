@@ -47,11 +47,12 @@ test('a new file that no git add names stops nothing, however large; one it take
     [chain('git add a.md', 'git add -u'), null],
     [chain('git add a.md', 'git -C sub add .'), /sub\/c\.md:1: an email address/],
     [chain('git add "sub/*"'), /sub\/c\.md:1: an email address/],
-    [chain('cd sub', 'git add C.md'), process.platform === 'win32' ? /sub\/c\.md:1: an email address/ : null],
+    // Windows takes a name in any letter case, so the check does too.
+    [chain('cd sub', 'git add C.md'), /sub\/c\.md:1: an email address/],
     [chain('git add a.md', 'git add sub/c.md'), /sub\/c\.md:1: an email address/],
     // Where the names are not certain, every new file counts.
     ...['git add -A', 'git add $FILES', 'git add *.md', 'git add /nowhere/a.md', 'git add . /nowhere/a.md'].map((add) => [chain(add), /\(personal data: not committed yet: dump\.sql is larger than 1 GB, more than the check reads; leave it out of the commit\)/]),
-    ['git add sub\\c.md; git commit -m "Change"; git push origin feature', /sub\/c\.md:1: an email address/, 'powershell'],
+    ...(process.platform === 'win32' ? [['git add sub\\c.md; git commit -m "Change"; git push origin feature', /sub\/c\.md:1: an email address/, 'powershell']] : []),
   ]) {
     const reason = refusal(command, repo, { shell });
     if (expected) assert.match(reason, expected, command); else assert.equal(reason, '', command);

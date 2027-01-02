@@ -77,7 +77,8 @@ test('a message counts as read only in the closed set of forms; in any other it 
     powershell: [
       ["git commit -m 'One'", ['One']],
       ['Set-Location sub; git commit -F msg.txt', ['sub/msg.txt']],
-      ["Get-Content a.md | Select-Object -First 1; git commit -F '.\\msg.txt'", ['msg.txt']],
+      ["Get-Content a.md | Select-Object -First 1; git commit -F './msg.txt'", ['msg.txt']],
+      ...(process.platform === 'win32' ? [["git commit -F '.\\msg.txt'", ['msg.txt']]] : []),
     ],
   };
   const PUT = 'a program or a variable puts text in it when the command runs';
