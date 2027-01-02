@@ -112,7 +112,8 @@ test('PR read refusals identify metadata or commits and timeout or HTTP status',
     // A fixed clock keeps each per-read timeout at exactly the 30 s deadline on a slow runner.
     const result = new IssueClosureGuard({ transport, repository: repo, now: () => 0 }).checkPullRequest(7, { head: SHA });
     assert.equal(result.status, 'unknown');
-    assert.ok(result.reason.includes(`GET ${endpoint} failed: ${failure === 'timeout' ? 'timeout (GitHub did not answer within gh\'s own time limit)' : 'HTTP 403'}`), result.reason);
+    assert.ok(result.reason.includes(failure === 'timeout' ? `ran out of its own time for this call while GET ${endpoint} was still waiting` : `GET ${endpoint} failed: HTTP 403`), result.reason);
+    assert.doesNotMatch(result.reason, /GitHub did not answer/);
   }
 });
 

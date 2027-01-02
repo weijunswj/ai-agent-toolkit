@@ -12,6 +12,7 @@ const hold = require('../../scripts/toolkit-merge-hold.cjs');
 const gate = require('../../scripts/toolkit-governance-gate.cjs');
 const train = require('../../scripts/toolkit-merge-train.cjs');
 const finder = require('../../scripts/toolkit-merge-train-finder.cjs');
+const { LateTries } = require('../../scripts/toolkit-landing-reads.cjs');
 const { fixture, built } = require('./merge-train-fixture.cjs');
 const { LOGIN, NEWEST, signedIn } = require('./own-account-github.cjs');
 const { DEFAULT_CONFIG } = require('../../scripts/toolkit-risk-tier.cjs');
@@ -142,7 +143,7 @@ function make({ paths, tiers, asks = undefined, carried = false, stacked = false
 function judged(s, { host = 'claude', session = SESSION, options = {} } = {}) {
   gate.startSession({ session_id: session, source: 'startup', cwd: s.f.repo }, { registryOptions: s.f.opts.registryOptions, environment: {}, host });
   const input = { cwd: s.f.repo, session_id: session, tool_name: 'Bash', tool_input: { command: `gh pr merge 50 --merge --match-head-commit ${s.head}` } };
-  return hold.decide(input, { registryOptions: s.f.opts.registryOptions, environment: {}, host, transport: s.transport, reviews: () => finder, ...options })?.deny || null;
+  return hold.decide(input, { registryOptions: s.f.opts.registryOptions, environment: {}, host, transport: s.transport, reviews: () => finder, lateTries: LateTries.of, ...options })?.deny || null;
 }
 const waits = (s, expected, message) => { for (const host of HOSTS) { const text = judged(s, { host, session: `${SESSION}-${host}` }); assert.ok(text, `${host}: ${message || 'the merge went through'}`); assert.match(text, expected); } };
 const lands = (s, message) => { for (const host of HOSTS) assert.equal(judged(s, { host, session: `${SESSION}-${host}` }), null, `${host}: ${message || 'refused'}`); };

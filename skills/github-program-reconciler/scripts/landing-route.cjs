@@ -11,7 +11,8 @@
 //
 // The rule, by main's state:
 //   - Main free (its required checks done, nothing landing), no open train: one ready pull request
-//     merges alone (LAND_ALONE); two or more ready at once go as one train on main (TRAIN_NEW).
+//     merges alone (LAND_ALONE); two or more ready at once go as one train on main (TRAIN_NEW), but one that can
+//     merge as it is (`asItIs`) goes first, alone, and the rest after it: a train would only have it wait for a new CI run.
 //   - Main busy with its required checks after a merge, no open train: even one ready pull request
 //     starts a train on main (TRAIN_NEW); later ready ones board it.
 //   - A lone landing in flight (an open pull request that carries its own version bump, with a required
@@ -34,7 +35,7 @@
 //     start the next train behind it (STACK_ONTO). A full train boards none and the rest start the next train (`later`).
 //   - With an open train, a lone landing in flight is not looked at: the train rules hold (a rare case).
 //
-//   landingRoute({ branch, mainRunning, lone, trains, ready, maxMembers, nextTrain })
+//   landingRoute({ branch, mainRunning, lone, trains, ready, maxMembers, nextTrain, asItIs })
 //     branch       the default branch's name
 //     mainRunning  whether main's required checks are running at its head
 //     lone         the pull request numbers landing alone now (see above), any order
@@ -45,6 +46,8 @@
 //     ready        the ready pull request numbers, in the order they board
 //     maxMembers   a train's cap
 //     nextTrain    start the next train behind the last one instead of joining it
+//     asItIs       optional (a reader that does not look leaves it out): whether a ready one holds main's newest
+//                  commit and needs no version bump, asked only where two are ready and main is free
 //   returns { main, route, tip, others, board, later, wait_for }
 //     main      'free', 'running' (main's required checks) or 'lone' (a lone landing in flight)
 //     route     NONE (nothing ready), LAND_ALONE, TRAIN_NEW, JOIN, STACK_ONTO or WAIT_FOR
@@ -146,7 +149,7 @@ function theirLandings(trains) {
   return trains.filter(train => train.ours !== true && train.draft !== true).map(train => train.pr).sort((a, b) => a - b);
 }
 
-function landingRoute({ branch, mainRunning = false, lone = [], trains = [], ready = [], maxMembers, nextTrain = false }) {
+function landingRoute({ branch, mainRunning = false, lone = [], trains = [], ready = [], maxMembers, nextTrain = false, asItIs = () => false }) {
   if (!Number.isInteger(maxMembers) || maxMembers < 1) throw new TypeError('landingRoute needs a train cap');
   const { tip, others } = stackTip(trains);
   const waiting = tip ? [] : [...new Set(lone)].filter(Number.isInteger).sort((a, b) => a - b);
@@ -155,7 +158,8 @@ function landingRoute({ branch, mainRunning = false, lone = [], trains = [], rea
   if (!ready.length) return out('NONE', [], []);
   if (waiting.length) return out('WAIT_FOR', [], [...ready], { wait_for: waiting[0] });
   if (!tip) {
-    if (ready.length < 2 && main === 'free') return out('LAND_ALONE', [...ready], []);
+    const first = main === 'free' && (ready.length < 2 ? ready[0] : ready.find(asItIs));
+    if (first) return out('LAND_ALONE', [first], ready.filter(pr => pr !== first));
     return out('TRAIN_NEW', ready.slice(0, maxMembers), ready.slice(maxMembers));
   }
   const open = !nextTrain && !tip.closed && (tip.base !== branch || Boolean(tip.new_head) || (mainRunning && !tip.green));

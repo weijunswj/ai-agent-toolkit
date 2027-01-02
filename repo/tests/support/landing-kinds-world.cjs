@@ -15,7 +15,7 @@ const { LiveFacts } = require('../../scripts/toolkit-merge-train-finder.cjs');
 const { DEFAULT_CONFIG } = require('../../scripts/toolkit-risk-tier.cjs');
 const { fixture } = require('./merge-train-fixture.cjs');
 const checkFacts = require('./check-facts.cjs');
-const { facts, green } = require('./landing-facts.cjs');
+const { facts, green, movedOn } = require('./landing-facts.cjs');
 
 const LIST = [{ words: 'Who can sign in', paths: ['auth/**'] }];
 const PROGRAMME = '.github/toolkit-programme.json';
@@ -39,14 +39,16 @@ function world(t, { list = LIST } = {}) {
   let made = 0;
 
   // GitHub now: `ready` and `lone` as landing-facts.cjs takes them, `open` the open trains by number, `comments` more
-  // comments by number, `checks` the runs at an open train's head by number, `edit` a last change to the facts.
-  const live = ({ ready = [], open = [], comments = {}, checks = {}, main, lone = [], edit = () => {} } = {}) => {
+  // comments by number, `checks` the runs at an open train's head by number, `moved` true where main has moved on, so none can
+  // merge as it is, `edit` a last change to the facts.
+  const live = ({ ready = [], open = [], comments = {}, checks = {}, main, lone = [], moved = false, edit = () => {} } = {}) => {
     // A member stays open, and keeps its review, while its train is.
     const aboard = open.flatMap(number => trains.get(number).members).filter(pr => !ready.includes(pr));
     const file = facts(f, { ready, lone, main, waiting: aboard, heads: { ...heads, ...Object.fromEntries([...trains].map(([pr, entry]) => [pr, entry.head])) },
       trains: open.map(pr => ({ pr, tail: 'UAT: NOT_REQUIRED (internal)', ...trains.get(pr) })), changed: Object.fromEntries([...ready, ...aboard].map(pr => [pr, [FILES[pr]]])) });
     const value = JSON.parse(fs.readFileSync(file, 'utf8'));
     value.main_head = f.git('rev-parse', 'main');
+    if (moved) value.main_head = movedOn(f.repo, value.main_head);
     value.contents = { [`${value.main_head}:${PROGRAMME}`]: f.git('show', `${value.main_head}:${PROGRAMME}`) };
     for (const pr of aboard) value.comments[pr] = verdict(heads[pr]);
     for (const [pr, more] of Object.entries(comments)) value.comments[pr] = [...(value.comments[pr] || []), ...more];

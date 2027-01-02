@@ -54,7 +54,7 @@ const GITHUB = /\(mergePullRequest\)|\bpull request (?:\S*#\d+ )?is not mergeabl
 const OTHERS = /\bToolkit: |\bmerge (?:hold|card|guard)\b|\bhook (?:error|denied|blocked|refused)|\b(?:Pre|Post)ToolUse\b|\bpermission\b[^\n]*\b(?:denied|declined|rejected|not granted)\b|\bauto[- ]mode\b|\buser (?:doesn't|does not|rejected|declined|denied)\b/i;
 // What bringing the base into a passed pull request takes (#1030 row 113): its head moves, and nobody said that this can
 // cost a review. The finder judges whether the PASS carries, as it does for the landing.
-const updateStep = (base, pr) => `bring ${base} into it and wait for its checks. That moves its head, so a delta review follows unless the merge train's find says its PASS carries (${new LandingCommands().train('find', `--pr ${pr}`)}); gh pr update-branch ${pr} makes a plain merge, and its --rebase makes new commits that no PASS carries over`;
+const updateStep = (base, pr) => `bring ${base} into it and wait for its checks. That moves its head, so a delta review follows unless the merge train's find says its PASS carries (${new LandingCommands().train('find', `--pr ${pr}`)}); gh pr update-branch ${pr} makes a plain merge, and its --rebase makes new commits that no PASS carries over. For a merge train run its catchup instead (${new LandingCommands().train('catchup', '--manifest <its manifest> --branch <its branch>')}) and push it`;
 // A reason in GitHub's words, and what comes next for it (a function takes the pull request's number).
 const REASONS = Object.freeze([
   [/\bstatus checks?\b|\bchecks? (?:\S+ ){0,4}(?:fail|expected|pending|in progress|not (?:passed|completed))/i, 'a check', 'get that check green first'],

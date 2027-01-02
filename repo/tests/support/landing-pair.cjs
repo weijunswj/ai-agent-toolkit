@@ -61,17 +61,18 @@ const SETTINGS = { 'no list': {}, 'a list': { list: ENTRY }, 'no list, a train o
 
 const REPO = { full_name: 'example/repo' };
 const trainOf = (head, member) => `## Merge train\n\n| Member | Reviewed head | Tier | Review |\n|---|---|---|---|\n| #${member} | \`${head}\` | NORMAL | x |\n\nUAT: NOT_REQUIRED (internal)\n`;
-const made = new Map(), mains = new Map();
+const made = new Map(), mains = new Map(), bases = new Map();
 let files = 0;
 // #50 and #60 (and what `more` opens beside them, as { number: { head, comments, body } }) as GitHub would give them. Gives the
 // merge hold's answer for #50, the merge step's own for any number, and what `find` says. `tiers`: what the reviews call #50 and #60.
 function together(stands, said, { list, train = false, mainRuns = false, tiers = [] } = {}, more = {}, change = () => {}) {
   const s = Object.assign(scene('normal'), { reviewer: LOGIN }), { f } = s;
-  if (!mains.has(list)) mains.set(list, listed(s, programme(list)).main);
-  const main = s.main = mains.get(list), key = `${stands} ${main}`;
-  if (!made.has(key)) made.set(key, (STANDS[stands] || stands)(f, main));
+  // Main moved on since, so none of them can merge as it is and go first.
+  if (!mains.has(list)) { bases.set(list, listed(s, programme(list)).main); mains.set(list, commit(f, bases.get(list), { 'newer.txt': 'newer\n' })); }
+  const base = bases.get(list), main = s.main = mains.get(list), key = `${stands} ${main}`;
+  if (!made.has(key)) made.set(key, (STANDS[stands] || stands)(f, base));
   const { top, other } = made.get(key), given = SAID[said](other);
-  const pulls = { 50: { head: top, comments: [review('PASS', 20, top)], body: PLAIN }, 60: { head: other, body: PLAIN, ...given }, ...(typeof more === 'function' ? more({ f, main, top, other }) : more) };
+  const pulls = { 50: { head: top, comments: [review('PASS', 20, top)], body: PLAIN }, 60: { head: other, body: PLAIN, ...given }, ...(typeof more === 'function' ? more({ f, main, base, top, other }) : more) };
   for (const [number, pull] of Object.entries(pulls)) Object.assign(pull, tiered({ ...pull, body: pull.body || PLAIN }, tiers[[50, 60].indexOf(Number(number))] || process.env.TIER || 'NORMAL'));
   at(s, top, []);
   s.open.push(...Object.entries(pulls).filter(([number]) => number !== '50').map(([number, { head }]) => ({ number: Number(number), headRefOid: head })));
@@ -122,7 +123,7 @@ const github = (rights = {}, change = () => {}) => facts => { Object.assign(fact
 const lands50 = (...more) => ({ top, main }) => ({ 50: { head: top, comments: [...PASS(top), ...more.map(make => make(top, main))] } });
 const said60 = (...more) => ({ other, main }) => ({ 60: { head: other, comments: [...PASS(other), ...more.map(make => make(other, main))] } });
 const both = (...each) => given => Object.assign({}, ...each.map(make => make(given)));
-const third = comments => ({ f, main }) => { const head = commit(f, main, { 'side.js': 'side\n' }); return { 61: { head, comments: comments(head) } }; };
+const third = comments => ({ f, base }) => { const head = commit(f, base, { 'side.js': 'side\n' }); return { 61: { head, comments: comments(head) } }; };
 const draft60 = edit(60, pull => { pull.draft = true; });
 const fail = head => asked(11, head), mateFail = head => review('FAIL', 11, head, 'teammate'), ourFail = head => review('FAIL', 12, head), ourPass = head => review('PASS', 12, head);
 const older = [(head, main) => review('FAIL', 11, main, 'teammate'), () => review('PASS', 12, LATER)];
