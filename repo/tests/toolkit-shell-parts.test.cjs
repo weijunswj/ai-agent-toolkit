@@ -74,6 +74,11 @@ test('a shell behind a program nobody knows is read however many options stand i
   assert.deepEqual(others(each(['tool pwsh', 'docker exec -i c pwsh'], options, ['$v', "'$input | iex'"]).map(([shell, more, script]) => `echo 'T' | ${shell} ${more} -c ${script}`), ALL), []);
   assert.deepEqual(others(["tool bash -e -u -x -v -o pipefail -c 'T'", "echo 'T' | tool bash -e -u -x -v -o pipefail -c 'cat | sh'"], ALL), []);
 });
+// The reader of documents asks of such a shell what the one reader says, and what the word behind the first option with a c says: each holds lines the other lets go.
+test('a text stored beside a shell is read by what both questions say of the shell', () => {
+  const store = shell => `cat > a <<'B'\nT\nB\n${shell}`; const given = shell => `<<B\nT\nB\n${shell}`;
+  assert.deepEqual(others(['pwsh /c /dev/stdin', 'powershell //c /dev/stdin', "sh -l { $_ | iex } '|' sh", 'bash -lc -c ./a', 'bash -c -e ./a', 'bash 3x -o pipefail', 'pwsh -c -Command ./a'].flatMap(shell => [store(shell), given(shell)]), ALL), []);
+});
 // A line of the same form that holds no act runs.
 test('a shell that runs its own script or file and not its input is left alone in bash', () => {
   const lines = ["echo 'T' | cmd //c more", "echo 'T' | cmd //d/s/c more", "'T' | pwsh /nologo f.ps1", "'T' | pwsh f.ps1 /c x", "echo 'T' | bash f.sh", "echo 'T' | bash -o x f.sh", "echo 'T' | su -c ls me", "echo 'T' | su --command ls me", "echo 'T' | iex -ov v 'ls'", "tool cmd /k dir; echo 'T' > f", "tool cmd /k dir; echo 'T' | tee x", "cat > n.md <<'B'\nT\nB\ncmd //c dir", "cat > n.md <<'B'\nT\nB\nsh -c 'env' sh"];
