@@ -28,6 +28,7 @@ const STEPS = Object.freeze({
   'cache-old': ({ attention, refreshLog }) => `Run ${attention}; if this stays, read why the background refresh fails in ${refreshLog}`,
   'programme-file': () => 'Check `.github/toolkit-programme.json` in this checkout with git status and git diff, and restore it',
   settings: ({ show }) => `Count the lanes in use by hand with ${show('--queue')}`,
+  'landing-steps': ({ show }) => `Before a start, look whether a pull request just let through still waits for its push, and count it beside ${show('--queue')}; such a note goes by itself within a day`,
   'task-page': ({ show }) => `Read that task with ${show('--issue <n>')} and check its rows by hand`,
   'desktop-files': () => 'Check this chat\'s side sessions with the app\'s session list, and archive the finished ones',
   builder: ({ record }) => `Check with the app's session list whether a builder sits idle on it; if a task owns the pull request, record its builder with ${record}`,
