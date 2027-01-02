@@ -52,6 +52,42 @@ test('red-first (row 331): the turn end sends back an order to undo a release, a
   assert.deepEqual(['The build is red. Revert that commit.', 'PR 9 landed: the page is faster. To undo it, revert the release.', '**PR 9 landed:** the page is faster.\n- To undo it, revert that merge.'].filter(text => isNamed(LIST + text)), []);
 });
 
+// The break list of that change: each place that lets words through, its plain case first, and then inputs made to get past it.
+// [words, whether the turn end names them].
+const on = said => `**PR 9 landed:** the page is faster. ${said}`, line = said => `**PR 9 landed:** the page is faster.\n- ${said}`;
+const BREAKS = {
+  'a thing behind its own words (BACK_WORDS)': [
+    [on(UNDO), false], [on('To undo it, revert the new release, patch PR 10.'), true], [on('Undo the landing / release PR 10.'), true], [on('To undo it, revert both merge commits.'), false], [on('To undo it, revert that version by train PR 10.'), true],
+  ],
+  'a commit by its own number is a name (BACK_WORDS)': [
+    [on('To undo it, revert the train, merge commit 0123abc4.'), false], [line('To undo it, revert that merge (commit 0123abc4).'), false], [line('Revert it and commit PR 10.'), true], [on('Undo it, merge commits of PR 10.'), true], [line('The bill is not paid; revert merge commit 0123abc4 and merge PR 10.'), true],
+  ],
+  'which reply is a landing notice (ANY_BACK, hasBack)': [
+    [line('To undo it, revert PR 9 and merge PR 10.'), true], [line('Your tap is next.\n- Revert it or set the version back.'), true], [line('The lease runs out soon.\n- Undo it & commit to main.'), true],
+    ['**Landed:** PR 9\n- It is faster.\n\nThe door code is with you; undo it, release PR 10.', true], ['**Merged PR 9 (#4) as 0123abc4:**\n- One box is unticked - revert it by merge PR 10.', true],
+  ],
+  'a second act is named outright (actsToo)': [
+    [line('Live is unchanged; revert it and merge PR 10.'), true], [line('The run is green (revert it and patch PR 10).'), true], [line('CI is green. Undo it, then revert it and merge both.'), true], [on(`The build is done: undo it and set PR 10 back. ${UNDO}`), true], [line('To undo it, revert that merge - or revert it and release PR 10.'), true],
+  ],
+  'a number in brackets is none (actsToo, plainOf)': [
+    [on('To undo it, revert PR 9 (merge 0123abc4).'), false], [line('To undo it, revert PR 9 (merge PR 10).'), true], [line('Revert it (merge commit 0123abc4) and merge PR 10.'), true], [line('The form is not signed; revert it (merge 0123abc4), release PR 10.'), true], [on('To undo it, revert PR 9 (merge 0123abc4) or train PR 10.'), true],
+  ],
+  // The last two are quiet as they were before (row 518): a second act in a bracket of its own, and a way back behind "so".
+  'the pieces of a sentence (backsIn, JOINTS)': [
+    [line('CI is green; to undo it, revert that merge.'), false], [line('CI is green, and revert it or commit it.'), true], [line('CI is green \u2014 undo it, merge main \u2014 your go is next.'), true], [line('CI is green: undo it (and merge PR 10).'), false], [line('CI is green, so undo it + release PR 10.'), false],
+  ],
+  'a told way back makes a notice (TOLD, hasBack)': [
+    [on('Tell me to revert it.'), false], [line('Tell me to revert it and merge PR 10.'), true], [line('Sign the form.\n- Tell me to revert it.'), true], [line('To undo it, tell me to revert PR 9 & release PR 10.'), true], ['PR 9 is open: pay the bill.\n- Tell me to revert it.', true],
+  ],
+  'the general reader, as before the row (UNDO_WORDS)': [
+    ['The build is red. Revert that commit.', false], ['The build is red. Undo both releases.', true], ['The build is red. Revert its patch on main.', true], ['Undo the new version.', true], ['PR 9 is green; undo each release by 10.', true],
+  ],
+};
+test('red-first, the break list of that change (row 331), at the turn end', t => {
+  const isNamed = turnEnd(t);
+  assert.deepEqual(Object.entries(BREAKS).flatMap(([place, rows]) => rows.filter(([words, right]) => isNamed(LIST + words) !== right).map(([words]) => `${place}: ${words}`)), []);
+});
+
 test('the answers asked here are those of the turn end, over a part of every kind', t => {
   const isNamed = turnEnd(t);
   const some = Object.keys(KINDS).flatMap(kind => noticesOf(kind).filter((_, at, all) => at % Math.ceil(all.length / 15) === 0));
