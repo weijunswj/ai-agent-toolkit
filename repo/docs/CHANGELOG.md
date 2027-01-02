@@ -1,5 +1,47 @@
 # Toolkit Changelog
 
+## 3.362.9
+
+### Fixed
+
+- **CI's comparison of the command checks with main sees more of what it is there to see:**
+  - It also asks about merges with an approval on record for that pull request, for another one or for none, and about closings that are allowed, each behind every kind of move to another folder. So a check that would let one land in the wrong repository is seen.
+  - The commands of main's own accepted differences are asked as well, and one that is taken out of the list is named, as a case taken out is.
+  - Two cases count as one only where they are the very same characters. A longer gap makes another case, and the one it replaces is named as taken out.
+- **A description answers a check only with what its page shows:** a line in a comment, a block of code, the value of an HTML tag or a link's title over several lines no longer counts, and a merge train's table is no longer read from there.
+- **A merge train names each member that did not answer:** for a difference the comparison found, for a fix a hook reads, or for a new hook test row that proves nothing. The train stays green for that; something lost stays red.
+- **The guard of the real update reports notes five rarer ways in which a test can write one.**
+
+## 3.362.8
+
+### Fixed
+
+- **An older brief that a chat quotes is never its order:** every line of a brief (`Gate:`, `Route:`, `Assignment:`, `Job:`, `Task:` and the others) is now read by one reader on both apps, at a chat's start, for each call it makes, in the turn-end lists and in the usage report. A line in a block of code or a comment counts nowhere, as before only for `Job:`, and nor does an older opening quoted there with its tags. The chat is told which lines were passed over, and so is the one who starts a chat whose brief only quotes a gate's lines.
+- **A note the app sets in is read whole:** a brief line behind a blank line in such a note was taken for quoted code. A message that is a block of code as a whole stays a quote.
+- **A review's own word is recorded:** a return block may now say `PASS` or `FAIL`, and every reader takes the same list of values. A block that is refused tells the controller which field was wrong and what counts there.
+- **A check of a chat's brief that breaks off is said:** the call then gets the answer the gate chat check gives when it cannot run. Before, it went on with no word.
+- **A bind or push that may still take holds its chat:** in some rare orders of events a second job got through. None was a way past the merge check. Once the call has ended and git's own note shows that it did not take, the chat is free again. Where nothing notes it, the chat stays with that job, unless the call was to send that branch alone and git said that it has none of that name, and still has none. The refusal names the way out.
+- **A call whose own answer says that it failed is not taken as done:** a skill that did not load is asked for again before a helper starts, and the board no longer shows a question that the app refused as one that waits.
+
+### Older copies must update
+
+- **Governed repositories raise min_toolkit to this release:** a recorded return may hold `PASS` or `FAIL`, which older copies refuse, so the turn-end record waits for `RETURN_RESULTS_READERS_SINCE`.
+
+## 3.362.7
+
+### Changed
+
+- **A pull request that can merge as it is no longer waits for a train:** of several ready ones, one that holds main's newest commit and needs no version bump lands first, alone, and the rest go next as before. One that another account failed, or that brings another ready one's work, goes with the train as before. `find` names the first of the queue.
+
+### Fixed
+
+- **A merge on a slow computer gets through on its next try:** where the landing check runs out of time, `find`'s answer from the last 10 minutes stands in for the long read of every other open pull request. One small read then asks again for its review, its checks, its head, main and any open train, and a change in one of them stops the merge.
+- **A slow computer no longer brings the merge card for a train that asks for nothing:** the merge is refused once with the words to run it again, and the next try goes on from what Git had answered. You are asked where work that needs you was read, where GitHub did not answer, or after two late tries in a row; where the landing check itself was late twice, the refusal names GitHub's own Merge button instead. A read stopped at its own 30 seconds counts as late too. No train lands without your yes before all of it was read.
+- **A check that ran out of time says so:** it no longer calls a pull request with a failed review "ready too" when the time ended on that question.
+- **Two pull requests at the very same commit are named before a train is built:** `find`, the merge check and `build` say to get a failed review of either answered, then close one or make it a draft.
+- **"Passed" is not said while the tests still run:** a required check that is the last job of its workflow shows nothing until every other job is done, and after ten minutes it was taken for one that does not run there. It now counts as running for as long as its own workflow has a run at that commit that waits or runs, in the landed check, the train finder, the programme update and the open pull request list. Which workflow a check belongs to is read from the default branch's workflow files.
+- **`join` prints its steps in the right order:** it updates the train's description before the wait for CI.
+
 ## 3.362.6
 
 ### Fixed

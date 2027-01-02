@@ -14,7 +14,8 @@
 // runs were all skipped or neutral) have finished or --wait
 // minutes (default 45; 0 reads once) have passed. A required check with no run yet counts as running for
 // ten minutes after the commit (issue-closure.cjs mainCheckMayStart: GitHub makes a push's check runs a
-// little after it lands); after that a check with no run there (one that runs on pull requests only) is
+// little after it lands), and for as long as its own workflow has a run there that is not finished
+// (required-checks.cjs checkResults), when a pass is not said either; after that a check with no run there (one that runs on pull requests only) is
 // listed as not run and decides nothing. Results (required-checks.cjs, the reader every merge path
 // shares): green when every required check that ran passed and at least one did; red when one failed,
 // a run cancelled with nothing newer included; else not finished. Red names each failing check run at
@@ -104,7 +105,7 @@ function judge(contexts, required, { committedAt = null, now = Date.now(), produ
   const running = named(check => check.running || check.result === 'pending' || (check.result === 'missing' && mayStart));
   const unread = named(check => check.result === 'unknown' && !check.running);
   const notRun = named(check => check.result === 'missing' && !mayStart);
-  const passed = named(check => check.result === 'passed');
+  const passed = named(check => check.result === 'passed' && !check.running);
   let state = 'green';
   if (!results.size) state = mayStart ? 'running' : 'none';
   else if (failed.length && !running.length) state = 'red';

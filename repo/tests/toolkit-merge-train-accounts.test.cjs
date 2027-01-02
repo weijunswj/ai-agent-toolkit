@@ -15,7 +15,7 @@ const test = require('node:test');
 const train = require('../scripts/toolkit-merge-train.cjs');
 const { fixture, built } = require('./support/merge-train-fixture.cjs');
 const checkFacts = require('./support/check-facts.cjs');
-const { besides } = require('./support/landing-facts.cjs');
+const { besides, movedOn } = require('./support/landing-facts.cjs');
 const { failedBoardings } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
 const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { OwnAccount } = require('../../skills/github-program-reconciler/scripts/own-account.cjs');
@@ -111,7 +111,7 @@ test('find: ours that a teammate failed is not ready until a later review answer
     14: [ours(10), failed(20, 'may-read', { association: 'NONE' })],
   };
   const ready = Object.entries(said).map(([number, comments]) => ({ pull: pull(Number(number), { extra: { head: { sha: sha(number), ref: `task/${number}`, repo: { full_name: 'example/repo' } } } }), comments: comments.map(make => make(Number(number))) }));
-  const facts = { main_head: f.main, permissions: { 'may-write': 'write', 'may-read': 'read' } };
+  const facts = { main_head: movedOn(f.repo, f.main), permissions: { 'may-write': 'write', 'may-read': 'read' } };
   const { result } = find(f, live(f, { ready, more: facts }));
   for (const [number, by] of [[2, MATE], [3, 'teammate-3'], [4, 'may-write'], [6, MATE], [9, MATE]]) assert.equal(reason(result, number), `#${number}: ${by} failed it at ${sha(number).slice(0, 7)}, and no later review answers that, so get that answered first`);
   assert.deepEqual(result.ready, ['#1', '#11', '#12', '#13', '#14']);

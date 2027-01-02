@@ -83,6 +83,12 @@ test('red-first (#1808 row 258): a chat stopped at a usage limit, waiting for th
   assert.deepEqual(chat(t, uses('AskUserQuestion', { questions: [] })).entry.stopped, { why: 'owner', at: LAST });
   assert.deepEqual(chat(t, uses('mcp__ccd_turn__wrap_up', { ask: 'Which copy?', recap: 'x' })).entry.stopped, { why: 'owner', at: LAST });
   assert.equal(chat(t, uses('mcp__ccd_turn__wrap_up', { recap: 'Done.' })).entry.stopped, undefined, 'a box with no question asks nothing');
+  // A question that the app refused was never shown.
+  for (const [name, input] of [['mcp__ccd_turn__wrap_up', { ask: 'Which copy?', recap: 'x' }], ['AskUserQuestion', { questions: [] }]]) for (const [id, more, why] of [['ask_1', { is_error: true }, undefined], ['ask_9', { is_error: true }, 'owner'], ['ask_1', {}, /wrap_up/.test(name) ? 'owner' : undefined]]) {
+    const rows = uses(name, input), last = rows.at(-1);
+    rows.push({ ...last, type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'x', ...more }] } });
+    assert.equal(chat(t, rows).entry.stopped?.why, why, `${name}, ${id}, ${JSON.stringify(more)}`);
+  }
   assert.deepEqual(chat(t, readyTurn({ n: 1, text: returnText(), endedAt: NOW - HOUR })).entry.stopped, { why: 'returned', at: LAST });
   const parked = turnRows({ from: 'brief', cli: builderCli(1), endedAt: NOW - HOUR });
   parked[0].message.content = `Gate: G1\n${FIRST_TURN_LINE}`;

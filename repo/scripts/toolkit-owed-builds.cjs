@@ -139,12 +139,14 @@ const wordsOf = text => /<cross-session-message\b[^>]*>([\s\S]*)<\/cross-session
 const PR = '(?:PR|pull request) #?(?<pr>\\d+)';
 const SHA = '(?<commit>[0-9a-f]{7,40})';
 const SOME = '(?:no|one|two|three|four|five|six|seven|eight|nine|\\d+)';
-const NEWS = [
+// A return's values are the one list's (programme-state.cjs), but for the one that asks the owner something. Read at the first use.
+let sentences = null;
+const news = () => sentences ??= [
   `(?:${PR}(?: has a|'s) )?(?<fresh>new head)(?: is|[:,])? ${SHA}`, `${PR} is (?:now )?at ${SHA}(?: now)?`, `(?:I )?pushed ${SHA}`,
   '(?:please )?review (?:that|this) one(?:,? (?:and )?not [0-9a-f]{7,40})?',
   `(?:${PR}: )?(?:PASS|FAIL) at ${SHA}(?:(?:,| and|, and) ${SOME} (?:High|Medium|Low)s?)*`,
   `(?:${PR}: )?(?:its |the |all )?(?:CI|checks|tests) (?:(?:is|are) )?(?:still |now )?(?:runs?|running|green|pass|passed|passing)(?: (?:at|on) (?:it|that head|this head|${SHA}))?`,
-  '(?:toolkit-return)?', 'return_id: [\\w.-]+', 'verdict_requested: (?:READY_FOR_G2|DELTA_REVIEW|ACCEPT|none)', `at_head: ${SHA}`, 'blockers: none',
+  '(?:toolkit-return)?', 'return_id: [\\w.-]+', `verdict_requested: (?:${require('../../skills/github-program-reconciler/scripts/programme-state.cjs').REQUESTED_VERDICTS.filter(value => value !== 'WAITING_OWNER').join('|')}|DELTA_REVIEW|none)`, `at_head: ${SHA}`, 'blockers: none',
   `next_action: (?:none|(?:Controller: )?(?:start|launch) (?:the )?(?:(?:first|second|third|next|delta|G2) )*(?:G2|review|recheck)(?: (?:of|on|for) ${PR})?(?: at this head)?)`,
 ].map(sentence => new RegExp(`^(?:${sentence})$`, 'i'));
 // What a message tells, sentence by sentence, as [{ pr, commit, fresh }], null for what a sentence does not name (`fresh`: it
@@ -153,7 +155,7 @@ function newsIn(text) {
   const told = [];
   for (const sentence of wordsOf(text).split(/[\r\n]+|(?<=[.;!?]) +/)) {
     const words = sentence.replace(/[*`]/g, '').replace(/[ \t]+/g, ' ').trim().replace(/^- /, '').replace(/[.;]$/, '');
-    const found = NEWS.map(news => news.exec(words)).find(Boolean);
+    const found = news().map(said => said.exec(words)).find(Boolean);
     if (!found) return null;
     const { pr, commit, fresh } = found.groups ?? {};
     told.push({ pr: pr ? Number(pr) : null, commit: commit?.toLowerCase() ?? null, fresh: Boolean(fresh) });

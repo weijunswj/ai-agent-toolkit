@@ -369,8 +369,7 @@ const lastTry = entry => entry.again?.at ?? entry.at;
 function coverOf(entries, denied = []) {
   const { plainPrs, taskOf, launchPrs } = require('./toolkit-owed-ready-line.cjs');
   const { workNamed } = require('./toolkit-owed-builds.cjs');
-  const { heldBrief } = require('./toolkit-gate-brief.cjs');
-  const read = entry => ({ gate: entry.gate, assignment: entry.assignment, task: taskOf(entry.assignment), work: workNamed(entry.brief), prs: launchPrs(entry.brief), agentUat: entry.agentUat, at: entry.at, kind: entry.kind, held: heldBrief(entry.brief) });
+  const read = entry => ({ gate: entry.gate, assignment: entry.assignment, task: taskOf(entry.assignment), work: workNamed(entry.brief), prs: launchPrs(entry.brief), agentUat: entry.agentUat, at: entry.at, kind: entry.kind, held: route().parseBrief(entry.brief, { opening: false }).held });
   const waits = (entries || []).map(read);
   const refused = denied.map(entry => {
     const words = `${entry.title}\n${entry.brief}`;

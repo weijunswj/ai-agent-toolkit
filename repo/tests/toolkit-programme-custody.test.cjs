@@ -801,7 +801,8 @@ test('V1-V8 READY_FOR_G2 and PLAN_READY returns are read, and recorded only once
   }
   // V7: anything else is refused, as before.
   for (const bad of ['READY', 'READY_FOR_G3', 'READY_FOR_G2 now', 'PLAN_READY;', 'READY-FOR-G2', 'G2_READY']) {
-    assert.deepEqual(parsed(bad), { entry: null, error: 'RETURN_BLOCK_INVALID' }, bad);
+    assert.deepEqual([parsed(bad).entry, parsed(bad).error], [null, 'RETURN_BLOCK_INVALID'], bad);
+    assert.match(parsed(bad).why, /^verdict_requested must be ACCEPT, /, bad);
   }
   // The value is read default-deny: hidden or look-alike characters never read as a request.
   const look = [['zero-width', String.fromCodePoint(0x200b)], ['nbsp', String.fromCodePoint(0xa0)], ['bom', String.fromCodePoint(0xfeff)]]
@@ -839,6 +840,71 @@ test('V1-V8 READY_FOR_G2 and PLAN_READY returns are read, and recorded only once
   fx.turnEnd('exec-a', returnBlock('v1', { verdict: 'READY_FOR_G2' }), withMin(gate));
   fx.turnEnd('exec-a', returnBlock('v2', { verdict: 'PLAN_READY' }), withMin(gate));
   assert.deepEqual(recorded().filter(entry => /^v\d:/.test(entry)), ['v5:ACCEPT', 'v1:READY_FOR_G2', 'v2:PLAN_READY']);
+});
+
+// #1808 row 477: reviews write PASS or FAIL there, and the capture refused 86 of 30 days as unreadable without saying why. One
+// list: what the capture records is what the schema, the turn end and the docs take.
+test('red-first and break list (#1808 row 477): a review\'s PASS or FAIL is captured, and a refused block names its field and what counts', () => {
+  for (const value of ['PASS', 'FAIL']) assert.equal(checkpoint.parseReturnBlock(returnBlock('g2-r1', { verdict: value })).entry?.verdict_requested, value, 'a review\'s own word is read');
+  const readers = require('../../skills/github-program-reconciler/scripts/programme-readers.cjs');
+  const ready = require('../../repo/scripts/toolkit-owed-ready-line.cjs'), { unsavedWhy } = require('../../repo/scripts/toolkit-owed-unread.cjs');
+  const gate = readers.RETURN_RESULTS_READERS_SINCE, LIST = state.REQUESTED_VERDICTS, F = '```';
+  assert.deepEqual(LIST, ['ACCEPT', 'WAITING_OWNER', 'READY_FOR_G2', 'PLAN_READY', 'PASS', 'FAIL']);
+  const schema = JSON.parse(fs.readFileSync(path.join(ROOT, 'repo/contracts/programme-state/journal-v1.schema.json'), 'utf8'));
+  assert.deepEqual(schema.properties.returns.items.properties.verdict_requested.enum, [...LIST, null], 'the schema holds the same list');
+  for (const file of ['repo/docs/HOST-CONTRACT.md', 'skills/github-program-reconciler/SKILL.md']) {
+    const said = fs.readFileSync(path.join(ROOT, file), 'utf8').split(/\r?\n/).find(line => line.includes('`verdict_requested` is one word'));
+    for (const value of [...LIST, 'none']) assert.ok(said?.includes(`\`${value}\``), `${file} names ${value}`);
+  }
+  const fx = fixture();
+  fx.ctrl(['assign', '--issue', '423', '--role', 'G1', '--assignment', 'g1-a1']);
+  fx.run(['bind', '--issue', '423', '--assignment', 'g1-a1', '--session', 'exec-a']);
+  const hash = checkpoint.sessionHash('exec-a'), deps = { sessionsDir: fx.sessionsDir, now: fx.now };
+  const withMin = min => ({ mergedBinding: root => ({ ...state.loadBinding(root), min_toolkit: min }) });
+  const recorded = () => fx.store.readJournal(423, `g1-a1--${hash}.json`).doc.returns.map(entry => `${entry.return_id}:${entry.verdict_requested}`);
+  // The finding the controller reads, and the words `show --session` lists.
+  const told = () => [fx.reconcile().findings.find(entry => entry.code === 'JOURNAL_ERROR')?.detail ?? '', checkpoint.readErrors(hash, deps).recent.at(-1).message];
+  // Each value is captured at its release, and only then.
+  for (const [index, value] of LIST.entries()) {
+    const since = readers.verdictReadersSince(value), id = `r${index}`;
+    if (since) {
+      assert.equal(fx.turnEnd('exec-a', returnBlock(`${id}-early`, { verdict: value }), withMin('3.281.0')).error, 'RETURN_BLOCK_INVALID', value);
+      const [finding, message] = told();
+      assert.match(finding, /its return was not recorded, as min_toolkit is below the first release that reads what it requests$/, value);
+      assert.ok(message.includes(`requests ${value}, which Toolkit copies before ${since} cannot read`), `${value}: ${message}`);
+    }
+    assert.equal(fx.turnEnd('exec-a', returnBlock(id, { verdict: value }), withMin(since || '3.281.0')).error, null, value);
+  }
+  assert.deepEqual(recorded(), LIST.map((value, index) => `r${index}:${value}`));
+  assert.deepEqual(['PASS', 'FAIL'].map(readers.verdictReadersSince), [gate, gate]);
+  // The turn end reads a review's return as the capture does, and each value a return may hold as plain news but the one that asks the owner.
+  assert.equal(ready.returnIn(returnBlock('g2-r1', { verdict: 'PASS' }), 'G2').verdict_requested, 'PASS');
+  for (const value of LIST) assert.equal(ready.VERDICT_LINE.test(`verdict_requested: ${value}`), ['PASS', 'FAIL'].includes(value), value);
+  // Refused: the field and what counts there, never the chat's own words.
+  const COUNTS = `verdict_requested must be ${LIST.join(', ')} or none, with no word more`, block = lines => `${F}toolkit-return\n${lines.join('\n')}\n${F}`;
+  const five = ['return_id: g1-x', 'verdict_requested: PASS', `at_head: ${SHA_A}`, 'next_action: none', 'blockers: none'];
+  for (const [name, text, want] of [
+    ['plain: another word', returnBlock('x1', { verdict: 'DELTA_REVIEW' }), COUNTS], ['a note behind it', returnBlock('x2', { verdict: 'PASS https://example.com/secret-words' }), COUNTS], ['two of them', returnBlock('x3', { verdict: 'PASS/FAIL' }), COUNTS],
+    ['a good block in front of a refused one', `${returnBlock('x4')}\n\n${returnBlock('x5', { verdict: 'passed' })}`, COUNTS], ['a look-alike letter', returnBlock('x6', { verdict: `P${String.fromCodePoint(0x0410)}SS` }), COUNTS],
+    ['a short commit', returnBlock('x7', { head: 'abc1234' }), 'at_head must be a full 40-character SHA or none, with no word more'], ['no id', block(five.slice(1)), 'return_id must be a return id'],
+    ['a name twice', block([...five, 'verdict_requested: FAIL']), 'verdict_requested is given twice'], ['another name twice', block([...five, 'sk-words: 1', 'sk-words: 2']), 'a name that is none of the five is given twice'],
+    ['a line with no name', block([...five, 'and more']), 'a line of it is no `name: value` line of its own'], ['a line more and one left out', block([...five.slice(0, 4), 'pr: 5']), 'blockers is missing, or spelled another way, beside a line that is none of the five'],
+    ['never closed', `${F}toolkit-return\n${five.join('\n')}`, 'it does not stand as a closed code block of its own'],
+  ]) {
+    assert.equal(fx.turnEnd('exec-a', text, withMin(gate)).error, 'RETURN_BLOCK_INVALID', name);
+    const [finding, message] = told(), field = ['return_id', 'verdict_requested', 'at_head', 'next_action', 'blockers'].find(key => want.startsWith(key));
+    assert.match(finding, field ? new RegExp(`: its return was not recorded, as ${field} must be `) : /reported RETURN_BLOCK_INVALID at \S+$/, name);
+    if (want === COUNTS) assert.ok(finding.endsWith(`, as ${COUNTS}`), `${name}: ${finding}`);
+    assert.equal(message, `The toolkit-return block could not be read, so it was not recorded: ${want}.`, name);
+  }
+  assert.equal(recorded().length, LIST.length, 'none of them is recorded');
+  // With no journal to write to, the turn-end check's line says it; a turn that is captured then ends that.
+  const offline = { governanceState: () => ({ state: 'ENABLED', programme_records_bind: false, governed_rules_bind: true }) };
+  assert.equal(fx.turnEnd('exec-a', returnBlock('x8', { verdict: 'PASS now' }), { ...withMin(gate), ...offline }).outcome, 'QUEUED');
+  assert.equal(unsavedWhy(checkpoint.failedRecords(deps)[0]), `its return block could not be recorded as written: ${COUNTS}`);
+  fx.turnEnd('exec-a', returnBlock('ok', { verdict: 'FAIL' }), withMin(gate));
+  assert.deepEqual(checkpoint.failedRecords(deps), []);
+  assert.equal(unsavedWhy({ code: 'GH_AUTH', why: null }), 'gh is not signed in');
 });
 
 test('Q1-Q4 the offline queue is bounded, kept in user-state, and replays a return only once', () => {

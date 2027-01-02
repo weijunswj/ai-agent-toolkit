@@ -15,19 +15,20 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { NO_CASE, askedOf, compare, reachOf } = require('./toolkit-compare-main.cjs');
+const { NO_CASE, TABLES, askedOf, compare, reachOf } = require('./toolkit-compare-main.cjs');
 const { diffBase } = require('./toolkit-diff-base.cjs');
 const { CommitReader, GitBlobs } = require('./toolkit-hook-graph.cjs');
 const { PackChanges } = require('./toolkit-hook-pack-changes.cjs');
 const { packLines } = require('./toolkit-hook-pack-expectations.cjs');
+const { savedBody } = require('./toolkit-train-descriptions.cjs');
 
 const HEADING = 'Compare with main';
 const MINUTES = 12; // the step has 15, so a comparison that is late still says so itself
 const WORDS = 5; // different words that make a sentence of a reason
 
 class CompareJob {
-  #root; #out; #environment;
-  constructor({ root, out, environment }) { this.#root = root; this.#out = out; this.#environment = environment; }
+  #root; #out; #environment; #changes;
+  constructor({ root, out, environment, readPull = number => savedBody(number, environment) }) { this.#root = root; this.#out = out; this.#environment = environment; this.#changes = new PackChanges(root, { readPull }); }
   #git = args => spawnSync('git', ['-C', this.#root, ...args], { encoding: 'utf8', windowsHide: true, maxBuffer: 256 * 1024 * 1024 });
 
   // The exit code of the job.
@@ -40,7 +41,7 @@ class CompareJob {
     if (!why) { this.#out.write(`Nothing to compare: since ${base.slice(0, 7)} no file changed that the checks load, start or read, and nothing that asks them.\n`); return 0; }
     this.#out.write(`Compared with main, as ${why}.\n`);
     const { code, owed } = await compare(['--base', base, '--minutes', String(MINUTES)], { root: this.#root, out: this.#out });
-    return code === 3 ? this.#answered(owed, body, new PackChanges(this.#root, {}).isTrain(body, base, this.#out)) : code && 1;
+    return code === 3 ? this.#answered(owed, body, this.#changes.isTrain(body, base, this.#out) && this.#byMembers(body, base)) : code && 1;
   }
 
   // Why a comparison is needed, in words, or '' where nothing changed that could change an answer.
@@ -59,23 +60,40 @@ class CompareJob {
     return '';
   }
 
-  // Names each difference with its line of the description, and what is wrong with a line that does not count. A train owes no line.
-  // Nothing is owed where only cases are new: the base is main here, so its checks are what they were.
-  #answered(owed, body, isTrain) {
+  // What a train says of a difference: which member left it unanswered in its own description. Each one that changed the file is asked, or a table
+  // where the name is that of a check. How many cases a line says were taken out is not compared, as the train has more of them.
+  #byMembers(body, base) {
+    const open = 'not asked of a merge train'; let members; try { members = this.#changes.members(body, base); } catch (error) { return () => ({ reason: `${open}, and whether its members answered could not be seen: ${error.message}` }); }
+    const asked = members.map(one => ({ ...one, answers: one.bodies.map(own => answerOf(own, text => text.replace(/, \d+ taken out(?=:|$)/, ', some taken out'))) })); const has = (one, name, why) => one.answers.some(answer => !answer(name, why).fault);
+    return (name, why) => {
+      const by = is => asked.filter(({ changed }) => changed.some(is)); const own = [by(file => file === name.split(' ')[0]), by(file => file.startsWith(`${TABLES}/`)), asked].find(list => list.length); const left = own.filter(one => !has(one, name, why));
+      return { reason: left.length ? `${open}, but NOT ANSWERED by ${left.map(({ pr, unread }) => `#${pr}${unread ? ` (${unread})` : ''}`).join(', ')}, which changed it or what asks it` : `${open}, whose members answered for it in their own descriptions` };
+    };
+  }
+
+  // Names each difference with its line of the description, and what is wrong with a line that does not count. A train owes no line: `byMembers`
+  // then says it. Nothing is owed where only cases are new: the base is main here, so its checks are what they were.
+  #answered(owed, body, byMembers) {
     if (!owed.length) return 0;
-    const lines = packLines(body, HEADING).map(line => ({ ...line, text: line.text.replaceAll('`', '') })); const given = new Map();
-    const read = owed.map(({ name, why }) => {
-      if (isTrain) return { name, why, reason: 'not asked of a merge train, whose members answer for it in their own descriptions' };
-      const written = lines.filter(({ text }) => text.startsWith(`${name}:`)); const mine = written.filter(({ seen }) => seen); const reasons = mine.filter(({ under }) => under).map(({ text }) => text.slice(name.length + 1).trim());
-      const reason = reasons.find(one => wordsOf(one, name).size >= WORDS); const same = reason && why === NO_CASE ? [...wordsOf(reason, name)].sort().join(' ') : '';
-      const fault = !written.length ? 'no line names it' : !mine.length ? 'its line is not shown on the page as text, such as one in a comment or a code block' : !reasons.length ? `its line does not stand under the first "## ${HEADING}" heading` : !reason ? `its reason is no sentence of at least ${WORDS} different words` : same && given.has(same) ? `its reason is the one of ${given.get(same)}, and each such file needs its own` : '';
-      if (same && !fault) given.set(same, name); return { name, why, reason, fault };
-    });
+    const answer = byMembers || answerOf(body); const read = owed.map(({ name, why }) => ({ name, why, ...answer(name, why) }));
     const said = read.map(({ name, why, reason, fault }) => `- ${name} (${why}): ${fault ? `NOT ANSWERED, ${fault}` : reason}\n`).join(''); this.#out.write(`Nothing is lost, but this differs from main:\n${said}`);
     if (this.#environment.GITHUB_STEP_SUMMARY) fs.appendFileSync(this.#environment.GITHUB_STEP_SUMMARY, `### Not asked quite as on main\n\nNothing that main stops was found to pass here, but this differs:\n\n${said}`);
     const open = read.filter(({ fault }) => fault); if (!open.length) return 0;
     this.#out.write(`Add a line for each under a "## ${HEADING}" heading in the pull request's description:\n${open.map(({ name }) => `  ${name}: <why this is right, in a sentence>\n`).join('')}`); return 1;
   }
+}
+
+// What a description says for a name: { reason, fault }, the fault in words where no line counts. `plain` takes out of a line and a name what is
+// not compared.
+function answerOf(body, plain = text => text) {
+  const lines = packLines(body, HEADING).map(line => ({ ...line, text: plain(line.text.replaceAll('`', '')) })); const given = new Map();
+  return (named, why) => {
+    const name = plain(named);
+    const written = lines.filter(({ text }) => text.startsWith(`${name}:`)); const mine = written.filter(({ seen }) => seen); const reasons = mine.filter(({ under }) => under).map(({ text }) => text.slice(name.length + 1).trim());
+    const reason = reasons.find(one => wordsOf(one, name).size >= WORDS); const same = reason && why === NO_CASE ? [...wordsOf(reason, name)].sort().join(' ') : '';
+    const fault = !written.length ? 'no line names it' : !mine.length ? 'its line is not shown on the page as text, such as one in a comment or a code block' : !reasons.length ? `its line does not stand under the first "## ${HEADING}" heading` : !reason ? `its reason is no sentence of at least ${WORDS} different words` : same && given.has(same) ? `its reason is the one of ${given.get(same)}, and each such file needs its own` : '';
+    if (same && !fault) given.set(same, name); return { reason, fault };
+  };
 }
 
 // The different words of a reason, in small letters, without the `<blank>` this job prints and the name it is given for.
@@ -89,8 +107,8 @@ function loadedAt(reader, entries) {
   return new Set([...nodes.keys(), ...[...nodes.values()].flatMap(({ data }) => [...data]), ...(scope.data_reads || []).filter(({ ordinary, readers = [] }) => ordinary !== true && readers.some(file => nodes.has(file))).map(({ file }) => file)]);
 }
 
-async function main({ root = path.resolve(__dirname, '..', '..'), out = process.stdout, environment = process.env } = {}) {
-  try { return await new CompareJob({ root, out, environment }).run(); } catch (error) { out.write(`The checks could not be compared with main: ${error.message}\n`); return 1; }
+async function main({ root = path.resolve(__dirname, '..', '..'), out = process.stdout, environment = process.env, readPull } = {}) {
+  try { return await new CompareJob({ root, out, environment, readPull }).run(); } catch (error) { out.write(`The checks could not be compared with main: ${error.message}\n`); return 1; }
 }
 
 // A run that ends before its own answer is never a pass, also where something it loads ends it with 0, and one that breaks behind its answer is none either.
