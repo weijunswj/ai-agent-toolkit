@@ -19,14 +19,15 @@ const LARGEST = 65536, GROWTH = 2.5 ** 2;
 
 const timed = (run, text) => { const from = process.hrtime.bigint(); run(text); return Number(process.hrtime.bigint() - from) / 1e6; };
 const long = ([lead, run, end], length) => `${lead}${run.repeat(Math.max(0, Math.floor((length - lead.length - end.length) / run.length)))}${end}`;
-// How much longer four times the text takes, asked where the shorter takes `least` ms or is a quarter of the largest; 0 where even the
+// How much longer four times the text takes, asked where the shorter takes `least` ms or is a quarter of `most`; 0 where even the
 // longer takes less than that. Four runs of the shorter stand against one of the longer, so a busy computer interrupts both alike. It
 // can only add time, so the least of some readings of each counts, and one answer in step is enough.
-function growth(run, shape, least) {
+function growth(run, shape, least, most = LARGEST) {
   const four = length => { let all = 0; for (let n = 0; n < 4; n += 1) all += timed(run, long(shape, length)); return all; };
   let length = 256;
-  while (length < LARGEST / 4 && Math.min(four(length), four(length)) < least * 4) length *= 2;
-  let short = four(length), far = Infinity;
+  while (length < most / 4 && Math.min(four(length), four(length)) < least * 4) length *= 2;
+  // One interrupted reading of the shorter would hide a square, so it starts at the least of three.
+  let short = Math.min(four(length), four(length), four(length)), far = Infinity;
   for (let again = 0; again < 12 && far >= least && far * 4 / short > GROWTH; again += 1) {
     short = Math.min(short, four(length));
     far = Math.min(far, timed(run, long(shape, length * 4)));
@@ -97,7 +98,7 @@ const READERS = (() => {
     'the rows of a page': rows.pageRows, 'a Rows line': rows.rowsLines, 'the tasks a body names': text => rows.namedTasks(text, { repository: 'acme/app' }), 'the claims of a body': text => rows.prClaims(text, { parent: 421 }), 'the done-when list': rows.doneWhenList,
     'the checks of a page': child.doneWhenChecks, 'the known limits': child.knownLimits, 'the boxes of a page': child.openBoxes, 'the ticks of a page': child.rowTicks,
     'a frozen page\'s mark': freeze.markOf, 'a page thawed': freeze.thawText, 'the rows of a frozen page': text => freeze.rowsFromPage(text, 30),
-    'a return': text => load('programme-checkpoint.cjs').parseReturnBlock(text), 'a failed boarding': text => load('landing-route.cjs').failedBoardings(text), 'a wait': text => load('programme-blockers.cjs').blockerWait(text), 'a task\'s shape': load('programme-task-shape.cjs').shapeProblems, 'an archive note': load('programme-page-archive.cjs').noteText,
+    'a return': text => load('programme-checkpoint.cjs').parseReturnBlock(text), 'a failed boarding': text => load('landing-route.cjs').failedBoardings(text), 'a wait': text => load('programme-blockers.cjs').blockerWait(text), 'a task\'s shape': load('programme-task-shape.cjs').shapeProblems, 'a page brought to the shape': text => load('programme-task-shape.cjs').wordProof(text, 'x'), 'an archive note': load('programme-page-archive.cjs').noteText,
   }).map(([name, read]) => [name, orRefused(read)]);
 })();
 const OPENS = { 'nothing': 'x', 'a record': 'INT-TK421-77 OWNER-DECISION: yes', 'a topic': 'Order of work\n---\nINT-TK421-77 OWNER-DECISION', 'a test result': 'OWNER-UAT-RESULT: PR #60 PASSED', 'a heading': '# TASK\n## DONE WHEN\n- [ ] 1. x\n# ', 'a verdict': `G2-VERDICT: PASS at ${SHA}\n`, 'a fence': '```toolkit-return\nreturn_id: x\n' };
@@ -110,6 +111,22 @@ test('(426) what they take from a text is as before', () => {
   for (const heading of ['##DONE WHEN', '## DONE WHEN ## x', '## DONE # WHEN', '##  ']) assert.deepEqual(parts(heading), [], heading);
   assert.equal(load('decision-trace-audit.cjs').commentSummary('See [the page](https://example.com/a) and [b](c) [d]'), 'See the page and b d');
 });
+// Each reader and each fill is asked at every speed of the computer: a text that is read too fast to measure is made longer, past any
+// comment, and one that looks slow is asked again at a longer one. A reader that takes less than 1 ms for half a million characters has
+// looked at their start alone, or once at each: the test says which those are, and that the known squares are not among them.
+const FAR = 2 ** 19, MANY = 'SUPERSEDES=INT-TK421-1 ', ASKED = { 'any record': MANY, 'the trace': MANY, 'the trace\'s check': MANY, 'a task\'s shape': '#\n', 'a page brought to the shape': '## A\n' };
+for (const [part, of] of [[0, 3], [1, 3], [2, 3]]) test(`red-first (426): each reader takes time in step on a text that is long enough to measure, at any speed (${part + 1} of ${of})`, t => {
+  const slow = [], quick = new Map();
+  for (const [name, read] of READERS.filter((_, index) => index % of === part)) for (const fill of [...FILLS, 'INT-TK421-1 ', '#\n', '## A\n']) {
+    const shape = ['x\n', fill, '!'], grown = growth(read, shape, 1, FAR);
+    if (grown > GROWTH && growth(read, shape, 8, FAR) > GROWTH) slow.push(`${name}: ${JSON.stringify(fill)}`);
+    if (!grown) quick.set(name, [...(quick.get(name) ?? []), fill]);
+  }
+  for (const [name, fills] of quick) t.diagnostic(`under 1 ms for ${FAR} characters, so not measured: ${name}: ${JSON.stringify(fills)}`);
+  assert.deepEqual(slow, []);
+  assert.deepEqual([...quick].filter(([name, fills]) => fills.includes(ASKED[name])).map(([name]) => name), [], 'not measured');
+});
+// The same behind each opening, where the largest comment takes long enough to matter.
 for (const [part, of] of [[0, 3], [1, 3], [2, 3]]) test(`red-first (426): each reader of a comment or a page takes time in step with its text (${part + 1} of ${of})`, () => {
   const slow = [];
   for (const [name, read] of READERS.filter((_, index) => index % of === part)) {

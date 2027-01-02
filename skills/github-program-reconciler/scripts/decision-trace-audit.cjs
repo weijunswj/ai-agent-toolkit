@@ -140,8 +140,11 @@ function recordId(text, prefix) {
   if (!prefix || isArchiveComment(text)) return null;
   const source = String(text || '');
   const replaced = [...source.matchAll(SUPERSEDES)].map(match => [match.index, match.index + match[0].length]);
+  // Both go forward through the text, so each range is passed once.
+  let next = 0;
   for (let at = source.indexOf(prefix); at !== -1; at = source.indexOf(prefix, at + 1)) {
-    if (replaced.some(([start, end]) => at >= start && at < end)) continue;
+    while (replaced[next]?.[1] <= at) next += 1;
+    if (replaced[next]?.[0] <= at) continue;
     const digits = /^\d+/.exec(source.slice(at + prefix.length))?.[0];
     if (digits) return `${prefix}${digits}`;
   }
