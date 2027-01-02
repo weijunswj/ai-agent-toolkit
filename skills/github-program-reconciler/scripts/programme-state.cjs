@@ -1812,15 +1812,14 @@ function renderRowsBlockBody(child) {
 
 // Counts the DONE WHEN rows on a task page this pass read (rowTicks) into private.done_when, or
 // removes the count when the page has none. A page the pass did not read completely keeps the
-// stored count. `comments`: the task's comments this pass read, or undefined.
-function noteDoneWhen(child, issue, comments) {
+// stored count. `limitsOf(closed)`: the accepted known limits that do not hold (Reconciler.openLimitsOf).
+function noteDoneWhen(child, issue, limitsOf) {
   // An accepted known limit that does not hold counts as one more open row, its record checked as
-  // READY_TO_CLOSE and LIMIT_NOT_HOLDING check it (Reconciler.openLimitsOf): against the comments this
+  // READY_TO_CLOSE and LIMIT_NOT_HOLDING check it: against the comments this
   // pass read; an open task's unread thread holds every limit open, so Progress never reads n/n on a
   // record nobody read; a closed task's unread thread is judged by its page's own text.
   const read = issue && !issue.is_pull_request && issue.complete !== false && typeof issue.body === 'string';
-  const checked = Array.isArray(comments) ? comments : issue?.state === 'closed' ? undefined : [];
-  const limits = read ? childRows().openLimits(issue.body, { issue: child.issue, repository: child.repository, comments: checked }).length : 0;
+  const limits = read ? limitsOf(issue.state === 'closed').length : 0;
   // With rows set the count is the rows' (rowsCount), whatever the page shows.
   if (child.private?.rows) {
     const { done, counted } = rowsReader().rowsCount(child.private.rows);
@@ -8455,7 +8454,7 @@ class Reconciler {
   // limits, so a task never reads ready to close on a record nobody read.
   openLimitsOf(number, body, observed, { closed = false } = {}) {
     const comments = observed?.comments?.get(number);
-    return childRows().openLimits(body, { issue: number, repository: this.binding.repository, comments: Array.isArray(comments) ? comments : closed ? undefined : [] });
+    return childRows().openLimits(body, { issue: number, repository: this.binding.repository, prefix: this.binding.record_prefix, comments: Array.isArray(comments) ? comments : closed ? undefined : [], seen: observed?.comments });
   }
 
   diffParentLifecycle(parent, observed, effects, findings, holds) {
@@ -10107,7 +10106,7 @@ class Reconciler {
     // table and the count draw the same whether or not a later pass can read the facts.
     const states = observed.rowStates?.get(outcome.issue)?.states;
     if (states && child.private?.rows) child.private = { ...child.private, rows: { ...child.private.rows, facts: { ...child.private.rows.facts, states } } };
-    child = noteDoneWhen(child, issue, observed.comments?.get(outcome.issue));
+    child = noteDoneWhen(child, issue, closed => this.openLimitsOf(outcome.issue, issue.body, observed, { closed }));
     // A thawed page: the state's frozen entry goes once the open page shows no frozen part.
     if (child.private?.frozen && issue?.state === 'open' && typeof issue.body === 'string' && !freezer().markOf(issue.body) && !/^# RECORD[ \t]*$/m.test(issue.body)) {
       child.private = { ...child.private };

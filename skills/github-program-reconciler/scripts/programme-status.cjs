@@ -161,10 +161,12 @@ class TaskStatusReader {
     return facts ? { title: facts.title, body: facts.body, comments: this.reader.comments(issue) } : null;
   }
 
-  // The parent's records, read once per run and only when a task has no owner record of its own.
+  // The parent's comments, read once per run and only when a task has no owner record of its own or its page has a known limit.
+  parentComments() { return this.parentRead ||= this.reader.comments(this.binding.parent_issue); }
+
   parentTrace() {
     const { binding } = this;
-    if (!this.parentEntries) this.parentEntries = this.history.ownerRecords(binding.parent_issue, this.reader.comments(binding.parent_issue), { repo: binding.repository, prefix: binding.record_prefix });
+    if (!this.parentEntries) this.parentEntries = this.history.ownerRecords(binding.parent_issue, this.parentComments(), { repo: binding.repository, prefix: binding.record_prefix });
     return this.parentEntries;
   }
 
@@ -189,7 +191,7 @@ class TaskStatusReader {
       gate_from_state_only: Boolean(doc && !state.gateSessionRecorded(doc)),
       progress: doc?.private?.rows ? taskProgress(this.rows, '', doc.private.rows) : page ? taskProgress(this.rows, page.body) : null,
       // The accepted known limits that do not hold, each an open row the count above does not show.
-      limits: page ? this.rows.openLimits(page.body, { issue, repository: binding.repository, comments }).map(({ line, problem }) => ({ line, problem })) : [],
+      limits: page ? this.rows.openLimits(page.body, { issue, repository: binding.repository, prefix: binding.record_prefix, comments, seen: this.rows.knownLimits(page.body).length ? [[binding.parent_issue, this.parentComments()]] : [] }).map(({ line, problem }) => ({ line, problem })) : [],
       next: doc?.next_action || null,
       owner_record: record ? { record: record.record, date: record.date, summary: record.summary, url: record.url, on: record.issue } : null,
       ...(unread ? { owner_record_unread: unread } : {}),

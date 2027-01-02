@@ -6,6 +6,8 @@
 // Pure functions over the page text; nothing here reads GitHub or writes anything.
 
 const { asDrawn, readPage } = require('./github-page.cjs');
+const { ownerRecords, ownerReplacements } = require('./decision-history.cjs');
+const { standing } = require('./writer-standing.cjs');
 
 // The polish child's row cap: at this many rows it is full, above it over cap.
 const POLISH_CAP = 8;
@@ -331,8 +333,6 @@ const APPROVED_WORD = /\bApproved:/g;
 const DOC = /(?:^|[ \t(])Doc: `?((?!\/)(?![^\s`#]*\.\.)[A-Za-z0-9_.][A-Za-z0-9_./-]{0,199}\.md)#([a-z0-9][a-z0-9-]{0,99})`?(?=$|[ \t.,;)])/g;
 const DOC_WORD = /\bDoc:/g;
 const LIMIT_TAG = /^\*\*PR ([1-9][0-9]{0,8}) G2d? ([LM][1-9][0-9]?(?:(?:, | and )[LM][1-9][0-9]?)*)(?: \(|:\*\*)/;
-// The record kinds the owner's answer is posted as.
-const OWNER_RECORD = /^(?:OWNER-DECISION|SCOPE-CONFIRMED)\b/;
 
 // The entries of the ACCEPTED KNOWN LIMITS section, in page order: [{ line, text, tag, record, doc, problem }].
 // `tag` is { pr, ids } or null; `record` is { id, repository, issue, comment } or null; `doc` is
@@ -402,10 +402,11 @@ function read({ line, text, sure }, doubt) {
 // The entries of the section that do not hold, each with `problem`: its own text (knownLimits), then,
 // when `issue` and `repository` are given, a record link to another task, then, when `comments` (the
 // task's comments as GitHub gives them) is an array, a record that is not there, not posted by the owner
-// (author association OWNER) or whose first line is not `<record ID> OWNER-DECISION` or `<record ID>
-// SCOPE-CONFIRMED`. With `comments` an array that misses the record (a read that did not reach it), the
-// entry does not hold: never closed on a record nobody read. Each open entry counts as an open row.
-function openLimits(body, { issue = null, repository = null, comments = undefined } = {}) {
+// (author association OWNER), not an owner record of `prefix`'s series (decision-history ownerRecords), or named as
+// replaced on this task or on one of `seen` ([number, comments] of others the caller read). With `comments` an array that
+// misses the record (a read that did not reach it), the entry does not hold: never closed on a record nobody read. Each open
+// entry counts as an open row.
+function openLimits(body, { issue = null, repository = null, prefix = null, comments = undefined, seen = [] } = {}) {
   const open = [];
   for (const entry of knownLimits(body)) {
     if (entry.problem) { open.push(entry); continue; }
@@ -415,12 +416,15 @@ function openLimits(body, { issue = null, repository = null, comments = undefine
       continue;
     }
     if (!Array.isArray(comments)) continue;
-    const found = comments.find(item => Number(item?.id) === record.comment);
-    const first = String(found?.body || '').replace(/\r\n?/g, '\n').split('\n')[0].trim();
+    const found = comments.find(item => Number(item?.id) === record.comment), options = { repo: repository, prefix };
+    const heard = found && ownerRecords(issue, [found], options).some(({ entry }) => entry.record === record.id);
+    // One whose author could not be read may have replaced it, so it does not hold either.
+    const by = heard && [[issue, comments], ...seen].flatMap(([number, list]) => ownerReplacements(number, (list || []).filter(({ body }) => String(body).includes(record.id)), options))
+      .find(({ comment, entry }) => entry.supersedes.includes(record.id) && standing(comment) !== 'other');
     const problem = !found ? `its record ${record.id} was not found among this task's comments`
       : found.author_association !== 'OWNER' ? `its record ${record.id} was not posted by the owner`
-        : !first.startsWith(`${record.id} `) || !OWNER_RECORD.test(first.slice(record.id.length + 1)) ? `the comment it links is not the owner record ${record.id} (its first line must be \`${record.id} OWNER-DECISION\` or \`${record.id} SCOPE-CONFIRMED\`)`
-          : null;
+        : !heard ? `the comment it links is not the owner record ${record.id} (https://github.com/${record.repository}/issues/${record.issue}#issuecomment-${record.comment}): its own line has to read \`${record.id} OWNER-DECISION: <text>\` and ask nothing`
+          : by ? `its record ${record.id} is named as replaced in ${by.entry.url}: name the record that stands` : null;
     if (problem) open.push({ ...entry, problem });
   }
   return open;
