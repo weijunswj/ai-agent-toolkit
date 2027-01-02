@@ -142,8 +142,10 @@ function onlyShows(shape, text) {
 // wildcard or a brace could make one (`.?`, `.*`, `{.,}.`, `[.].`). A range (`main..HEAD`), three dots and dots in a name are none.
 const STEP = /^[{,[]*\.[.*?[\]{},]+$/;
 const isStep = part => STEP.test(part) && !/^\.{3,}$/.test(part) && /\.[^.]*\.|[*?{]/.test(part);
+// A list with names in it (`.{.,x}`) makes one where what is left without them does.
+const listStep = part => { const bare = part.replace(/[^{},]+/g, one => (/\w/.test(one) ? '' : one)); return /\..*[.*?]/.test(bare) && isStep(bare); };
 const stepsOf = word => word.replace(/^-+[A-Za-z]+(?=[.{])/, '').split(/[^\w.*?[\]{},$]/)
-  .filter(part => isStep(part) || (/[{,]/.test(part) && part.split(/[,{}]/).some(isStep))).length;
+  .filter(part => isStep(part) || (/[{,]/.test(part) && (listStep(part) || part.split(/[,{}]/).some(isStep)))).length;
 
 // The most steps up that a line can make: those of all its moves, of each option that names a folder and of each word that is no
 // plain path, together, and of the one plain path with the most. A move in a loop may go all the way. `fromValue` counts only

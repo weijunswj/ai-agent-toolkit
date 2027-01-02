@@ -503,7 +503,7 @@ const { SHELL_TOOLS: SHELL } = require('./toolkit-shell-call.cjs');
 const VERDICT_FIRST = /^[ \t\r\n]*Toolkit-G2: (?:PASS|FAIL) [0-9a-f]{40} tier=(?:LIGHT|NORMAL|RISKY)/;
 
 const readText = (file, cwd) => { try { return fs.readFileSync(path.resolve(cwd || process.cwd(), file), 'utf8'); } catch { return null; } };
-const FILE_VALUE = /^[ \t]*(?:=|[ \t]+)?(?:"([^"]+)"|'([^']+)'|([^\s"';|&)]+))/;
+const FILE_VALUE = /^[ \t]*=?(?:"([^"]+)"|'([^']+)'|([^\s"';|&)]+))/;
 
 // The start of an inline body value: past its quote, a `body=` field name and a `$(cat <<'EOF'` or
 // `$(cat file)` opener (that file is read). The body runs on to the end of the command; only its first
@@ -577,7 +577,7 @@ function publishedTexts(input, cwd) {
 
 // The stamp lines in a text, read as lines (also across literal \n in a one-line shell string).
 function stampLines(text) {
-  return String(text).split(/\r?\n|\\n/).map(line => line.replace(/^[\s"'$]+/, '').replace(/["'\s]+$/, '')).filter(line => /^Route: (?:host-verified|launcher-attested|UNVERIFIED)\b/.test(line));
+  return String(text).split(/\r?\n|\\n/).map(line => line.replace(/^[\s"'$]+/, '').replace(/(?<!["'\s])["'\s]+$/, '')).filter(line => /^Route: (?:host-verified|launcher-attested|UNVERIFIED)\b/.test(line));
 }
 
 // The line right after a verdict that opens the text, or null when the text does not open with one.
@@ -586,7 +586,7 @@ function lineAfterVerdict(text) {
   if (!match) return null;
   const rest = String(text).slice(match[0].length);
   const next = /^[ \t]*(?:\r?\n|\\n)([^\r\n]*?)(?:\\n|\r?\n|$)/.exec(rest);
-  return next ? next[1].replace(/["'\s]+$/, '') : '';
+  return next ? next[1].replace(/(?<!["'\s])["'\s]+$/, '') : '';
 }
 
 // Why a verdict's header does not carry the review format, or null. `shell` is true for a body typed in a
@@ -721,7 +721,7 @@ function writtenBody(file, commands, index, cwd) {
     if (targets.some((target) => base(target) === name ||/[$`]|__subst__/.test(target))) {
       const doc = words.find((word) => /^__heredoc_\d+__$/.test(word));
       const found = doc && command.docs && command.docs.get(doc);
-      if (program(words) !== 'cat' || words.length !== 4 || !words.includes('>') || !found || !found.literal) unread();
+      if (program(words) !== 'cat' || words.length !== 4 || !words.includes('>') || !found || !found.literal || found.number) unread();
       text = found.value;
     } else if (!FILE_READERS.test(program(command.words))) {
       ran = true;

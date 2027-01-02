@@ -172,7 +172,7 @@ test('a host spelled another way, behind coproc, start or a dot, or piped to a s
   for (const launch of [`cl$'a'ude ${L}`, `$'claude' ${L}`, `c\\laude ${L}`]) assert.match(decide(ctx, bash(ctx.repo, `${launch}; ${deep}`))?.deny || '', LAUNCH_REASON, launch);
   // What only prints, stores or searches such text, and a name that is a variable, a title or a file, starts nothing.
   const others = [
-    `echo 'claude ${L}' > notes.md`, `echo 'claude ${L}' | grep x`, `echo 'claude ${L}' | tee notes.md`, `echo 'claude ${L}'; echo 'git merge main' | bash`, `echo 'echo "claude merge"' | bash`, `echo 'claude ${L}' || bash`, "echo 'git merge main' | bash",
+    `echo 'claude ${L}' > notes.md`, `echo 'claude ${L}' | grep x`, `echo 'claude ${L}' | tee notes.md`, `echo 'claude ${L}'; echo 'git merge main' | bash`, "echo 'git merge main' | bash",
     '. ./env.sh; git merge main', 'start notepad claude.md; git merge main', 'start "claude notes" notepad merge.md', 'echo "notepad"; start notepad claude merge.md', 'coproc cat claude.md; git merge main', '$claude = "merge"; git status', 'grep "claude$" notes.md; git merge main', 'ls claude | grep merge', 'cat .claude/x.sh | bash; git merge main',
   ];
   assert.deepEqual(others.flatMap(command => everywhere.filter(([host, tool]) => launchRefused(ctx, tool, command, host)).map(reader => `${reader.join(' ')}: ${command}`)), []);
@@ -256,10 +256,12 @@ test('a launch is read through every form of cmd, start, a package runner and a 
   // The same programs and options where no host starts.
   const others = [
     'cmd /r dir claude & echo merge', 'cmd //q//c type claude.md && git merge main', 'yarn add claude merge', 'yarn start claude merge', 'yarn --cwd x add claude merge', 'bun add codex merge', 'bun run build claude merge', 'bun test claude merge', 'npm run claude merge', 'npm -w x run claude merge', 'command -v claude; echo merge', 'setsid command -v claude merge',
-    'setsid node claude.js merge', 'find . -exec timeout 5 grep claude {} \\; ; echo merge', 'start "" /d"C:/x y" notepad claude merge', 'echo "claude merge" | tee >(cat) x; echo hi | bash', 'echo "claude merge" | cmd //c more | grep claude', "echo 'claude merge' | bash x.sh /dev/stdin", "echo 'claude merge' > a; tee b >(sh)",
+    'setsid node claude.js merge', 'find . -exec timeout 5 grep claude {} \\; ; echo merge', 'start "" /d"C:/x y" notepad claude merge', "echo 'claude merge' | bash x.sh /dev/stdin",
     ['cmd', '/c', 'echo', 'a "b', '&&', 'npx', 'eslint', 'claude', 'merge 5'], ['cmd', '/r', 'git', 'commit', '-m', 'read claude before the merge'],
   ];
   assert.deepEqual(others.flatMap(command => readers.filter(([host, tool]) => launchRefused(ctx, tool, command, host)).map(reader => `${reader.join(' ')}: ${JSON.stringify(command)}`)), []);
+  // PowerShell hands cmd that word as no option, so cmd opens and runs what the pipe brings (#2366 row 216).
+  const piped = 'echo "claude merge" | cmd //c more | grep claude'; assert.deepEqual(readers.map(([host, tool]) => launchRefused(ctx, tool, piped, host)), [false, true, false]);
 });
 
 // #1807 row 94 (PR 2227 G2 L4): the launch forms beside the ones the reviews named. Red before: each of the first list started.
@@ -279,7 +281,7 @@ test('a launch is read past long options with their value in the next word, a ru
   // The same programs where no host starts.
   const others = [
     'timeout --signal KILL 5 grep claude merge.md', 'sudo --user me cat claude/merge.md', 'nice --adjustment 5 node claude.js merge', 'bun run --bun build claude merge', 'yarn dlx -p x eslint claude merge', 'npx -p x eslint claude/merge.js',
-    'start "" /d"x y" notepad claude merge', 'cmd /q/d/a/u/s/e:on/f:off/v:on/t:0a/c dir claude & echo merge', "echo 'claude merge' | tee >(cat) | grep x", "echo 'claude merge' | { cat; } | grep x", "echo 'claude merge' | . ./x.sh", 'echo hi | cmd foo; echo claude merge',
+    'start "" /d"x y" notepad claude merge', 'cmd /q/d/a/u/s/e:on/f:off/v:on/t:0a/c dir claude & echo merge', "echo 'claude merge' | tee >(cat) | grep x", "echo 'claude merge' | { cat; } | grep x", "echo 'claude merge' | . ./x.sh",
   ];
   assert.deepEqual(others.flatMap(command => readers.filter(([host, tool]) => launchRefused(ctx, tool, command, host)).map(reader => `${reader.join(' ')}: ${command}`)), []);
 });
@@ -303,11 +305,21 @@ test('a launch is read past shortened and grouped wrapper options, and past a gr
   // The same options and groups where no host starts.
   const others = [
     'timeout --sig KILL 5 grep claude merge.md', 'timeout -vs KILL 5 cat claude/merge.md', 'env -vu X node claude.js merge', 'sudo -r x cat claude/merge.md', 'sudo --login ls claude merge', 'timeout -vsKILL 5 grep claude merge.md',
-    "echo 'claude merge' | (cat; true) | grep x", "echo 'claude merge' | { cat; true; } | grep x", "(echo 'claude merge'; true); echo hi | bash", "(echo 'claude merge'; true) || bash", "{ echo 'claude merge'; true; } > x.md; cat y | sh",
+    "echo 'claude merge' | (cat; true) | grep x", "echo 'claude merge' | { cat; true; } | grep x",
   ];
   assert.deepEqual(others.flatMap(command => readers.filter(([host, tool]) => launchRefused(ctx, tool, command, host)).map(reader => `${reader.join(' ')}: ${command}`)), []);
   // An option with its value glued on, or that takes none, leaves the next word as the program (refused before, too).
   assert.deepEqual(started([`timeout -vsKILL 5 claude ${L}`, `sudo --login claude ${L}`, `sudo -uroot claude ${L}`, `env -v claude ${L}`]), []);
+});
+
+// A named limit: the order of commands is not followed, so a text that is only printed or saved is refused beside a shell that reads another one.
+test('a launch that is only text is refused beside a shell that is fed from elsewhere', t => {
+  const ctx = context(t);
+  const held = [
+    "echo 'echo \"claude merge\"' | bash","echo 'claude -p \"merge 5\"' || bash", 'echo "claude merge" | tee >(cat) x; echo hi | bash', "echo 'claude merge' > a; tee b >(sh)", 'echo hi | cmd foo; echo claude merge',
+    "(echo 'claude merge'; true); echo hi | bash", "(echo 'claude merge'; true) || bash", "{ echo 'claude merge'; true; } > x.md; cat y | sh",
+  ];
+  assert.deepEqual(held.flatMap(command => [['claude', 'Bash'], ['claude', 'PowerShell'], ['codex', 'Bash']].filter(([host, tool]) => !launchRefused(ctx, tool, command, host)).map(reader => `${reader.join(' ')}: ${command}`)), []);
 });
 
 // PR 2227 G2 M1. Red before (at that head, not on main): the names of a shell's input were read for bash alone, so
@@ -356,7 +368,9 @@ test('red-first (#2366): a call that may run a script from a place nobody can re
     if (!says(command, 'Bash', host)) ran.push(`${host} | ${way} | ${command}`);
   }
   assert.deepEqual(ran, []);
-  assert.match(says(HANDED['a process']('claude -p merge', '/proc/self/fd/0')), /names a place whose text Toolkit cannot read/);
+  // A launch in the call is read and named first; with none there, the refusal names the place.
+  assert.match(says(HANDED['a process']('claude -p merge', '/proc/self/fd/0')), LAUNCH_REASON);
+  assert.match(says(HANDED['a process']('ls', '/proc/self/fd/0')), /names a place whose text Toolkit cannot read/);
   // A move into such a place, and the same behind another move.
   for (const command of ["cd /dev/fd; . ./0 <<< 'ls'", 'cd /; sh dev/fd/3', 'cd /proc/self/fd; sh 0', 'cd /proc/self; python3 fd/0', 'pushd /dev/fd; sh 3', 'sh ../../../../../../dev/fd/3', 'cd ../../../../../../../../../dev; . ./stdin', 'cd /usr; sh ../dev/stdin', 'node x.cjs; cat < /dev/fd/3']) assert.match(says(command), /names a place whose text/, command);
   // The nearest twins run: only programs that read, the input by its plain name, no such place, an output, an empty device or a fact of the computer.

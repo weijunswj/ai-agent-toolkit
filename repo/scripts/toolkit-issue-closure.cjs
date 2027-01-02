@@ -6,7 +6,8 @@
 const fs = require('node:fs');
 const { spawnSync } = require('node:child_process');
 const { performance } = require('node:perf_hooks');
-const { DOCUMENT_READ, ShellCall, closureReadings, connectorTarget, GRAPHQL_OPERATION, shellPath, wordText, stdinText, fileIsGenerated, ghCommand, ranBefore, MAY_MOVE, namesMove } = require('./toolkit-shell-call.cjs');
+const { readNote, ShellCall, closureReadings, connectorTarget, GRAPHQL_OPERATION, shellPath, wordText, stdinText, fileIsGenerated, ghCommand, ranBefore, MAY_MOVE, namesMove } = require('./toolkit-shell-call.cjs');
+const { flagValues } = require('./toolkit-shell-wrappers.cjs');
 const { IssueClosureGuard, closingReferences, unprovedClosing } = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
 const { GitHubTransport, claimsIssue, findStateBlock } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { resolveExecutable } = require('../../skills/github-program-reconciler/scripts/resolve-executable.cjs');
@@ -59,54 +60,14 @@ function guardFor(repository, cwd, options = {}) {
     uat: uatVerdict, trainBump: require('./toolkit-train-bump.cjs').trainBumpFiles, rows: require('../../skills/github-program-reconciler/scripts/programme-rows.cjs').closureRows, claims: claimsIssue,
     stateBlock: body => { const { block } = findStateBlock(body); return block && !block.tampered ? block.body : null; } });
 }
-const TABLES = {
-  create: { values: ['repo:R','assignee:a','base:B','body:b','body-file:F','head:H','label:l','milestone:m','project:p','recover','reviewer:r','template:T','title:t'], booleans: ['draft:d','dry-run','editor:e','fill:f','fill-first','fill-verbose','no-maintainer-edit','web:w'] },
-  edit: { values: ['repo:R','add-assignee','add-label','add-project','add-reviewer','base:B','body:b','body-file:F','milestone:m','remove-assignee','remove-label','remove-project','remove-reviewer','title:t'], booleans: ['remove-milestone'] },
-  close: { values: ['repo:R','comment:c','reason:r','duplicate-of'], booleans: [] },
-  api: { values: ['cache','field:F','header:H','hostname','input','jq:q','method:X','preview:p','raw-field:f','template:t'], booleans: ['include:i','paginate','silent','slurp','verbose'] },
-};
-const REPEAT = new Set(['assignee','label','project','reviewer','add-assignee','add-label','add-project','add-reviewer','remove-assignee','remove-label','remove-project','remove-reviewer','header','field','raw-field','preview']);
-function flagValues(words, kind, expanding = []) {
-  const table = TABLES[kind]; const aliases = new Map();
-  for (const [entries, takesValue] of [[table.values, true], [[...table.booleans, 'help:h'], false]]) for (const entry of entries) {
-    const [long, short] = entry.split(':'); aliases.set(`--${long}`, { key: long, takesValue });
-    if (short) aliases.set(`-${short}`, { key: long, takesValue });
-  }
-  const flags = new Map(); const positional = []; const expansions = new Map();
-  for (let i = 0; i < words.length; i++) {
-    const word = words[i];
-    if (word === '--') { positional.push(...words.slice(i + 1)); break; }
-    if (!word.startsWith('-')) { positional.push(word); continue; }
-    const equal = word.indexOf('=');
-    const key = word.startsWith('--') ? equal > 0 ? word.slice(0, equal) : word : word.slice(0,2);
-    const spec = aliases.get(key);
-    if (!spec) throw new Error(`Unknown flag ${/^--?[a-zA-Z][a-zA-Z-]*$/.test(key) ? key : '(unreadable name)'} on a guarded GitHub write. Use the documented subcommand flags.`);
-    let value = true;
-    let expands = expanding[i] || false;
-    if (spec.takesValue) {
-      value = word.startsWith('--') ? equal > 0 ? word.slice(equal + 1) : words[++i] : word.length > 2 ? word.slice(word[2] === '=' ? 3 : 2) : words[++i];
-      expands ||= expanding[i] || false;
-      if (value === undefined || /^--?[a-zA-Z][\w-]*$/.test(value)) throw new Error(`Missing value for ${spec.key}.`);
-    } else if (equal > 0) throw new Error('Boolean flags cannot carry values.');
-    else if (!word.startsWith('--') && word.length > 2) {
-      // Re-read clustered short options; a value-taking final option keeps its tail.
-      words = [...words.slice(0, i + 1), '-' + word.slice(2), ...words.slice(i + 1)];
-      expanding = [...expanding.slice(0, i + 1), expands, ...expanding.slice(i + 1)];
-    }
-    if (flags.has(spec.key) && !REPEAT.has(spec.key)) throw new Error(`Repeated ${spec.key} option is ambiguous.`);
-    // Repeated options add to one list in place: copying it for each one made a long run of them slow to read.
-    if (!REPEAT.has(spec.key)) { flags.set(spec.key, value); expansions.set(spec.key, expands); continue; }
-    if (!flags.has(spec.key)) { flags.set(spec.key, []); expansions.set(spec.key, []); }
-    flags.get(spec.key).push(value); expansions.get(spec.key).push(expands);
-  }
-  if (flags.has('body') && flags.has('body-file')) throw new Error('Conflicting body sources.');
-  return { flags, positional, expansions };
-}
 function explicit(value) { if (typeof value === 'string' && /[$`]|__inert_block__/.test(value)) throw new Error('Generated GitHub text or identity cannot be inspected.'); return value; }
+// A query without its comments and strings. A string that never closes stays, with the comments in it taken out: asked at each of its signs again, it took
+// time that grew with the square.
+const withoutStrings = query => query.replace(/#[^\r\n]*|"""[\s\S]*?"""|"(?:\\.|[^"\\])*(?:"|(\\?$))/g, (whole, open) => (open === undefined ? ' ' : whole.replace(/#[^\r\n]*/g, ' ')));
 // Comments and string contents are data; mutation fields (including aliases) are executable.
 function graphqlRelevant(query) {
   if (typeof query !== 'string' || query.length > 1024 * 1024) throw new Error('GraphQL query is unreadable.');
-  const stripped = query.replace(/#[^\r\n]*|"""[\s\S]*?"""|"(?:\\.|[^"\\])*"/g, ' ');
+  const stripped = withoutStrings(query);
   const tokens = stripped.match(/[A-Za-z_][A-Za-z_0-9]*|[{}():!$]/g) || [];
   if (!tokens.length) throw new Error('GraphQL query is unreadable.');
   if (!tokens.includes('mutation')) {
@@ -166,7 +127,7 @@ function queryText(value, expanding, command, call, commands, index) {
     if (assignments.length !== 1 || commands.indexOf(assignments[0]) >= index || matches.length !== 1 || call.text.slice(0, matches[0].index).trim()) throw new Error('GraphQL query variable is unresolved. Put its literal assignment first, or use single quotes or a readable query file.');
     return matches[0][1].replace(/''/g, "'");
   }
-  const stripped = String(value).replace(/#[^\r\n]*|"""[\s\S]*?"""|"(?:\\.|[^"\\])*"/g, ' ');
+  const stripped = withoutStrings(String(value));
   if (/^\s*(?:query\b|\{)/.test(stripped)) {
     let depth = 0; let opened = false;
     for (let i = 0; i < stripped.length; i++) {
@@ -220,15 +181,15 @@ function pullRequestText(kind, { flags, expansions }, call, command, commands, i
   if (kind === 'edit' && title === undefined && body === undefined && [...flags.keys()].every(key => key === 'repo')) throw unread('Editor PR content cannot be inspected.');
   return { title, body };
 }
-// The guarded writes of a shell call. What it cannot read in a document's text is refused with that said (DOCUMENT_READ).
+// The guarded writes of a shell call. What it cannot read in a text the call only holds is refused with that said (readNote).
 function shellOperations(input, options = {}) {
   const reading = { command: null };
-  try { return readOperations(input, options, reading); } catch (error) { if (reading.command?.document) error.message += ` ${DOCUMENT_READ}`; throw error; }
+  try { return readOperations(input, options, reading); } catch (error) { error.message += readNote(reading.command); throw error; }
 }
 function readOperations(input, options, reading) {
   const call = ShellCall.from(input); const operations = [];
   for (const { commands, index, command } of closureReadings(input, { ...options, closingReferences })) {
-    reading.command = command; const document = command.document ? { document: true } : {};
+    reading.command = command; const note = { note: readNote(command) };
     if (command.unreadableReason) throw Object.assign(new Error(command.unreadableReason), { complete: true });
     if (command.unreadableGh) throw new Error('Start-Process gh arguments cannot be inspected. Use one literal argument string and supported options, or run gh as its own command.');
     const gh = ghCommand(command.words); if (!gh) continue;
@@ -266,7 +227,7 @@ function readOperations(input, options, reading) {
     if (kind === 'api') {
       let op;
       try { op = withStep(() => apiOperation(flags, positional, call, command, commands, index, expansions)); } catch (error) { if (command.hidden) throw hidden(); throw error; }
-      if (op) { if (command.hidden) throw hidden(); operations.push({ ...op, ...document }); } continue;
+      if (op) { if (command.hidden) throw hidden(); operations.push({ ...op, ...note }); } continue;
     }
     const op = { kind };
     if (kind !== 'close') {
@@ -278,12 +239,12 @@ function readOperations(input, options, reading) {
     const url = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/(?:pull|issues)\/(\d+)$/.exec(positional[0] || '');
     if (url) { if (repository && repository.toLowerCase() !== url[1].toLowerCase()) throw new Error('Conflicting repository identities.'); repository = url[1]; number = Number(url[2]); }
     if (kind !== 'create' && (!Number.isSafeInteger(number) || number < 1)) throw new Error(`Missing or invalid ${kind === 'close' ? 'issue' : 'PR'} number.`);
-    if (!repository && (command.movesTarget || namesMove(call.text))) throw Object.assign(new Error(`The command ${MAY_MOVE}, so Toolkit cannot tell which repository it writes to. Name the repository with --repo owner/name.`), { complete: true });
+    if (!repository && (command.movesTarget || [call.text, call.joinedWords, ...call.beside].some(namesMove))) throw Object.assign(new Error(`The command ${MAY_MOVE}, so Toolkit cannot tell which repository it writes to. Name the repository with --repo owner/name.`), { complete: true });
     repository ||= process.env.GH_REPO || originRepository(call.folder, options); explicit(repository);
-    operations.push({ ...op, repository, number, ...document });
+    operations.push({ ...op, repository, number, ...note });
   }
   // A text is read in more than one way, and what two of them find is asked about once: each ask reads GitHub.
-  return { operations: [...new Map(operations.map(op => [JSON.stringify(op), op])).values()], cwd: call.folder };
+  return { operations: [...new Map(operations.map(op => [JSON.stringify({ ...op, note: '' }), op])).values()], cwd: call.folder };
 }
 
 function connectorOperations(input, options = {}) {
@@ -317,7 +278,7 @@ function issueClosureDecision(input, options = {}) {
     const shell = ShellCall.isShellTool(input?.tool_name);
     const { operations, cwd } = shell ? shellOperations(input, options) : { operations: connectorOperations(input, options), cwd: input?.cwd || process.cwd() };
     for (const op of operations) {
-      const said = op.document ? ` ${DOCUMENT_READ}` : '';
+      const said = op.note || '';
       if (op.kind !== 'close') {
         for (const key of ['title','body']) {
           if (op[key] == null) op[key] = undefined;
@@ -353,4 +314,4 @@ function main() {
   process.stdout.write('Issue closure safety verified on the current PR head.\n');
 }
 if (require.main === module) { try { main(); } catch (error) { process.stderr.write(`${error.message}\n`); process.exitCode = 1; } }
-module.exports = { issueClosureDecision, uatClosingDecision, guardFor, readFile, shellOperations, connectorOperations, flagValues, graphqlRelevant };
+module.exports = { issueClosureDecision, uatClosingDecision, guardFor, readFile, shellOperations, connectorOperations, graphqlRelevant };

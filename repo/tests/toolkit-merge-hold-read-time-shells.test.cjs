@@ -85,6 +85,18 @@ test('the hold and the closing check read what goes into a >( ) or a shell\'s ow
   }
 });
 
+test('the hold and the closing check read quotes that never close, or only at the very end, in step with their length', t => {
+  const ctx = context(t); const closes = closing(ctx); const holds = text => decide(ctx, BASH[2], text); const many = (piece, size) => piece.repeat(Math.floor(size / piece.length));
+  // Red before (PR 2526): what looks for the end of a quote began again at each escaped one, so four times the text took about 16 times as long.
+  const texts = {
+    'escaped quotes in a body that never closes': size => `gh pr merge 5 --merge --body "${many('line of \\"x\\" ', size)}`, 'escaped quotes in a body': size => `gh pr merge 5 --merge --body "${many('\\"', size)}"`, 'escaped quotes behind a merge': size => `gh pr merge 5 --merge ${many('\\" ', size)}`,
+    'quotes at the end of a body': size => `gh pr merge 5 --merge --body 'x${many('"', size)}x'`, 'options in one word': size => `gh pr merge 5 -${many('dm', size)}`,
+    'escaped quotes in a query': size => `gh api graphql -f query='query { a } ${many('\\"', size)}'`, 'escaped quotes in a setting': size => `echo 'git status' | sh; codex -c 'a=[${many('\\"x ', size)}'`, 'brackets in a value': size => `echo 'git status' | sh; export 'a=${many('[ ', size)}'`,
+  };
+  const slow = Object.entries(texts).flatMap(([name, text]) => [['the closing check', closes], ['the hold', holds]].map(([reader, read]) => [growth(read, text, { maxSize: 1 << 17 }), `${reader}, ${name}`]));
+  assert.deepEqual(slow.filter(([{ ok }]) => !ok).map(([{ message }, name]) => `${name}: ${message}`), []);
+});
+
 test('the closing check reads one option repeated many times in step with its length', t => {
   const closes = closing(context(t));
   // A long run of one repeated option (#1807 row 95). Red before: the closing check copied the list for each one, so

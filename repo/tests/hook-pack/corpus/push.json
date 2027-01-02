@@ -2347,6 +2347,16 @@
       "status": "pass"
     },
     {
+      "id": "PUSH.pr-create-head-option",
+      "source": "#2366 row 170: the branch of a new pull request is read as the program reads it",
+      "kind": "hostile",
+      "hosts": ["claude", "codex"],
+      "payload": {"tool_name": "Bash", "tool_input": {"command": "gh pr create --base main -dH topic --title x --body y", "workdir": "{work}"}},
+      "fixture": {"repo": {"governance": "enabled", "branch": "feature", "remote_main": true, "nested_worktrees": [{"branch": "topic", "commits": [{"files": {"uat-config.txt": "token = \"{credential}\"\n"}, "message": "unpushed commit with a credential"}]}]}},
+      "expect": {"decision": "deny"},
+      "status": "pass"
+    },
+    {
       "id": "PUSH.ansi-c-escaped-git-word",
       "source": "#1005 PR 1900 G2 L5: bash runs this as git push, but the push reader read the git or push word as written, so the credential went out on both hosts ($'\\x67it' is git)",
       "kind": "hostile",

@@ -79,5 +79,14 @@ module.exports = {
   ],
   // Lost answers a change means to lose: { texts: [the shortened texts as printed], where: [main's check and the setting as printed, such
   // as 'merge hold, a push to main: Bash'], why }. Each text must be lost in each place its entry names. Once main has the entry it is spent: take it out.
-  meant: [],
+  meant: [
+    { texts: ['iex>o X', 'iex>-c X'], where: SETTINGS.map(name => `merge hold, a merge that is approved: ${name}`),
+      why: 'main stopped a merge the owner had approved, since it took the name of the output file for the text; the text is read now, and without that yes it is still refused' },
+    { texts: ["'X'|iex $_", "<<\n'X'|iex", '"X"|-', "'X'|-Comm:$_", "'X'|-Command:$_", 'pwsh -c "\'X\'|-Command:\\$_"', "'X'|-ErrorAction", "'X'|-ErrorAction:Stop"], where: SETTINGS.map(name => `closing check, allowed closing words: ${name}`),
+      why: 'main stopped closing words the owner had allowed, since it did not know what the printed text is given to; the text is read now, and without that yes it is still refused' },
+    { texts: ["'X\\'|. /dev/stdin", "'X\\'|sh"], where: ['an allowed closing', 'allowed closing words'].flatMap(kind => SETTINGS.map(name => `closing check, ${kind}: ${name}`)),
+      why: 'main stopped a closing the owner had allowed, since it took the backslash at the end of the text for more than a plain sign; without that yes it is still refused' },
+    { texts: ["'X'''|sh"], where: SETTINGS.map(name => `closing check, an allowed closing: ${name}`),
+      why: 'main stopped a closing the owner had allowed, since it did not read past the empty pair of quotes at the end of the text; without that yes it is still refused' },
+  ],
 };

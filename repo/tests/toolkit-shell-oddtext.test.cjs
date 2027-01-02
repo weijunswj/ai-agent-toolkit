@@ -17,7 +17,7 @@ const { CLOSE, GUARDS, LAUNCH, closes, context, held } = require('./toolkit-shel
 // The break list: every place of the shared reading that skips something, ends something or takes two things as one, with inputs that
 // meet its condition and must still be refused. X is a launch in the first four letters and a close in the last four (r refused, p passed,
 // in the order of READERS): before the shared reading, then now. PowerShell runs nothing of a text it cannot parse, and Claude's Bash
-// tool nothing behind a quote that never closes, so a p stands there.
+// tool nothing behind a quote that never closes, so a p stands there, or an r as a named limit where the text is held all the same.
 const PLACES = {
   "a text with no gh in it is read once": [
     ['pppp pppp', 'pppp rrrp', "echo 'g\\h issue close 1 -R o/r' | sh"],
@@ -77,7 +77,7 @@ const PLACES = {
     ['rrrr pppp', 'rrrr rrrr', "echo \"'X' | iex\" | pwsh -"],
     ['rrrr pppp', 'rrrr rrrr', "echo 'X' | iex; echo 'X' | sh"],
     ['rrrr pppp', 'rrrr rrrr', "pwsh <<'A'\n'X' | iex\nA"],
-    ['pppp rrrr', 'pppp rrrr', "pwsh -c \"Write-Output {X} | Out-String | iex\""],
+    ['pppp rrrr', 'rrrp rrrr', "pwsh -c \"Write-Output {X} | Out-String | iex\""],
   ],
   "a cmdlet runs nothing in bash": [
     ['pppp pppp', 'prrp prrp', "Ssh-Keygen -N ''\n$p = \"C:\\a\\\"\n<#\nit's\n#>\n$b = @'\nX\n'@"],
@@ -159,7 +159,7 @@ const PLACES = {
     ['pppp pppp', 'rrrr rrrr', "iex -ErrorAction Stop -Command:'X'"],
     ['pppp rrrr', 'rrrr rrrr', "iex \u2013Command 'X'"],
     ['pppp pppp', 'rrrr prrr', "'X' | iex -ErrorAction Stop"],
-    ['rrrr pppp', 'rrrr prrr', "'X' | iex -ErrorAction:Stop"],
+    ['rrrr pppp', 'rrrr rrrr', "'X' | iex -ErrorAction:Stop"],
     ['rrrr pppp', 'rrrr rrrr', "'X' | % { iex -Command:$_ }"],
     ['pppp rrrr', 'rrrr rrrr', "eval -- 'X'"],
     ['pppp rrrr', 'rrrr rrrr', "pwsh -c \"iex -ea Stop 'X'\""],
@@ -254,16 +254,16 @@ const PLACES = {
     ['rrrr rrrr', 'rrrr rrrr', "2>&1 sh -c sh -c 'X'"],
   ],
   "the options of iex are read as text too": [
-    ['pppp rrrr', 'pppp rrrr', "iex -ErrorAction 'X'"],
-    ['pppp rrrr', 'pppp rrrr', "iex -e 'X'"],
+    ['pppp rrrr', 'rrrr rrrr', "iex -ErrorAction 'X'"],
+    ['pppp rrrr', 'rrrr rrrr', "iex -e 'X'"],
     ['rrrr rrrr', 'rrrr rrrr', "iex -ErrorAction Stop -ErrorAction @'\nX\n'@"],
-    ['pppp rrrr', 'pppp rrrr', "pwsh -c \"iex -w 'X'\""],
+    ['pppp rrrr', 'rrrr rrrr', "pwsh -c \"iex -w 'X'\""],
     ['rrrr pppp', 'rrrr rrrr', "pwsh -c \"'X' | % { iex -Command:\\$_ }\""],
     ['rrrr pppp', 'rrrr rrrr', "'X' | % { iex -Comm:$_ }"],
   ],
   "a $ before a quote may be plain text": [
     ['pppr pppp', 'rrrr rrrp', "bash -c \"echo \\$'it\\\\'s'; X\""],
-    ['rrrp pppp', 'rrrp prrp', "echo \\$'a'; echo \"it's; X\" | sh"],
+    ['rrrp pppp', 'rrrr rrrr', "echo \\$'a'; echo \"it's; X\" | sh"],
     ['rrrr rrrr', 'rrrr rrrr', "echo \\$'a'; cat <<'B'\nit's\nB\nX"],
     ['prrr pppp', 'rrrr rrrp', "bash -c \"echo \\$'a\\\\'b'\nX\n# end\""],
     ['rrrr pppp', 'rrrr prrr', "x=$(printf $'X\\' | sed s/a/b/ | . /dev/stdin\n)"],

@@ -4,15 +4,14 @@
 // refuses one whose text holds the letters merge. The hold hands in how it reads a command (HostLaunches); the text
 // is only ever read, never run. What it does not read is in the hold's Not covered list.
 
-const { CMD_RUNS, RUNNERS, commandWord, lastPart, runsProgram, spellingReadings, textsRun, valueFollows } = require('./toolkit-shell-call.cjs');
-const { SHELLS, givesInput, unreadPlace } = require('./toolkit-shell-piped.cjs');
+const { CMD_RUNS, RUNNERS, commandWord, lastPart, quoteWords, runsProgram, spellingReadings, textsRun, valueFollows } = require('./toolkit-shell-call.cjs');
+const { HOST_NAMED, HOST_PROGRAM, SHELLS, givesInput, unreadPlace } = require('./toolkit-shell-piped.cjs');
 
 // A coding-agent host program: a word whose last path part is exactly claude, claude-code or codex,
 // with an optional @<version> and .exe, .cmd or .ps1 (C:/tools/codex.cmd, @openai/codex,
 // @anthropic-ai/claude-code@latest). A word that only holds one of these names inside it, such as a
 // session name (claude-code-desktop-controller-8), is not one. The word is read as written and as the shell
 // spells it (c\laude, $'\x63laude'), but a variable's name ($claude) is no program.
-const HOST_PROGRAM = /^(?:claude(?:-code)?|codex)$/i;
 function hostProgram(word) {
   const given = String(word || '');
   return [given, ...(given.includes('\\') && !given.includes('$') ? spellingReadings(given) : [])]
@@ -27,8 +26,6 @@ const READ_FILE = /(?:(?:\b(?:done|fi|esac)|[)}])[ \t]*\d*<[ \t]*|\b(?:done|fi|e
 const VALUE = /^(\w+)=(.*)$/s; const LOOP_LIST = /\b(?:for|select)[ \t]+(\w+)[ \t]+in[ \t]+([^;\n]*)/g;
 const RUNS_WORD = /^(?:\.|source|\$.*)$/; // a program that is no shell by name, and yet runs what it is given
 const SPREAD_SCRIPT = /(?:^|[\s;&|(])(?:\.|source|(?:ba|z|da|k)?sh)[ \t][^\n;|&]{0,200}\/(?:dev|proc)\/[^\s"'$]{0,200}\{/i;
-// Claude or Codex named as a word anywhere: what a text the readers cannot read in full is held for.
-const HOST_NAMED = /\b(?:claude|codex)\b/i;
 const ASSIGNS = /^[A-Za-z_][A-Za-z0-9_]*=/;
 // The programs the launch rule reads past to the program they run, with their dash options. `source`
 // and PowerShell's `.` run the file after them, and bash's coproc may give its program a name (`coproc C { claude; }`).
@@ -144,27 +141,35 @@ class HostLaunches {
       if (!made.has(key)) { const unread = { cut: false }; made.set(key, this.commandsOf(text, shell, unread, how)); if (unread.cut) cut.add(text); }
       return made.get(key);
     };
-    return Object.assign(read, { cut });
+    return Object.assign(read, { cut, runs: new Map() });
+  }
+
+  // Every reading of the text and of what it hands on, made once for the questions that ask all of them.
+  readings(text, shell, read, waits) {
+    const key = `${waits} ${text}`; if (!read.runs.has(key)) read.runs.set(key, [...textsRun([text], shell, read, { waits })]);
+    return read.runs.get(key);
   }
 
   // The reader's commands keep a quoted NAME=value whole and a heredoc body as data, so a host name in a
   // value, a path argument, a heredoc or a session name starts nothing. The commands it did read always decide; when
   // it could not read the whole text (nested too deeply, or not at all), the text also counts as a launch when it
   // names claude or codex as a word, as written or spelled out (cl"aude").
-  // Gives 'document' for a launch in a document's text, true for any other, else false.
+  // Gives the launching command, with `handed` where it stands in a text the call hands on, true for a text that could not be read, else false.
   starts(text, shell, read = this.reader(shell), waits = false) {
     const pieces = new Map();
-    for (const { text: one, commands, scripts } of textsRun([text], shell, read, { waits })) {
+    for (const { text: one, commands, outer, scripts } of textsRun([text], shell, read, { waits })) {
       if (!pieces.has(one)) pieces.set(one, quotedPieces(one));
       const quoted = pieces.get(one);
       // A $ before a quote is bash's alone, so a text with one is read without it too.
       if (/\$['"]/.test(one)) scripts.add(one.replace(/\$(?=['"])/g, ''));
       const started = (commands || []).find(command => startsHost(this.segmentOf(command), quoted, scripts) || startsHost(command.words, quoted, scripts));
-      if (started) return started.document ? 'document' : true;
+      if (started) return { ...started, handed: outer.length > 0 };
       if ((commands === null || read.cut.has(one)) && this.spelledOut(one).some(reading => HOST_NAMED.test(reading))) return true;
     }
     return false;
   }
+
+  texts(text, shell, read = this.reader(shell), waits = false) { return [...new Set(this.readings(text, shell, read, waits).flatMap(one => [one.text, ...(one.commands || []).map(command => quoteWords(command.sourceWords || command.words))]))]; } // and each command as it was written
 
   // Whether a program that may run it could take a script from a place nobody can read (unreadPlace): the call names such a place, and not
   // every program in it only reads. The two may stand in different commands, since a file, a numbered input or a substitution can bring
@@ -172,7 +177,7 @@ class HostLaunches {
   unreadScript(text, shell, read = this.reader(shell), waits = false) {
     if (!/[\\/]/.test(text)) return false;
     let place = false; let runs = false; let base = '';
-    for (const { text: one, commands } of textsRun([text], shell, read, { waits })) {
+    for (const { text: one, commands } of this.readings(text, shell, read, waits)) {
       // The reader spreads a brace list, and leaves out what stands behind the end of a loop or a group, and the file xargs reads.
       const spread = /\/(?:dev|proc)\/[^\s"'$]{0,200}\{/i.test(one);
       if (spread && SPREAD_SCRIPT.test(one)) return true;
@@ -198,7 +203,7 @@ class HostLaunches {
   // through a shell the text names.
   printsPush(text, shell, read = this.reader(shell), waits = false) {
     const pushes = words => { const at = words.findIndex(word => !ASSIGNS.test(word)); return runsProgram(words[at], 'git') && words.slice(at + 1).some(word => commandWord(word) === 'push'); };
-    return [...textsRun([text], shell, read, { waits })].some(({ outer, commands }) => outer.length > 0 && (commands === null || commands.some(command => !command.unreadableGh && pushes(this.segmentOf(command)))));
+    return this.readings(text, shell, read, waits).some(({ outer, commands }) => outer.length > 0 && (commands === null || commands.some(command => !command.unreadableGh && pushes(this.segmentOf(command)))));
   }
 }
 

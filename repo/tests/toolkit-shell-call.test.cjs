@@ -337,13 +337,13 @@ test('an escaped < or > before a lone & is text, so the & still ends the command
   assert.deepEqual(words('echo \\<&git push origin f'), [['echo','<'], ['git','push','origin','f']]);
   assert.deepEqual(words('echo a\\>&git push'), [['echo','a>'], ['git','push']]);
   // Controls: an escaped backslash leaves the `>` a redirection, and a quoted one is text.
-  assert.deepEqual(words('echo \\\\>&2'), [['echo','\\>&2']]);
+  assert.deepEqual(words('echo \\\\>&2'), [['echo','\\','>&2']]);
   assert.deepEqual(words('echo ">"&git push'), [['echo','>'], ['git','push']]);
   assert.deepEqual(words('git push f 2>&1 <&3'), [['git','push','f','2>&1','<&3']]);
   for (const source of ['echo \\>&gh pr merge 5 --merge', 'echo \\<&gh pr merge 5 --merge']) {
     assert.ok(closureReader.scriptCommands(source).some((command) => command.words[0] === 'gh' && command.words[2] === 'merge'), source);
   }
-  assert.ok(!closureReader.scriptCommands('echo \\\\>&2 gh pr merge 5').some((command) => command.words[0] === 'gh'), 'control: a real 2>&2-style redirection joins its word');
+  assert.ok(!closureReader.scriptCommands('echo \\\\>&2 gh pr merge 5').some((command) => command.words[0] === 'gh'), 'control: a real redirection is a word of its own, as bash reads it, and starts no command');
 });
 
 test('generic token values and offsets stay pinned while expansion follows quoting', () => {
@@ -674,6 +674,8 @@ test('attached blocks, comments and stop-parsing scans retain the hostile input 
 // the reader itself; `judged` means the guard was shown the write.
 const MATRIX_READINGS = { PS: ['PowerShell', false], EXEC: ['exec_command', true], CXB: ['Bash', true], CB: ['Bash', false] };
 const AMB_ONLY = { PS: 'refuse', EXEC: 'refuse', CXB: 'refuse', CB: 'allow' };
+// Bash runs none of these either, but a value or a print stands in a program's place, so the guard is shown the write and decides: a named limit.
+const AMB_JUDGED = { ...AMB_ONLY, CB: 'judged' };
 const ALL = { PS: 'refuse', EXEC: 'refuse', CXB: 'refuse', CB: 'refuse' };
 const NONE = { PS: 'allow', EXEC: 'allow', CXB: 'allow', CB: 'allow' };
 function matrixDecide(reading, command) {
@@ -738,12 +740,12 @@ test('779 closure matrix: piped data blocks, -c argument order, built iex text a
     ['L7 control: word edges', `sh -c 'echo $1$2' x debug hello`, NONE],
     ['L7 control: read-only gh', `sh -c 'echo $1' x 'gh pr view 7'`, NONE],
     // L8: iex of a substitution or a built string, and script blocks created from text.
-    ['L8 iex $()', `iex $('${close}')`, AMB_ONLY],
-    ['L8 Invoke-Expression $()', `Invoke-Expression $('${close}')`, AMB_ONLY],
+    ['L8 iex $()', `iex $('${close}')`, AMB_JUDGED],
+    ['L8 Invoke-Expression $()', `Invoke-Expression $('${close}')`, AMB_JUDGED],
     ['L8 & scriptblock Create', `& ([scriptblock]::Create('${close}'))`, AMB_ONLY],
     ['L8 . scriptblock Create', `. ([ScriptBlock]::Create('${close}'))`, AMB_ONLY],
-    ['L8 scriptblock in a variable', `$sb = [scriptblock]::Create('${close}'); & $sb`, AMB_ONLY],
-    ['L8 InvokeCommand.InvokeScript', `$ExecutionContext.InvokeCommand.InvokeScript('${close}')`, AMB_ONLY],
+    ['L8 scriptblock in a variable', `$sb = [scriptblock]::Create('${close}'); & $sb`, AMB_JUDGED],
+    ['L8 InvokeCommand.InvokeScript', `$ExecutionContext.InvokeCommand.InvokeScript('${close}')`, AMB_JUDGED],
     ['L8 char builder', `iex ([char]103 + 'h issue close 1 -R example.test/app')`, AMB_ONLY],
     ['L8 -join', `iex (-join ('g','h issue close 1 -R example.test/app'))`, AMB_ONLY],
     ['L8 Insert', `iex ('h issue close 1 -R example.test/app'.Insert(0,'g'))`, AMB_ONLY],
@@ -808,7 +810,7 @@ test('779 recheck: gh among -c words, nested placements, piped block groups and 
     ['M-c Invoke-Command { } piped', `Invoke-Command { Write-Output {${close}} } | ForEach-Object Invoke`, AMB_ONLY],
     ['M-c later statement in the group', `. { Write-Output {${close}}; 1 } | % Invoke`, AMB_ONLY],
     ['M-c two groups out', `. { & { Write-Output {${close}} } } | % Invoke`, AMB_ONLY],
-    ['M-c $( ) piped', `$(Write-Output {${close}}) | % Invoke`, AMB_ONLY],
+    ['M-c $( ) piped', `$(Write-Output {${close}}) | % Invoke`, AMB_JUDGED],
     ['M-c control: group not piped', `& { Write-Output {${close}} }`, NONE],
     ['M-c control: pipe in a later statement after the group', `. { Write-Output {${close}} }; gh pr view 7 | Out-String`, NONE],
     ['M-c control: pipe inside a later statement of the group', `. { Write-Output {${close}}; gh pr view 7 | Out-String }`, NONE],
