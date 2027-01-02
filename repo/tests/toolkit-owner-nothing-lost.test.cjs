@@ -68,8 +68,8 @@ const HARMLESS = [
   'The page no longer jumps.', 'Drafts no longer carry old prices, and a typed price survives.', 'A box no longer covers the button; the menu stays open instead.', 'The button now says "Sign in again" instead of "Retry".',
   'It lands with no change to the app, instead of the old way.', "You won't see any change.", 'It makes Toolkit 3.1.0 the oldest version, so older copies must update first.', 'It came through train PR 9, merged as 0123abc4.',
   // The notice of PR 2528 and the other right notices that main sent back, in made-up words.
-  'The hall file now asks every computer for Toolkit 3.1.0 or newer (it was 3.0.0), and older copies update themselves.', 'Live is unchanged.', 'Live stays as it is.', "Live hasn't changed.", 'The list no longer jumps on a phone.', 'You now see one line for each lamp.',
-  "Its two lamp checks (press count and `night`) now run once, and the press count fails when a job it waits for didn't pass.", 'A lamp that staff move, copy or reset keeps its place, so there are fewer names to type.', 'The check had said it would wait for your typed merge, but the merge hold let it through without a card.',
+  'The hall file now asks every computer for Toolkit 3.1.0 or newer (it was 3.0.0), and older copies update themselves.', 'Live is unchanged.', "Live hasn't changed.",
+  "Its two required checks (press count and `night`) now run once per commit, and the press count fails when a job it waits for didn't pass.", 'A lamp that staff move, copy or reset keeps its place, so there are fewer names to type.', 'The check had said it would wait for your typed merge, but the merge hold let it through without a card.',
   'The programme file now asks every computer to run Toolkit 3.1.0 or newer.', 'It needs Toolkit 3.1.0 or newer on every computer.', 'It brings in PRs 5, 6 and 7 (Toolkit 3.1.0).', 'A computer on an older Toolkit must update before it can write records.',
 ];
 // What holds something for the owner, or may: named, as on main.
@@ -140,7 +140,38 @@ const PLACES = {
       'The list on a phone waits until the form is in.', 'The list shows on a phone, and two lamps are left.', 'The lid is still to be closed, and the list shows on a phone.', 'The list shows on a phone after you pay.', 'The list, which ends tomorrow, shows on a phone.', 'Its two checks (buy a lamp) now run.', 'Its two checks (buy bulbs) now run.', 'Both tests (the form needs a signature) pass.', 'Its two checks (the form is yours) now pass.', 'Its two checks (pay by Friday) now pass.',
       'You now see two boxes to tick.', 'You now see which lamp is broken.', 'You now see it after a restart.', 'You now see one line: pay it.', 'The hold let it through without a card, and the form is still to be signed.', 'It asks every computer for Toolkit 3.1.0 by hand.'].map(text => [landed(text), 'named', 'named']),
     ['**PR 9 landed:** the page is faster. Undo it and tell me.', 'named', 'named'], ['**Landed:** PR 8. Revert it and ask me.', 'named', 'named'], ['**Landed:** PR 8. To undo it, tell me to revert PR 8 and tell me the code.', 'named', 'named'], ['**Landed:** PR 8. Tell me and undo it.', 'named', 'named'],
-    ...['Its two checks (click budget and `lint`) now run once per commit.', 'You now see the title of each task.', 'The title shows on a phone.', 'Its two checks (lamps and night) now pass.'].map(text => [landed(text), 'silent', 'named']), ['**Landed:** PR 8. Just tell me to undo it.', 'silent', 'named'],
+    // Right words that cost one reply, as on main: no real notice needs them, and each has a phrase that may stand beside an ask.
+    ...['Its two checks (click budget and `lint`) now run once per commit.', 'You now see the title of each task.', 'The title shows on a phone.', 'Live stays as it is.'].map(text => [landed(text), 'named', 'named']), ['**Landed:** PR 8. Just tell me to undo it.', 'named', 'named'], [landed('Its two checks (lamps and night) now pass.'), 'silent', 'silent'],
+  ],
+  'an ask in words that stand on no list, beside a phrase that had been harmless (row 331)': [
+    // The notices that the second review of PR 2531 found silent here and named on main.
+    ...[
+      'The login on a phone is still open.', 'The next step is a login on a phone.', 'The last step is on a phone.', 'It takes one tap on a phone.', 'It takes a login on a phone to see the page.',
+      'It starts with a tap on a phone.', 'It awaits a tap on a phone.', 'It awaits your tap on a phone.', 'It asks for a login on a phone.', 'A login on a phone turns it on.',
+      'Your tap on a phone starts it.', 'The new login is done on a phone.', 'It goes live with your login on a phone.', 'On a computer, the app asks for the old login.', 'The form opens on a phone and asks for your name.',
+      'The form on a phone is unsigned.', 'The form on a phone is not signed.', 'The form on a phone is not filled in.', 'The new app is not installed on a phone.', 'No one has run it on a phone yet.',
+      'The old login on a phone ends soon.', "A second login on a phone is the owner's.", 'You now see the form awaiting your signature.', 'You now see one form awaiting a signature.', 'You now see the button for your OK.',
+      'You now see the button for the next step.', 'You now see a button for your approval.', 'You now see the next step in the box.', 'You now see two questions for you.', 'You now see two open questions in the box.',
+      'You now see the two questions in the box below.', 'You now see one line asking for your name.', 'You now see one open step at the top.', 'You now see one step at the top.', 'You now see the unpaid bill at the top.',
+      'You now see the unsigned form at the top.', 'You now see the form, unsigned.', 'You now see the form with room for your signature.', 'You now see a warning about the old login.', 'You now see an error about the old login.',
+      'You now see all tasks waiting on you.', 'You now see every open question.', 'You now see the merge box for PR 10.', 'You now see the box for PR 10, for your tap.', 'Once again, the page shows on a phone for those who log in.',
+      'The page shows on a phone once more staff log in.', 'Once more rows are in, the page shows on a phone.', 'The page shows on a phone once and the router is off.', 'The bill comes once, on a phone.', 'The code shows on a phone once.',
+      'The run ends when a job it waits for gets your OK.',
+    ].map(text => [landed(text), 'named', 'named']),
+    ...[
+      'Tell me to revert it or to merge PR 10.',
+    ].map(text => [`**Landed:** PR 8. ${text}`, 'named', 'named']),
+    // The sentence right behind the landing's colon, and the one behind the way back.
+    ...['**PR 9 landed:** your tap on a phone starts it. To undo it, revert that merge.', '**PR 9 landed:** the page is faster. To undo it, revert that merge. It awaits your tap on a phone.', '**PR 9 landed:** the page is faster. To undo it, revert that merge. The run ends when a job it waits for gets your OK.'].map(text => [text, 'named', 'named']),
+  ],
+  'the ten that the second review would not hold a landing for (row 331)': [
+    ...[
+      'Both checks (ask Alice) now run.', 'Both checks (phone Alice) now run.', 'Both checks (order bulbs) now run.', 'Its two jobs (empty bins and lock doors) now run.', 'The hold let it through without a card, and PR 10 comes with one.',
+      'The hold let it through without a card, which the next one asks for.',
+    ].map(text => [landed(text), 'named', 'named']),
+    ...[
+      'Tell me to undo both or one of them.', 'Tell me to revert this one or that one.', 'Tell me to undo PR 9 or PR 10.', 'Ask me to undo it by the new version.',
+    ].map(text => [`**Landed:** PR 8. ${text}`, 'named', 'named']),
   ],
   'a line that starts with a pull request (row 353)': [
     [beside('- PR 9 is open: the last tap is yours.'), 'named', 'silent'], [beside('- PR 9 is open, and the last tap is yours.'), 'named', 'silent'], [beside('- PR 9 is on hold: the invoice is due on 3 January.'), 'named', 'silent'],
@@ -195,6 +226,17 @@ test('red-first (rows 331, 364): the turn end lets the notice of PR 2528 pass, a
     ...['The new build must be installed on a phone.', 'Two checks (open the page and tap Save) are left.', 'You now see the bill to pay.'].map(step => [notice.replace('themselves.', `themselves. ${step}`), 'STEP_UNCLEAR']), ['**PR 8 landed:** the page is faster. Undo it and tell me.', 'STEP_UNCLEAR'],
     [notice.replace('themselves.', 'themselves. Sign in again.'), 'STEP_UNCLEAR'], ["PR 8 landed: the lamp is steadier. It isn't live until Wednesday's update. To undo it, revert that merge.", 'STEP_UNCLEAR'],
   ]) assert.equal(outcomeOf(fx.end(`${needs(SIGN.replace('**Sign', '**N1: Sign'))}\n\n${reply}`)), right, reply);
+});
+
+test('red-first (row 331): the turn end names an ask of the owner in words that stand on no list', t => {
+  const fx = own(SIGN)(t), end = text => outcomeOf(fx.end(`${needs(SIGN.replace('**Sign', '**N1: Sign'))}\n\n${text}`));
+  const asks = [
+    'It awaits your tap on a phone.', 'Your tap on a phone starts it.', 'It goes live with your login on a phone.', 'You now see two questions for you.',
+    'You now see all tasks waiting on you.', 'You now see the form awaiting your signature.', 'You now see the button for your OK.', 'You now see the box for PR 10, for your tap.',
+    'The run ends when a job it waits for gets your OK.', 'The login on a phone is still open.', 'The next step is a login on a phone.', 'It takes one tap on a phone.',
+    'The form on a phone is not signed.', 'The new app is not installed on a phone.', 'You now see two open questions in the box.', 'You now see the next step in the box.',
+  ].map(words => `PR 9 landed: the page is faster. ${words} To undo it, revert merge commit abc1234.`);
+  assert.deepEqual([...asks, '**PR 9 landed:** the page is faster. Tell me to revert it or to merge PR 10.'].filter(text => end(text) !== 'STEP_UNCLEAR'), []);
 });
 
 // ---- rows 321 to 323: what the owner is asked outside the list ----
@@ -401,41 +443,74 @@ const BREAKS = {
     ['its read failed: the box has no words', t => heard(t, needs(POINTER), box('')), BOXLESS, ''],
     ['right: the question stands in the reply', t => heard(t, `${needs(POINTER)}\n\nWhich colour do you want?`), ''],
   ],
-  'what a landing leaves as it was (HARMLESS, UNSEEN, SEEN, ON_A_SCREEN)': [
-    ['plain: a computer of theirs', () => word(landed('It asks every computer for a new password.')), 'named'],
-    ['a second ask behind the way back', () => word('**Landed:** PR 8. To undo it, tell me to revert PR 8 and sign the form.'), 'named'],
-    ['a second one open: it is told by a wait', () => word(landed('Live is unchanged until you restart it.')), 'named'],
-    ['a look on a phone', () => word(landed('The page is ready to look at on a phone.')), 'named'],
-    ['a card of theirs', () => word(landed('The shop let it through without a card number.')), 'named'],
-    ['names in brackets that ask', () => word(landed('Its two checks (then sign the form) now run once.')), 'named'],
-    ['what staff do, and an order', () => word(landed('A lamp that staff move or copy keeps its place, so sign the form.')), 'named'],
-    ['what they see is a wait', () => word(landed('You now see it once you restart the app.')), 'named'],
-    ['"tell me" for something else', () => word('**Landed:** PR 8. Tell me to revert the setting on the phone.'), 'named'],
+  'a file that asks every computer for Toolkit, as a whole sentence (WHOLE)': [
+    ['plain: their tap', () => word(landed('The programme file now asks every computer for Toolkit 3.1.0 or newer, and your tap.')), 'named'],
+    ['a second ask behind it', () => word(landed('The programme file now asks every computer for Toolkit 3.1.0 or newer, and Alice decides.')), 'named'],
+    ['a second one open', () => word(landed('The programme file now asks every computer for Toolkit 3.1.0 or newer (it was 3.0.0), and two taps.')), 'named'],
+    ['its words end elsewhere', () => word(landed('The programme file now asks every computer for Toolkit 3.1.0 or newer, and older copies update themselves with your tap.')), 'named'],
+    ['in front of it', () => word(landed('The form is not signed, so the programme file now asks every computer for Toolkit 3.1.0 or newer.')), 'named'],
+    ['in the brackets', () => word(landed('The programme file now asks every computer for Toolkit 3.1.0 or newer (it is not signed).')), 'named'],
   ],
-  'a phrase goes where nothing beside it is asked (without, holds)': [
-    ['plain: a duty far in front', () => word(landed('The lid must be shut, or the list no longer shows on a phone.')), 'named'],
-    ['a second ask behind two phrases', () => word(landed('The title shows on a phone and on a tablet, so order the card.')), 'named'],
-    ['a second one open: in the next sentence', () => word(landed('The title shows on a phone. Two lamps are left at the shop, call them.')), 'named'],
-    ['a wait behind the phrase', () => word(landed('The title shows on a phone when the router is reset.')), 'named'],
-    ['a day in front', () => word(landed('From 3 January the title shows on a phone.')), 'named'],
-    ['accepted gap: a thing with no duty, step, day or wait is told of anything', () => word(landed('The title shows on a phone, and the bill is unpaid.')), 'silent', 'named'],
-    ['right: only the phrase', () => word(landed('The title is larger on a small phone.')), 'silent', 'named'],
+  'a merge that needed no card, as a whole sentence (WHOLE)': [
+    ['plain: their tap', () => word(landed('The check had said it would wait for your typed merge, but the merge hold let it through without a card, and your tap is next.')), 'named'],
+    ['a second ask behind it', () => word(landed('The check had said it would wait for your typed merge, but the merge hold let it through without a card, and Alice decides.')), 'named'],
+    ['a second one open', () => word(landed('The check had said it would wait for your typed merge, but the merge hold let it through without a card; two taps.')), 'named'],
+    ['another wait', () => word(landed('The check had said it would wait for your signature, but the merge hold let it through without a card.')), 'named'],
+    ['in front of it', () => word(landed('It is not signed, and the merge hold let it through without a card.')), 'named'],
+    ['the phrase alone', () => word(landed('The merge hold let it through without a card.')), 'named'],
   ],
-  'names in brackets are no steps (areNames)': [
-    ['plain: an order with an article', () => word(landed('Both lamp checks (shut the lid) now pass.')), 'named'],
-    ['a second ask behind a name', () => word(landed('Both lamp checks (pay the bill and lint) now pass.')), 'named'],
-    ['a second one open: the next bracket', () => word(landed('Both lamp checks (lint) now pass, and its two tests (shut the lid) pass.')), 'named'],
-    ['every part reads as a step', () => word(landed('Both lamp checks (pay and sign) now pass.')), 'named'],
-    ['a sentence of its own', () => word(landed('Both lamp checks (it waits for the bank) now pass.')), 'named'],
-    ['accepted gap: words that nobody can tell from the name of a check', () => word(landed('Both lamp checks (ring Alice) now pass.')), 'silent', 'named'],
+  'the names of two checks, as a whole sentence (WHOLE)': [
+    ['plain: their tap', () => word(landed('Its two required checks (your tap and `lint`) now run once per commit.')), 'named'],
+    ['a second ask behind them', () => word(landed("Its two required checks (click budget and `lint`) now run once per commit, and the click budget fails when a job it waits for didn't pass, and two taps.")), 'named'],
+    ['the same behind a bare name', () => word(landed('Its two checks (click budget and `lint`) now run, and Alice decides.')), 'named'],
+    ['a second one open', () => word(landed('Its two required checks (two taps and `lint`) now run once per commit.')), 'named'],
+    ['it goes on with another name', () => word(landed("Its two required checks (order bulbs and `lint`) now run once per commit, and the click budget fails when a job it waits for didn't pass.")), 'named'],
+    ['the day of the second review (L10)', () => word(landed('Its two checks (lint and types) now run every weekend.')), 'named'],
+    ['the job alone', () => word(landed('The run ends when a job it waits for is not signed.')), 'named'],
   ],
-  'an older copy updates by itself, and once may be a count (NAMES, WAITS)': [
+  'what staff do with a line, as a whole sentence (WHOLE)': [
+    ['accepted gap, as on main: a word on the owner alone is no ask to the reader behind it', () => word(landed('A form that staff sign or stamp awaits your tap.')), 'silent'],
+    ['a second ask behind it', () => word(landed('A line that staff move, copy or reset keeps its place, and Alice decides.')), 'named'],
+    ['a second one open', () => word(landed('A line that staff move, copy or reset keeps its place, so there are two taps.')), 'named'],
+    ['its end is open', () => word(landed('A line that staff move, copy or reset is not signed.')), 'named'],
+    ['in front of it', () => word(landed('Your tap is next, and a line that staff move, copy or reset keeps its place.')), 'named'],
+    ['a day behind it', () => word(landed('A line that staff move, copy or reset keeps its place until Friday.')), 'named'],
+  ],
+  'live as it was, as a whole sentence (WHOLE)': [
+    ['plain: their tap', () => word(landed('Live is unchanged, with your tap.')), 'named'],
+    ['a second ask behind it', () => word(landed('Live is unchanged, and Alice decides.')), 'named'],
+    ['a second one open', () => word(landed("Live hasn't changed; two taps.")), 'named'],
+    ['in front of it', () => word(landed('With your tap, live is unchanged.')), 'named'],
+    ['in brackets', () => word(landed('Live is unchanged (your tap).')), 'named'],
+    ['the next sentence stays one of its own', () => word(landed('Live is unchanged. You now see the bill to pay.')), 'named'],
+  ],
+  'all computers run the version, and nothing that they will see (LOOSE, holds)': [
+    ['a duty', () => word(landed('It needs Toolkit 3.1.0 or newer on every computer, and it must be paid.')), 'named', 'silent'],
+    ['a thing still to do', () => word(landed('It needs Toolkit 3.1.0 or newer on every computer, so two lamps are left.')), 'named', 'silent'],
+    ['a day', () => word(landed('It needs Toolkit 3.1.0 or newer on every computer, and it ends on 3 January.')), 'named', 'silent'],
+    ['a wait', () => word(landed('It needs Toolkit 3.1.0 or newer on every computer, and it is off while the door is open.')), 'named', 'silent'],
+    ['another thing on every computer', () => word(landed('It asks for your tap on every computer.')), 'named'],
+    ['a second ask in front', () => word(landed("Two lamps are left, and you won't see any change.")), 'named', 'silent'],
+    ['their tap', () => word(landed('It needs Toolkit 3.1.0 or newer on every computer and your tap.')), 'named', 'silent'],
+    ['two taps', () => word(landed('It needs Toolkit 3.1.0 or newer on every computer, and two taps.')), 'named'],
+    ['accepted gap, as on main: it is not signed', () => word(landed("The form is not signed, so you won't see any change.")), 'silent'],
+    ['Alice decides', () => word(landed("Alice decides, so you won't see any change.")), 'named'],
+    ['every copy', () => word(landed('Every computer runs at least Toolkit 3.1.0, and Alice decides.')), 'named'],
+    ['accepted gap, as on main: every copy, and it is not signed', () => word(landed('The file asks every computer to run Toolkit 3.1.0 or newer, and it is not signed.')), 'silent'],
+  ],
+  'a way back told through the controller (TOLD)': [
+    ['plain: another thing told', () => word('**Landed:** PR 8. Tell me to merge PR 10.'), 'named'],
+    ['a second ask behind it', () => word('**Landed:** PR 8. Tell me to revert it, and Alice decides.'), 'named'],
+    ['a second one open', () => word('**Landed:** PR 8. Tell me to revert it or to merge PR 10.'), 'named'],
+    ['their tap', () => word('**Landed:** PR 8. Tell me to revert it with your tap.'), 'named'],
+    ['it goes on', () => word('**Landed:** PR 8. Tell me to revert it and two taps.'), 'named'],
+    ['another thing to undo', () => word('**Landed:** PR 8. Tell me to undo PR 9 or PR 10.'), 'named'],
+    ['a link as what to undo', () => word('**Landed:** PR 8. Tell me to undo it or https://github.com/a/b/pull/10.'), 'named'],
+  ],
+  'an older copy updates by itself (NAMES)': [
     ['plain: a duty beside it', () => word(landed('Older copies must update first, and the lid must be shut.')), 'named'],
     ['a second ask behind it', () => word(landed('Older copies must update before they can write, so ring Alice.')), 'named'],
     ['a second one open: two duties of copies, one by hand', () => word(landed('Older copies must update first, and older copies must update by hand.')), 'named'],
-    ['"once" with something to wait for', () => word(landed('The title shows on a phone once the lid is shut.')), 'named'],
-    ['"once" behind a count', () => word(landed('The title loads once and shows on a phone once you pay.')), 'named'],
-    ['right: "once" as a count', () => word(landed('The title loads once and shows on a phone.')), 'silent', 'named'],
   ],
   'a heading that takes its words back is none (WHAT, FOR_OWNER)': [
     ['plain: a standstill with no person in it', t => heard(t, '**Blocked until CI ends:**\n- PR 9.'), ''],
