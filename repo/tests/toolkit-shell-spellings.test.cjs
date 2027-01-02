@@ -18,7 +18,7 @@ const { CLOSE, GUARDS, LAUNCH, PUSH, READERS, closes, context, held } = require(
 // next four (both of them r refused, p passed, in the order of READERS) and a push to the default branch in the last four, asked of the merge
 // hold: before the change, then now. PowerShell has no here-string of bash's kind and runs nothing of such a line: it is held there as a named limit where a shell in it is given a text, else a p stands there. A push from /dev or / is one from no
 // repository. A twin's text that names a push beside a shell is refused by the hold as before.
-const SAME_ANSWERS = 'answers that stay as they are';
+const SAME_ANSWERS = 'answers that stay as they are'; // written out in the table too: the comparison reads only plain names there
 const PLACES = {
   'a loop runs the lines of a here-string': [
     ['pppp pppp pppp', 'rrrp rrrp rrrp', "while read -r l; do $l; done <<< 'X'"],
@@ -465,7 +465,7 @@ const PLACES = {
     ['pppp pppp pppp', 'rrrr rrrr rrrr', "echo 'X' | xargs -I{} watch {}"],
     ['rrrr rrrr rrrr', 'rrrr rrrr rrrr', "echo 'X' | sh -c 'eval \"$1\" > log; sh' x '# a'"],
   ],
-  [SAME_ANSWERS]: [
+  'answers that stay as they are': [
     ['rrrp rrrp rrrr', 'rrrp rrrp rrrr', "Write-Output --% <# a\nX\n#>"],
     ['pppp pppp pppp', 'pppp pppp pppp', "fish -C 'X'"],
     ['pppp prrr rrrr', 'pppp prrr rrrr', "iex @('X')[0]"],
