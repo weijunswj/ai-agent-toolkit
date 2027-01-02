@@ -20,10 +20,15 @@ const TRAIN = 950;
 const TRAIN_HEAD = 'c'.repeat(40);
 const trainBody = rows => ['## Merge train', '', '| Member | Reviewed head | Tier | Bump | Review |', '|---|---|---|---|---|', ...rows.map(([pr, at]) => `| #${pr} | \`${at}\` | NORMAL | patch | G2 |`), ''].join('\n');
 
+// What main's own push run left once it ended.
+const MAIN_PASSED = [{ __typename: 'CheckRun', name: 'validate', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: '2026-12-17T00:00:00Z', databaseId: 1,
+  checkSuite: { app: { databaseId: 15368 }, workflowRun: { event: 'push', file: { path: '.github/workflows/validate.yml' } } }, isRequired: false }];
+
 // #424 with its slice `docs` on pull request #900, returned at `turns` heads no pass has listed, its newest one last, and the
 // chat of the review of that one at work. Each pull request but the newest state of #900 is as GitHub lists it now.
 function world({ turns = 3, tasks = [TASK, OTHER], before = () => {} } = {}) {
   const on = new LaneWorld({ tasks });
+  on.github.mainContexts = MAIN_PASSED;
   on.gate(TASK, 'G1', 'g1-docs', { slice: 'docs' });
   for (let turn = 1; turn <= turns; turn += 1) {
     on.pr(PR, [TASK], turn);
@@ -114,6 +119,11 @@ test('red-first: a start that needs a lane reads every cycle\'s pull request and
   assert.match(error.message, /every lane is in use \(2 of 2: /);
   assert.deepEqual([lists(calls), pages(calls), calls.filter(name => name.endsWith(' journalTimes')).length], [0, 0, 1], calls.join('\n'));
   assert.ok(calls.length <= REFUSED, calls.join('\n'));
+  // A required check of main with no run yet costs one call more: whether its workflow is at work (#1030 row 156).
+  on.github.mainContexts = [];
+  const started = ran(on, NEW_BUILD);
+  assert.equal(started.error?.code, 'LANE_CAP', started.error?.message);
+  assert.deepEqual([started.calls.length, started.calls.filter(name => name.includes('event=push')).length], [REFUSED + 1, 1], started.calls.join('\n'));
 });
 
 // Each command on a task whose own pull request is listed open, or that a train carried: the calls up to its save, and what it asks for.

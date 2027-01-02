@@ -329,7 +329,7 @@ const askLine = words => `Always ask: ${words}`;
 
 // One reason a merge asks: what kind, the entry's words, the path, the member pull request it comes from (null for the
 // pull request itself), why in words, and the step that comes before asking the owner (or null).
-const reason = ({ kind, entry = null, path = null, member = null, why, first = null }) => Object.freeze({ kind, entry, path, member, why, first });
+const reason = ({ kind, entry = null, path = null, member = null, why, first = null, late }) => Object.freeze({ kind, entry, path, member, why, first, ...(late && { late }) });
 
 // What the list's paths give for one pull request: `hits` are { entry, path, moved, empty }, `moved` the name a listed
 // file got that no entry covers and `empty` whether the entry covers no file once this lands.

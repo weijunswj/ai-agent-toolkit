@@ -11,6 +11,7 @@ const path = require('node:path');
 const test = require('node:test');
 
 const { TrainOwner } = require('../scripts/toolkit-train-owner.cjs');
+const { userStateDirectory } = require('../scripts/toolkit-user-state.cjs');
 const { NEWEST } = require('./support/own-account-github.cjs');
 const { HOSTS, SESSION, found, scene, commit, judged, waits, lands, at, clean } = require('./support/train-owner-scene.cjs');
 
@@ -42,13 +43,13 @@ test('no time left, or git that cannot answer, asks', () => {
   const s = scene('normal');
   const owner = extra => new TrainOwner({ cwd: s.f.repo, base: s.main, repository: 'example/repo', transport: () => s.transport, ...extra }).waits({ number: 50, body: s.body }, s.head);
   assert.equal(owner({}), null);
-  assert.deepEqual(owner({ deadline: globalThis.performance.now() + 500 }), found({ unread: 'Toolkit ran out of its own time before reading all of it' }));
+  assert.deepEqual(owner({ deadline: globalThis.performance.now() + 500 }), found({ unread: 'Toolkit ran out of its own time before reading all of it', late: true }));
   assert.deepEqual(owner({ cwd: s.f.root }), found({ unread: 'git could not read its commits here (log)' }));
   assert.deepEqual(owner({ transport: () => { throw new Error('gh is missing'); } }), found({ unread: 'GitHub did not answer the read of its members' }));
 });
 
 // PR 2150 G2d L7. Red with the hook call's deadline left out of the train check: the merge goes through.
-test('a hook call with its time used up before the train is read refuses', t => {
+test('a hook call with its time used up before the train is read refuses once, then asks', t => {
   const s = scene('normal');
   const start = globalThis.performance.now();
   let now = start;
@@ -63,9 +64,10 @@ test('a hook call with its time used up before the train is read refuses', t => 
       return answer;
     } };
     for (const host of HOSTS) {
-      now = start;
-      const text = judged(s, { host, session: `late-${last}-${host}`, options: { transport, deadline: start + 5 * 60 * 1000 } });
-      assert.match(text || 'the merge went through', /could not tell whether it lands a RISKY pull request \(Toolkit ran out of its own time before reading all of it\)/, `${last} on ${host}`);
+      fs.rmSync(path.join(userStateDirectory(s.f.opts.registryOptions), 'merge-train'), { recursive: true, force: true });
+      const again = () => { now = start; return judged(s, { host, session: `late-${last}-${host}`, options: { transport, deadline: start + 5 * 60 * 1000 } }) || 'the merge went through'; };
+      assert.match(again(), /could not be read \(Toolkit ran out of its own time before reading all of it\), so this merge is refused\. Retry it; run the same merge again/, `${last} on ${host}`);
+      assert.match(again(), /could not tell whether it lands a RISKY pull request \(Toolkit ran out of its own time before reading all of it\)/, `${last} on ${host}`);
     }
   }
 });

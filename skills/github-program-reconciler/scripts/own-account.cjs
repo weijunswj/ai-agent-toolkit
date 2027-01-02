@@ -22,10 +22,12 @@ const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 class OwnAccount {
   #login;
   #reason;
+  #late;
 
-  constructor(login, reason) {
+  constructor(login, reason, late = false) {
     this.#login = login;
     this.#reason = reason;
+    this.#late = late;
     Object.freeze(this);
   }
 
@@ -36,10 +38,13 @@ class OwnAccount {
   }
 
   static unread(reason) { return new OwnAccount(null, String(reason || 'the signed-in GitHub login could not be read')); }
+  // The read of it was stopped at a time limit, or had no time to start.
+  static outOfTime() { return new OwnAccount(null, 'Toolkit ran out of its own time before reading it', true); }
 
   get known() { return this.#login !== null; }
   get login() { return this.#login; }
   get reason() { return this.#reason; }
+  get late() { return this.#late; }
 
   // GitHub logins are case-insensitive.
   owns(login) { return this.known && typeof login === 'string' && login.toLowerCase() === this.#login.toLowerCase(); }
@@ -106,6 +111,7 @@ function readSignedIn({ run, ghPath = 'gh' } = {}) {
   const spawn = run || require('node:child_process').spawnSync;
   let result;
   try { result = spawn(ghPath, ['api', 'user', '--jq', '.login'], { encoding: 'utf8', windowsHide: true, timeout: 30000 }); } catch { result = null; }
+  if (result?.error?.code === 'ETIMEDOUT') return OwnAccount.outOfTime();
   if (!result || result.error || result.status !== 0) return OwnAccount.unread('`gh api user` did not answer');
   return OwnAccount.of(String(result.stdout || '').trim());
 }
@@ -121,7 +127,7 @@ function accountOfUser(response) {
 // time left, as every other read in the hold is.
 function signedInThrough(transport, { timeoutMs } = {}) {
   let response;
-  try { response = transport.request('GET', 'user', undefined, timeoutMs ? { timeoutMs } : undefined); } catch (error) { return OwnAccount.unread(`reading the signed-in user failed: ${error?.message || 'gh did not answer'}`); }
+  try { response = transport.request('GET', 'user', undefined, timeoutMs ? { timeoutMs } : undefined); } catch (error) { return error?.details?.timed_out ? OwnAccount.outOfTime() : OwnAccount.unread(`reading the signed-in user failed: ${error?.message || 'gh did not answer'}`); }
   return accountOfUser(response);
 }
 
