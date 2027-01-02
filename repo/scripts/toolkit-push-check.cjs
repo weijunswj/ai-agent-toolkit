@@ -101,9 +101,14 @@ function resolveGit(folder, { environment = process.env, platform = process.plat
   return candidates.find((candidate) => exists(candidate)) || '';
 }
 
-function runGit(folder, args, deadline, spawn, { input, encoding = 'utf8', maxBuffer = MAX_OUTPUT_BYTES } = {}) {
+function timeLeft(deadline) {
   const left = deadline - Date.now();
   if (left <= 0) throw new CheckSkipped('it took longer than 30 seconds');
+  return left;
+}
+
+function runGit(folder, args, deadline, spawn, { input, encoding = 'utf8', maxBuffer = MAX_OUTPUT_BYTES } = {}) {
+  const left = timeLeft(deadline);
   const result = spawn('git', ['--no-optional-locks', '-c', 'core.quotePath=false', '-c', 'core.fsmonitor=false', ...args], { cwd: folder, encoding, windowsHide: true, timeout: left, maxBuffer, input });
   // Output over the limit also ends with a signal and no status, so it is told apart first.
   if (result.error?.code === 'ENOBUFS') throw new CheckSkipped(`git wrote more than ${maxBuffer / 1024 / 1024} MB, more than the check reads`);
@@ -295,7 +300,7 @@ function pendingChanges(root, { add }, deadline, spawn) {
     const listed = runGit(root, ['ls-files', '--others', '--exclude-standard', '-z'], deadline, spawn);
     if (listed.status !== 0) throw new CheckSkipped('git could not list the files about to be added');
     for (const file of String(listed.stdout).split('\0').filter(Boolean)) {
-      if (Date.now() >= deadline) throw new CheckSkipped('it took longer than 30 seconds');
+      timeLeft(deadline);
       const text = workingText(root, file);
       if (text) changes.push({ commit: '', file, pending: true, lines: text.split('\n').map((value, index) => ({ line: index + 1, text: value.replace(/\r$/, '') })) });
     }
@@ -315,9 +320,10 @@ const PENDING = 'not committed yet: ';
 
 // What the repository's guard would refuse in the commits being sent (`sources` but `not`) and in what a commit earlier in
 // the command could add (`earlier`, `message`): { items, newer }, `newer` when settings are of a shape only CI knows. Each
-// source is read with the settings committed on it, held to the base's as in CI.
-function personalFindings({ root, sources, not, bases, earlier, message }, scanner, spawn) {
-  const git = new scanner.GitReader(root, { spawn });
+// source is read with the settings committed on it, held to the base's as in CI; with none on either, as in a first push that
+// goes in parts, with HEAD's. No text is read after `deadline`.
+function personalFindings({ root, sources, not, bases, earlier, message }, scanner, deadline, spawn) {
+  const git = new scanner.GitReader(root, { spawn: (_git, args, { cwd, input, maxBuffer }) => runGit(cwd, args, deadline, spawn, { input, encoding: 'buffer', maxBuffer }) });
   const names = (not ? sources : []).flatMap((source) => (REV_OPTIONS.has(source) ? lines(git.text(['for-each-ref', '--format=%(refname)', source === '--tags' ? 'refs/tags' : 'refs/heads'])) : [source]));
   const asked = [...names, ...[...names, ...bases, 'HEAD'].map((rev) => `${rev}:${GUARD_CONFIG}`)];
   const found = git.text(['cat-file', '--batch-check=%(objectname) %(objecttype)'], { input: `${asked.join('\n')}\n` }).split('\n').map((line) => /^([0-9a-f]+) (tag|blob)$/.exec(line) || []);
@@ -332,17 +338,17 @@ function personalFindings({ root, sources, not, bases, earlier, message }, scann
   const scan = (text, ask) => {
     const config = read(text);
     if (!config) { result.newer = true; return; }
-    const guard = new scanner.PersonalDataGuard({ config, git });
+    const guard = new scanner.PersonalDataGuard({ config, git, beforeText: () => timeLeft(deadline) });
     if (held) guard.useBaseConfig(held);
     ask(guard);
     for (const { place, line, rule } of guard.findings) result.items.push(`${place}${line ? `:${line}` : ''}: ${scanner.RULES[rule].text} (${rule})`);
   };
   const groups = new Map();
-  names.forEach((name, index) => { const sha = settings[index] || base; if (sha) groups.set(sha, [...(groups.get(sha) || []), index]); });
+  names.forEach((name, index) => { const sha = settings[index] || base || settings.at(-1); if (sha) groups.set(sha, [...(groups.get(sha) || []), index]); });
   for (const [sha, members] of groups) {
     scan(texts.get(sha).toString('utf8'), (guard) => {
       for (const index of members) if (found[index][2] === 'tag' && sources.includes(names[index])) guard.peelTag(found[index][1]);
-      guard.scanCommits(git.revList([...members.map((index) => names[index]), '--not', not]));
+      guard.scanCommits(git.revList([...members.map((index) => names[index]), '--not', ...not]));
     });
   }
   const own = settings.at(-1) || base;
@@ -500,8 +506,9 @@ function checkOutgoing(target, {
     const secrets = changes.length ? secretFindings(changes, patterns()) : [];
     let personal = { items: [] };
     try {
-      personal = personalFindings({ root, sources, not: range?.at(-1), bases: candidates, earlier, message: target.message }, scanner(),
-        (_git, args, { cwd, input, maxBuffer }) => runGit(cwd, args, deadline, spawn, { input, encoding: 'buffer', maxBuffer }));
+      // A new pull request sends what its remote lacks: commits pushed before, in parts say, were read then.
+      const not = range && [range.at(-1), ...(target.pullRequest ? ['--remotes=origin'] : [])];
+      personal = personalFindings({ root, sources, not, bases: candidates, earlier, message: target.message }, scanner(), deadline, spawn);
     } catch (error) { if (!secrets.length) return { unchecked: `personal data: ${why(error)}` }; }
     if (secrets.length || personal.items.length) return { refusal: refusalText(secrets, personal.items, action, Boolean(earlier.commit)) };
     return personal.newer ? { note: `Toolkit did not check this ${action} for personal data: ${GUARD_CONFIG} is of a newer shape than this Toolkit knows, so only the check on GitHub judges it. Look through the commits yourself, and run \`setup toolkit\` to update Toolkit.` } : {};

@@ -1024,11 +1024,13 @@ class GitHubReader {
 class PersonalDataGuard {
   #config; #git; #findings = []; #notes = []; #allowMarkers = 0; #listedGaps = new Map(); #passedUnread = new Map();
   #counts = { commits: 0, files: 0, messages: 0, texts: 0 };
-  #pathIds = new Map();
+  #pathIds = new Map(); #beforeText;
 
-  constructor({ config, git }) {
+  // `beforeText` runs before each text is read; a caller with a time limit throws from it.
+  constructor({ config, git, beforeText = () => {} }) {
     this.#config = config;
     this.#git = git;
+    this.#beforeText = beforeText;
   }
 
   get findings() { return this.#findings; }
@@ -1039,6 +1041,7 @@ class PersonalDataGuard {
   // the set of line indexes to check (null: all); `authorOf` (commit messages only) finds the address an
   // author line leaves alone.
   scanText(place, text, only = null, extra = null, authorOf = null) {
+    this.#beforeText();
     const lines = splitLines(text);
     const indexes = only || lines.map((_, index) => index);
     for (const index of indexes) {

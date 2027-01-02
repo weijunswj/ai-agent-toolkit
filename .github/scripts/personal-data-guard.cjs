@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// AI-AGENT-TOOLKIT:secure-ci-cd:VENDORED personal-data-guard guard=2 sha256=1d5be00b293e
+// AI-AGENT-TOOLKIT:secure-ci-cd:VENDORED personal-data-guard guard=2 sha256=47b861171622
 'use strict';
 
 // Personal-data guard: blocks email addresses, phone numbers and WhatsApp links before they are
@@ -1025,11 +1025,13 @@ class GitHubReader {
 class PersonalDataGuard {
   #config; #git; #findings = []; #notes = []; #allowMarkers = 0; #listedGaps = new Map(); #passedUnread = new Map();
   #counts = { commits: 0, files: 0, messages: 0, texts: 0 };
-  #pathIds = new Map();
+  #pathIds = new Map(); #beforeText;
 
-  constructor({ config, git }) {
+  // `beforeText` runs before each text is read; a caller with a time limit throws from it.
+  constructor({ config, git, beforeText = () => {} }) {
     this.#config = config;
     this.#git = git;
+    this.#beforeText = beforeText;
   }
 
   get findings() { return this.#findings; }
@@ -1040,6 +1042,7 @@ class PersonalDataGuard {
   // the set of line indexes to check (null: all); `authorOf` (commit messages only) finds the address an
   // author line leaves alone.
   scanText(place, text, only = null, extra = null, authorOf = null) {
+    this.#beforeText();
     const lines = splitLines(text);
     const indexes = only || lines.map((_, index) => index);
     for (const index of indexes) {
