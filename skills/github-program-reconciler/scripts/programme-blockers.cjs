@@ -178,7 +178,7 @@ function checkBlocker(text, facts, compare, own = {}) {
   if (fact === null) return { text, ...wait, ...(wait.kind === 'toolkit' ? { result: 'unreadable' } : { result: 'dead', why: wait.kind === 'pr' ? `there is no pull request #${wait.target} here` : wait.kind === 'owner' ? `there is no #${wait.target} here` : `#${wait.target} is no task here` }) };
   if (wait.row) return { text, ...wait, result: { ticked: 'met', open: 'unmet', gone: 'dead', unsure: 'unreadable' }[fact.state], ...(fact.why ? { why: fact.why } : {}) };
   if (wait.kind === 'pr' && fact.merged !== true && fact.closed === true) return { text, ...wait, result: 'dead', why: `PR #${wait.target} was closed unmerged` };
-  const meant = wait.kind === 'owner' && !fact && facts.unheardSince?.(wait.target, wait.after);
+  const meant = wait.kind === 'owner' && fact === false && facts.unheardSince?.(wait.target, wait.after);
   const met = wait.kind === 'task' ? fact.state === 'closed' : wait.kind === 'pr' ? fact.merged === true
     : wait.kind === 'toolkit' ? compare(fact, wait.target) >= 0 : fact === true;
   return { text, ...wait, ...(wait.kind === 'toolkit' && !met ? { installed: fact } : {}), ...(meant ? { why: `${meant} is not read as an owner record: its own line has to read "<record ID> OWNER-DECISION: <text>" and ask nothing` } : {}), result: met ? 'met' : 'unmet' };
@@ -308,11 +308,21 @@ class BlockerFacts {
     });
   }
 
-  // The owner records on issue n that `wanted` takes, newest first, or with `reader` the ownerReplacements; undefined when there
-  // is no such issue: its comments fail to read each time, so only the issue itself tells that from a read to try again.
+  // The comments of issue n: those the caller read, else one read of them, whoever asks; null when there is no such issue: its
+  // comments fail to read each time, so only the issue itself tells that from a read to try again.
+  comments(n) {
+    const read = this.seenComments.get(n) || this.once(`comments ${n}`, () => {
+      try { return this.readComments(n); } catch (error) { if (this.stops.has(error.code) || this.get(`issues/${n}`) !== null) throw error; return null; }
+    });
+    if (read === undefined) throw new Error(`The comments of #${n} could not be read.`);
+    return read;
+  }
+
+  // The owner records on issue n that `wanted` takes, newest first, or what another `reader` of decision-history.cjs gives; undefined
+  // when there is no such issue.
   said(n, wanted, reader = 'ownerRecords') {
-    let read = this.seenComments.get(n);
-    try { read ||= this.readComments(n); } catch (error) { if (this.stops.has(error.code) || this.get(`issues/${n}`) !== null) throw error; return undefined; }
+    const read = this.comments(n);
+    if (!read) return undefined;
     const key = `${reader} ${n}`;
     if (this.parsed.get(key)?.read !== read) this.parsed.set(key, { read, records: this.history[reader](n, read, { repo: this.repository, prefix: this.prefix }) });
     return this.parsed.get(key).records.filter(({ entry }) => wanted(entry)).sort((a, b) => Date.parse(b.entry.created_at) - Date.parse(a.entry.created_at));
@@ -329,8 +339,8 @@ class BlockerFacts {
   // Whether there is one; null when there is no such issue.
   hasRecord(n, wanted) { const found = this.newest(n, wanted); return found === undefined ? null : found !== null; }
 
-  // The newest comment on issue n of that day or later, by an account that can write here, that opens as an owner record and is none (decision-history unheard), or null.
-  unheardSince(n, day) { return this.once(`unheard ${n} ${day}`, () => this.newest(n, since(day, null, null), 'unheard')?.url) ?? null; }
+  // The newest comment on issue n of that day or later that opens as an owner record and is none (decision-history unheard), or null.
+  unheardSince(n, day) { return this.once(`unheard ${n} ${day}`, () => this.said(n, since(day, null, null), 'unheard')?.[0]?.entry.url) ?? null; }
 
   // Whether issue n has an owner record made that day or later; with `naming`, one that names that task (`#<n>`); with
   // `record`, that very one; with `issues`, one that is not replaced (`replaced`).
@@ -372,7 +382,7 @@ class BlockerFacts {
     return this.once(`note ${record} ${issue} ${issues}`, () => {
       const stood = issues.flatMap(n => (this.said(n, entry => (record ? entry.record === record : n === issue || namesTask(entry, issue))) || []).slice(0, 1)).map(({ entry }) => entry);
       const old = stood.find(entry => this.replaced(entry.record, issues)), by = old && this.replaced(old.record, issues);
-      const [meant] = record && !stood.length ? issues.map(n => this.newest(n, entry => entry.record === record, 'unheard')).filter(Boolean) : [];
+      const [meant] = record && !stood.length ? issues.flatMap(n => (this.said(n, entry => entry.record === record, 'unheard') || []).slice(0, 1)).map(({ entry }) => entry) : [];
       if (meant) return `. ${meant.url} is not read as that record: its own line has to read "${record} OWNER-DECISION: <text>" and ask nothing`;
       return by ? `. ${old.record} is named as replaced in ${by.url}: name the record that stands, or if none does, post the owner's decision as a new record and name that one` : '';
     }) ?? '';

@@ -23,7 +23,7 @@ const { spawnSync } = require('node:child_process');
 const { resolveExecutable } = require('./resolve-executable.cjs');
 const { OTHER_COMMENTS, byTime, splitTag, groupByTag, isArchiveComment, isTag, underTopic } = require('./decision-tags.cjs');
 const { INDEX_COMMENT_MARKER, recordId } = require('./decision-trace-audit.cjs');
-const { standing } = require('./writer-standing.cjs');
+const { knownWriter, standing } = require('./writer-standing.cjs');
 
 const CONFIRMATION_TAG = 'SCOPE-CONFIRMED';
 const SUPERSEDES = /SUPERSEDES=([A-Za-z0-9._-]+)/g;
@@ -99,12 +99,13 @@ const decisions = (issue, comments, options) => traced(issue, comments, options)
 // A decision's topic as a list prints it: a tag as it stands, any other topic as one safe line, or null for none.
 const topicOf = ({ tag }) => (tag && !isTag(tag) ? summaryOf(tag) : tag);
 // The comments whose first line, or first under their topic, opens as an owner record does (its ID, its kind) but is none: whoever
-// wrote one, or sees it on a list under its topic, may think that it was heard, so each reader names it.
+// wrote one, or sees it on a list under its topic, may think that it was heard, so each reader names it. Only one by an account that
+// GitHub's own word on the comment says can write here: a note that decides nothing asks for nobody's permission.
 function unheard(issue, comments, options) {
   const series = seriesOf(issue, options.prefix);
   const opens = new RegExp(`^[\\s#*_\`]*(?:(?:${series.map(escapeRegExp).join('|')})\\d.*?)?${OWNER_KIND}`);
   return series.length ? traced(issue, comments, options).filter(({ entry }) => !entry.owner && entry.tag !== CONFIRMATION_TAG
-    && [entry.text, underTopic(entry.text, { spaced: true })?.text].some(text => opens.test(firstLine(text)))) : [];
+    && [entry.text, underTopic(entry.text, { spaced: true })?.text].some(text => opens.test(firstLine(text)))).filter(({ comment }) => knownWriter(comment)) : [];
 }
 
 // The owner records among `comments`, as [{ comment, entry }] with `entry.owner`, the ID the record's own line starts with as
@@ -163,9 +164,9 @@ function ownerReplacements(issue, comments, { prefix = null, ...options } = {}) 
   });
 }
 
-// The newest three of `unheard`'s comments as one line that says what a record takes, or null for none: a stranger's is not among them.
-function unheardText(all) {
-  const found = all.filter(({ comment }) => standing(comment) !== 'other'), links = found.map(({ entry }) => entry).sort(byTime).reverse().slice(0, 3).map(entry => `[this comment](${entry.url})`);
+// The newest three of `unheard`'s comments as one line that says what a record takes, or null for none.
+function unheardText(found) {
+  const links = found.map(({ entry }) => entry).sort(byTime).reverse().slice(0, 3).map(entry => `[this comment](${entry.url})`);
   return links.length ? `Not read as an owner decision: ${links.join(', ')}${found.length > 3 ? ` and ${found.length - 3} more` : ''}. A record's own line reads \`<record ID> OWNER-DECISION: <text>\` and asks nothing.` : null;
 }
 

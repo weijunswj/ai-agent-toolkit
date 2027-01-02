@@ -48,7 +48,7 @@ const PLACES = {
     ['absent', () => inHandover([[`${ID} ${BAD}`, STRANGER]])],
     ['named, absent, absent, absent', () => inHandover([`${ID} ${BAD}`, ...Array(3).fill([`${ID} ${BAD}`, STRANGER])])],
     ['named, absent', () => inFrozen([`${ID} ${BAD}`, [`${ID} ${BAD}`, STRANGER]])],
-    ['named', () => inHandover([[`${ID} ${BAD}`, STRANGER]], unreadable)],
+    ['absent', () => inHandover([[`${ID} ${BAD}`, STRANGER]], unreadable)],
   ],
   'the newest three are linked and the rest counted (decision-history.cjs unheardText)': [
     ['named, named, named', () => inHandover(Array(3).fill(`${ID} ${BAD}`))],
@@ -96,6 +96,8 @@ const PLACES = {
     ['unmet, names 1', () => wait([`${ID} ${BAD}`, [`INT-TK421-78 ${BAD}`, STRANGER]])],
     ['met', () => wait([`${ID} ${BAD}`, `INT-TK421-78 ${YES}`])],
     ['unknown', () => wait([`${ID} ${BAD}`], fx => { fx.fails = (method, endpoint) => endpoint.includes(`issues/${TASK}/comments`); })],
+    ['unmet', () => wait([[`${ID} ${BAD}`, { createdAt: '2026-12-10T00:00:00Z' }]])],
+    ['unmet', () => wait([[`${ID} ${BAD}`, STRANGER]])],
   ],
   'a replaced ID that opens the text is taken out, whatever follows it (decision-history.cjs REPLACES)': [
     ['met', () => wait([`${ID} OWNER-DECISION: SUPERSEDES=${OLD}; the price stays.`])],

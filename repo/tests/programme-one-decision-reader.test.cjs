@@ -197,3 +197,31 @@ test('red-first (428): the turn-end status names the comment that a wait for the
   say(fx, `${ID} OWNER-DECISION: the price stays.`);
   assert.deepEqual([wait().result, wait().why], ['met', undefined]);
 });
+
+// ---- what a wait for the owner costs ----
+
+// Each request a run makes for the comments of task `issue`, and for whether an account can write here.
+function asks(fx, run, issue = TASK) {
+  const before = fx.github.calls.length;
+  run();
+  const made = fx.github.calls.slice(before).map(call => call.path);
+  return [made.filter(path => path.includes(`issues/${issue}/comments`)).length, made.filter(path => path.endsWith('/permission')).length];
+}
+const times = (count, body, extra) => (fx, issue) => { for (let n = 0; n < count; n += 1) say(fx, body, issue, extra && { ...extra, login: `passer-${n}` }); };
+// Per case the pages of comments that the turn-end status and the pass read, and the permissions they ask for: as many as before
+// any reader named a comment that a wait did not hear. A task without a comment is known to have none in a pass.
+const COST = {
+  'no comment at all': [() => {}, [1, 0], [0, 0]], 'ten that are no record': [times(10, 'Plain words.'), [1, 0], [1, 0]], 'one that is meant as a record': [times(1, `${ID} OWNER-DECISION the price stays.`), [1, 0], [1, 0]],
+  'five strangers\' that are meant as a record': [times(5, `${ID} OWNER-DECISION the price stays.`, { association: 'NONE' }), [1, 0], [1, 0]], 'three pages': [times(250, 'Plain words.'), [3, 0], [3, 0]],
+};
+test('(421) the comments of a task that a wait for the owner names are read once in a turn end and once in a pass, and nobody is asked for', () => {
+  const got = Object.entries(COST).map(([name, [set]]) => { const fx = waiting(); set(fx, TASK); return [name, asks(fx, () => fx.prints('status --turn-end --json')), asks(fx, () => fx.look())]; });
+  assert.deepEqual(got, Object.entries(COST).map(([name, [, turnEnd, pass]]) => [name, turnEnd, pass]));
+});
+test('(421) so are those of a page that the programme does not hold, for two waits on it as for one', () => {
+  for (const waits of [['owner #32 after 2026-12-20: the price'], ['owner #32 after 2026-12-20: the price', 'owner #32 after 2026-12-21: the name']]) {
+    const fx = world(); fx.look(); fx.github.addIssue(THIRD, { body: 'Another page.' }); times(105, 'Plain words.')(fx, THIRD);
+    fx.patch(doc => { doc.blockers = waits; }); fx.look();
+    assert.deepEqual([asks(fx, () => fx.look(), THIRD), asks(fx, () => fx.prints('status --turn-end --json'), THIRD)], [[2, 0], [2, 0]], String(waits.length));
+  }
+});
